@@ -1,3 +1,9 @@
+<!-- sovereign-studio:hero:start -->
+<p align="center">
+  <img src="docs/assets/hero-banner.png" alt="WarpKM — 26-BYTE UDP SOFTWARE KVM" width="100%" />
+</p>
+<!-- sovereign-studio:hero:end -->
+
 # WarpKM — Ultra-Low-Latency 3-Node KVM & AI-Native MCP Server (v0.5.0)
 
 [![Release](https://img.shields.io/github/v/release/mischa-thisness/warpkm?style=flat-square)](https://github.com/mischa-thisness/warpkm/releases)
@@ -12,6 +18,16 @@ Ultra-low-latency cross-platform keyboard & mouse KVM across **macOS (`WarpKM.ap
 [Highlights](#highlights) · [AI Agent & MCP](#ai-agent--mcp-integration) · [Repository Layout](#repository-layout) · [Quick Start](#quick-start) · [Configuration](#configuration-configwarpkmconfigjson) · [Security Model](#security-model) · [Documentation](#documentation)
 
 Licensed under the [MIT License](LICENSE).
+
+---
+
+<!-- sovereign-studio:showcase:start -->
+## Visual Showcase
+
+<p align="center">
+  <img src="docs/assets/showcase-desktop.png" alt="WarpKM Visual Showcase" width="100%" />
+</p>
+<!-- sovereign-studio:showcase:end -->
 
 ---
 
@@ -133,6 +149,16 @@ curl -N http://127.0.0.1:18433/api/v1/events
 ```
 
 See [mcp/README.md](mcp/README.md) for full client configs, Bearer token auth, and self-test instructions (`python3 mcp/warpkm_mcp.py --self-test`).
+
+---
+
+<!-- sovereign-studio:arch:start -->
+## Architecture & Signal Flow
+
+<p align="center">
+  <img src="docs/assets/architecture.png" alt="WarpKM Architecture & Signal Flow" width="100%" />
+</p>
+<!-- sovereign-studio:arch:end -->
 
 ---
 
