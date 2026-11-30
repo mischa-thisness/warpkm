@@ -1,0 +1,188 @@
+package main
+
+import (
+	"encoding/binary"
+	"errors"
+)
+
+const (
+	ProtoMagic   uint16 = 0x574B // "WK"
+	ProtoVersion uint8  = 1
+	HeaderSize          = 20
+	DefaultPort         = 48890
+)
+
+// Message types
+const (
+	MsgHello         uint8 = 0x01
+	MsgHelloAck      uint8 = 0x02
+	MsgEnter         uint8 = 0x03
+	MsgLeave         uint8 = 0x04
+	MsgMouseRel      uint8 = 0x05
+	MsgMouseBtn      uint8 = 0x06
+	MsgMouseWheel    uint8 = 0x07
+	MsgKey           uint8 = 0x08
+	MsgReleaseAll    uint8 = 0x09
+	MsgPing          uint8 = 0x0A
+	MsgPong          uint8 = 0x0B
+	MsgClipboardText uint8 = 0x0C
+	MsgRoleSync      uint8 = 0x0D
+)
+
+// Roles
+const (
+	RoleClient uint8 = 0
+	RoleHost   uint8 = 1
+)
+
+// Edges (from sender's perspective; opposite edge is the entry/return edge)
+const (
+	EdgeLeft   uint8 = 0
+	EdgeRight  uint8 = 1
+	EdgeTop    uint8 = 2
+	EdgeBottom uint8 = 3
+)
+
+// Transport tags
+const (
+	TransportUnknown   uint8 = 0
+	TransportUSB4      uint8 = 1
+	TransportLAN       uint8 = 2
+	TransportTailscale uint8 = 3
+	TransportUSBHID    uint8 = 4
+)
+
+// Mouse buttons
+const (
+	BtnLeft   uint8 = 0
+	BtnRight  uint8 = 1
+	BtnMiddle uint8 = 2
+	BtnX1     uint8 = 3
+	BtnX2     uint8 = 4
+)
+
+type Header struct {
+	MsgType     uint8
+	Seq         uint32
+	TimestampNs uint64
+	SessionID   uint32
+}
+
+var ErrShortPacket = errors.New("packet too short")
+var ErrBadMagic = errors.New("bad magic or version")
+
+func encodeHeader(buf []byte, h Header) {
+	binary.LittleEndian.PutUint16(buf[0:2], ProtoMagic)
+	buf[2] = ProtoVersion
+	buf[3] = h.MsgType
+	binary.LittleEndian.PutUint32(buf[4:8], h.Seq)
+	binary.LittleEndian.PutUint64(buf[8:16], h.TimestampNs)
+	binary.LittleEndian.PutUint32(buf[16:20], h.SessionID)
+}
+
+func decodeHeader(buf []byte) (Header, error) {
+	if len(buf) < HeaderSize {
+		return Header{}, ErrShortPacket
+	}
+	if binary.LittleEndian.Uint16(buf[0:2]) != ProtoMagic || buf[2] != ProtoVersion {
+		return Header{}, ErrBadMagic
+	}
+	return Header{
+		MsgType:     buf[3],
+		Seq:         binary.LittleEndian.Uint32(buf[4:8]),
+		TimestampNs: binary.LittleEndian.Uint64(buf[8:16]),
+		SessionID:   binary.LittleEndian.Uint32(buf[16:20]),
+	}, nil
+}
+
+// Payload encoders (zero-alloc into caller's stack buffer)
+
+// Hello payload (12 bytes): role:u8, transportTag:u8, screenW:u16, screenH:u16, osType:u8 (1=mac,2=win,3=linux), flags:u8, reserved:u32
+func encodeHello(buf []byte, h Header, role, transportTag uint8, screenW, screenH uint16, osType uint8) int {
+	encodeHeader(buf, h)
+	buf[20] = role
+	buf[21] = transportTag
+	binary.LittleEndian.PutUint16(buf[22:24], screenW)
+	binary.LittleEndian.PutUint16(buf[24:26], screenH)
+	buf[26] = osType
+	buf[27] = 0
+	binary.LittleEndian.PutUint32(buf[28:32], 0)
+	return 32
+}
+
+// Enter/Leave payload (4 bytes): edge:u8, flags:u8, normPos:u16 [0..65535]
+func encodeEdgeEvent(buf []byte, h Header, edge uint8, normPos uint16) int {
+	encodeHeader(buf, h)
+	buf[20] = edge
+	buf[21] = 0
+	binary.LittleEndian.PutUint16(buf[22:24], normPos)
+	return 24
+}
+
+// MouseRel payload (6 bytes): dx:i16, dy:i16, buttons:u8, flags:u8
+func encodeMouseRel(buf []byte, h Header, dx, dy int16, buttons uint8) int {
+	encodeHeader(buf, h)
+	binary.LittleEndian.PutUint16(buf[20:22], uint16(dx))
+	binary.LittleEndian.PutUint16(buf[22:24], uint16(dy))
+	buf[24] = buttons
+	buf[25] = 0
+	return 26
+}
+
+// MouseBtn payload (2 bytes): button:u8, down:u8
+func encodeMouseBtn(buf []byte, h Header, btn uint8, down bool) int {
+	encodeHeader(buf, h)
+	buf[20] = btn
+	if down {
+		buf[21] = 1
+	} else {
+		buf[21] = 0
+	}
+	return 22
+}
+
+// MouseWheel payload (5 bytes): dx:i16, dy:i16, flags:u8 (bit0 = hi-res pixel)
+func encodeMouseWheel(buf []byte, h Header, dx, dy int16, flags uint8) int {
+	encodeHeader(buf, h)
+	binary.LittleEndian.PutUint16(buf[20:22], uint16(dx))
+	binary.LittleEndian.PutUint16(buf[22:24], uint16(dy))
+	buf[24] = flags
+	return 25
+}
+
+// Key payload (4 bytes): hidUsage:u16, down:u8, mods:u8
+func encodeKey(buf []byte, h Header, hidUsage uint16, down bool, mods uint8) int {
+	encodeHeader(buf, h)
+	binary.LittleEndian.PutUint16(buf[20:22], hidUsage)
+	if down {
+		buf[22] = 1
+	} else {
+		buf[22] = 0
+	}
+	buf[23] = mods
+	return 24
+}
+
+// Pong payload (16 bytes): benchID:u32, clientSendNs:u64, peerProcUs:u32
+func encodePong(buf []byte, h Header, benchID uint32, clientSendNs uint64, peerProcUs uint32) int {
+	encodeHeader(buf, h)
+	binary.LittleEndian.PutUint32(buf[20:24], benchID)
+	binary.LittleEndian.PutUint64(buf[24:32], clientSendNs)
+	binary.LittleEndian.PutUint32(buf[32:36], peerProcUs)
+	return 36
+}
+
+func oppositeEdge(edge uint8) uint8 {
+	switch edge {
+	case EdgeLeft:
+		return EdgeRight
+	case EdgeRight:
+		return EdgeLeft
+	case EdgeTop:
+		return EdgeBottom
+	case EdgeBottom:
+		return EdgeTop
+	default:
+		return EdgeRight
+	}
+}

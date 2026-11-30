@@ -1,0 +1,1695 @@
+<Window x:Class="WarpKMWin.UI.WarpKMWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:ui="clr-namespace:WarpKMWin.UI"
+        Title="WarpKM"
+        Width="456"
+        Height="656"
+        ResizeMode="NoResize"
+        WindowStyle="None"
+        AllowsTransparency="True"
+        ShowInTaskbar="False"
+        Topmost="True"
+        Background="Transparent"
+        Foreground="#F5F7FA"
+        FontFamily="Segoe UI Variable Text, Segoe UI"
+        UseLayoutRounding="True"
+        SnapsToDevicePixels="True"
+        TextOptions.TextFormattingMode="Ideal"
+        PreviewKeyDown="Window_PreviewKeyDown">
+
+    <Window.Resources>
+        <!-- Unified Cross-Platform Dark Theme Tokens (1:1 matched to macOS WarpKM.app + Fluent 2 polish) -->
+        <SolidColorBrush x:Key="AccentBrush" Color="#0A84FF"/>
+        <SolidColorBrush x:Key="AccentLightBrush" Color="#409CFF"/>
+        <SolidColorBrush x:Key="AccentSoftBrush" Color="#2C0A84FF"/>
+        <SolidColorBrush x:Key="CyanSolidBrush" Color="#1FA8D8"/>
+        <SolidColorBrush x:Key="CyanBrush" Color="#64D2FF"/>
+        <SolidColorBrush x:Key="CyanSoftBrush" Color="#2C64D2FF"/>
+        <SolidColorBrush x:Key="PurpleBrush" Color="#BF5AF2"/>
+        <SolidColorBrush x:Key="PurpleSoftBrush" Color="#34BF5AF2"/>
+        <SolidColorBrush x:Key="CardBgBrush" Color="#0DFFFFFF"/>
+        <SolidColorBrush x:Key="CardBorderBrush" Color="#14FFFFFF"/>
+        <SolidColorBrush x:Key="PillBgBrush" Color="#18FFFFFF"/>
+        <SolidColorBrush x:Key="TrackBgBrush" Color="#14FFFFFF"/>
+        <SolidColorBrush x:Key="TextPrimaryBrush" Color="#F5F7FA"/>
+        <SolidColorBrush x:Key="TextSecondaryBrush" Color="#98A2B3"/>
+        <SolidColorBrush x:Key="GreenBrush" Color="#30D158"/>
+        <SolidColorBrush x:Key="GreenSoftBrush" Color="#2E30D158"/>
+        <SolidColorBrush x:Key="YellowBrush" Color="#FFD60A"/>
+        <SolidColorBrush x:Key="OrangeBrush" Color="#FF9F0A"/>
+        <SolidColorBrush x:Key="OrangeSoftBrush" Color="#24FF9F0A"/>
+        <SolidColorBrush x:Key="DangerBrush" Color="#FF453A"/>
+        <SolidColorBrush x:Key="DangerSoftBrush" Color="#2EFF453A"/>
+        <SolidColorBrush x:Key="WhiteBrush" Color="#FFFFFF"/>
+
+        <ui:BoolToVisibilityConverter x:Key="BoolVis"/>
+        <ui:BoolToVisibilityConverter x:Key="InvBoolVis" Invert="True"/>
+        <ui:IntEqualsToVisibilityConverter x:Key="TabVis"/>
+
+        <ui:IntEqualsToBrushConverter x:Key="SegBg" MatchBrush="{StaticResource AccentBrush}" NormalBrush="Transparent"/>
+        <ui:IntEqualsToBrushConverter x:Key="SegFg" MatchBrush="{StaticResource WhiteBrush}" NormalBrush="#D8F5F7FA"/>
+        <ui:IntEqualsToBrushConverter x:Key="CyanSegBg" MatchBrush="{StaticResource CyanSolidBrush}" NormalBrush="Transparent"/>
+        <ui:IntEqualsToBrushConverter x:Key="TabBg" MatchBrush="#26FFFFFF" NormalBrush="Transparent"/>
+        <ui:IntEqualsToBrushConverter x:Key="TabFg" MatchBrush="{StaticResource TextPrimaryBrush}" NormalBrush="{StaticResource TextSecondaryBrush}"/>
+        <ui:IntEqualsToBrushConverter x:Key="RowHighlightBg" MatchBrush="#2264D2FF" NormalBrush="Transparent"/>
+        <ui:IntEqualsToBrushConverter x:Key="RowHighlightFg" MatchBrush="{StaticResource CyanBrush}" NormalBrush="{StaticResource TextPrimaryBrush}"/>
+
+        <ui:BoolToBrushConverter x:Key="ChipBg" TrueBrush="#240A84FF" FalseBrush="#0DFFFFFF"/>
+        <ui:BoolToBrushConverter x:Key="ChipBorder" TrueBrush="#8C0A84FF" FalseBrush="#14FFFFFF"/>
+        <ui:BoolToBrushConverter x:Key="MacPresetBg" TrueBrush="#380A84FF" FalseBrush="#10FFFFFF"/>
+        <ui:BoolToBrushConverter x:Key="MacPresetBorder" TrueBrush="#B80A84FF" FalseBrush="Transparent"/>
+        <ui:BoolToBrushConverter x:Key="MacPresetFg" TrueBrush="{StaticResource AccentLightBrush}" FalseBrush="{StaticResource TextPrimaryBrush}"/>
+        <ui:BoolToBrushConverter x:Key="PxPresetBg" TrueBrush="#3864D2FF" FalseBrush="#10FFFFFF"/>
+        <ui:BoolToBrushConverter x:Key="PxPresetBorder" TrueBrush="#B864D2FF" FalseBrush="Transparent"/>
+        <ui:BoolToBrushConverter x:Key="PxPresetFg" TrueBrush="{StaticResource CyanBrush}" FalseBrush="{StaticResource TextPrimaryBrush}"/>
+        <ui:BoolToBrushConverter x:Key="InspectBtnBg" TrueBrush="{StaticResource CyanSolidBrush}" FalseBrush="{StaticResource AccentBrush}"/>
+        <ui:BoolToBrushConverter x:Key="InspectDotFill" TrueBrush="{StaticResource CyanBrush}" FalseBrush="#88FFFFFF"/>
+        <ui:BoolToBrushConverter x:Key="AliveTextFg" TrueBrush="{StaticResource TextPrimaryBrush}" FalseBrush="{StaticResource TextSecondaryBrush}"/>
+        <ui:BoolToBrushConverter x:Key="Usb4Dot" TrueBrush="{StaticResource GreenBrush}" FalseBrush="#6698A2B3"/>
+        <ui:BoolToBrushConverter x:Key="LossFg" TrueBrush="{StaticResource OrangeBrush}" FalseBrush="{StaticResource GreenBrush}"/>
+        <ui:BoolToBrushConverter x:Key="ElevBg" TrueBrush="{StaticResource GreenSoftBrush}" FalseBrush="{StaticResource DangerSoftBrush}"/>
+        <ui:BoolToBrushConverter x:Key="ElevFg" TrueBrush="{StaticResource GreenBrush}" FalseBrush="{StaticResource DangerBrush}"/>
+
+        <!-- Match macOS Inspector badge colors: MOUSE = purple, KEY/MOD = cyan -->
+        <ui:EventKindToBrushConverter x:Key="EventKindBg"
+                                      KeyBrush="{StaticResource CyanSoftBrush}"
+                                      ModBrush="{StaticResource CyanSoftBrush}"
+                                      MouseBrush="{StaticResource PurpleSoftBrush}"/>
+        <ui:EventKindToBrushConverter x:Key="EventKindFg"
+                                      KeyBrush="{StaticResource CyanBrush}"
+                                      ModBrush="{StaticResource CyanBrush}"
+                                      MouseBrush="{StaticResource PurpleBrush}"/>
+
+        <!-- Slim Dark ScrollBar -->
+        <Style TargetType="ScrollBar">
+            <Setter Property="Width" Value="6"/>
+            <Setter Property="MinWidth" Value="6"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ScrollBar">
+                        <Grid Background="Transparent" Margin="1,2">
+                            <Track x:Name="PART_Track" IsDirectionReversed="True">
+                                <Track.Thumb>
+                                    <Thumb>
+                                        <Thumb.Template>
+                                            <ControlTemplate TargetType="Thumb">
+                                                <Border x:Name="ThumbBd" Background="#30FFFFFF" CornerRadius="3" Margin="1,0"/>
+                                                <ControlTemplate.Triggers>
+                                                    <Trigger Property="IsMouseOver" Value="True">
+                                                        <Setter TargetName="ThumbBd" Property="Background" Value="#58FFFFFF"/>
+                                                    </Trigger>
+                                                    <Trigger Property="IsDragging" Value="True">
+                                                        <Setter TargetName="ThumbBd" Property="Background" Value="#880A84FF"/>
+                                                    </Trigger>
+                                                </ControlTemplate.Triggers>
+                                            </ControlTemplate>
+                                        </Thumb.Template>
+                                    </Thumb>
+                                </Track.Thumb>
+                            </Track>
+                        </Grid>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Flat Rounded Button -->
+        <Style x:Key="FlatBtn" TargetType="Button">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Foreground" Value="{StaticResource TextPrimaryBrush}"/>
+            <Setter Property="BorderBrush" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+            <Setter Property="ui:CornerProps.Radius" Value="6"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd"
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="{Binding Path=(ui:CornerProps.Radius), RelativeSource={RelativeSource TemplatedParent}}"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Opacity" Value="0.88"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Bd" Property="Opacity" Value="0.72"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="Bd" Property="Opacity" Value="0.42"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Unified Card Container (mirrors macOS sectionCard: 11px pad, 9px radius, 10px spacing) -->
+        <Style x:Key="SectionCard" TargetType="Border">
+            <Setter Property="Background" Value="{StaticResource CardBgBrush}"/>
+            <Setter Property="BorderBrush" Value="{StaticResource CardBorderBrush}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="9"/>
+            <Setter Property="Padding" Value="11"/>
+            <Setter Property="Margin" Value="0,0,0,10"/>
+        </Style>
+
+        <!-- Clean Native Toggle Switch (34x18) -->
+        <Style x:Key="FluentSwitch" TargetType="CheckBox">
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="CheckBox">
+                        <Border x:Name="Track" Width="34" Height="18" CornerRadius="9" Background="#28FFFFFF" BorderBrush="#3CFFFFFF" BorderThickness="1">
+                            <Ellipse x:Name="Knob" Width="12" Height="12" Fill="#EEF1F6" HorizontalAlignment="Left" Margin="2,0,0,0"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Track" Property="Background" Value="{StaticResource AccentBrush}"/>
+                                <Setter TargetName="Track" Property="BorderBrush" Value="{StaticResource AccentLightBrush}"/>
+                                <Setter TargetName="Knob" Property="HorizontalAlignment" Value="Right"/>
+                                <Setter TargetName="Knob" Property="Margin" Value="0,0,2,0"/>
+                                <Setter TargetName="Knob" Property="Fill" Value="#FFFFFF"/>
+                            </Trigger>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Track" Property="Opacity" Value="0.92"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Mini Toggle Switch (matches macOS .controlSize(.mini) on Pixel row) -->
+        <Style x:Key="MiniSwitch" TargetType="CheckBox">
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="CheckBox">
+                        <Border x:Name="Track" Width="28" Height="15" CornerRadius="7.5" Background="#28FFFFFF" BorderBrush="#3CFFFFFF" BorderThickness="1">
+                            <Ellipse x:Name="Knob" Width="10" Height="10" Fill="#EEF1F6" HorizontalAlignment="Left" Margin="1.5,0,0,0"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Track" Property="Background" Value="{StaticResource AccentBrush}"/>
+                                <Setter TargetName="Track" Property="BorderBrush" Value="{StaticResource AccentLightBrush}"/>
+                                <Setter TargetName="Knob" Property="HorizontalAlignment" Value="Right"/>
+                                <Setter TargetName="Knob" Property="Margin" Value="0,0,1.5,0"/>
+                                <Setter TargetName="Knob" Property="Fill" Value="#FFFFFF"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Slim Slider -->
+        <Style x:Key="FluentSlider" TargetType="Slider">
+            <Setter Property="IsMoveToPointEnabled" Value="True"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="Focusable" Value="False"/>
+            <Setter Property="Foreground" Value="{StaticResource AccentBrush}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Slider">
+                        <Grid VerticalAlignment="Center" Height="18">
+                            <Border Height="3.5" CornerRadius="1.75" Background="#2CFFFFFF" VerticalAlignment="Center"/>
+                            <Track x:Name="PART_Track" VerticalAlignment="Center">
+                                <Track.DecreaseRepeatButton>
+                                    <RepeatButton Command="Slider.DecreaseLarge" Focusable="False">
+                                        <RepeatButton.Template>
+                                            <ControlTemplate TargetType="RepeatButton">
+                                                <Border Height="3.5" CornerRadius="1.75" Background="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Slider}}" VerticalAlignment="Center"/>
+                                            </ControlTemplate>
+                                        </RepeatButton.Template>
+                                    </RepeatButton>
+                                </Track.DecreaseRepeatButton>
+                                <Track.IncreaseRepeatButton>
+                                    <RepeatButton Command="Slider.IncreaseLarge" Focusable="False">
+                                        <RepeatButton.Template>
+                                            <ControlTemplate TargetType="RepeatButton">
+                                                <Border Height="14" Background="Transparent"/>
+                                            </ControlTemplate>
+                                        </RepeatButton.Template>
+                                    </RepeatButton>
+                                </Track.IncreaseRepeatButton>
+                                <Track.Thumb>
+                                    <Thumb Cursor="Hand">
+                                        <Thumb.Template>
+                                            <ControlTemplate TargetType="Thumb">
+                                                <Grid Width="14" Height="14">
+                                                    <Ellipse Fill="#F5F7FA" Stroke="#44000000" StrokeThickness="1"/>
+                                                </Grid>
+                                            </ControlTemplate>
+                                        </Thumb.Template>
+                                    </Thumb>
+                                </Track.Thumb>
+                            </Track>
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.38"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Compact Dark TextBox -->
+        <Style x:Key="DarkTextBox" TargetType="TextBox">
+            <Setter Property="Background" Value="#2C000000"/>
+            <Setter Property="Foreground" Value="{StaticResource TextPrimaryBrush}"/>
+            <Setter Property="CaretBrush" Value="{StaticResource AccentLightBrush}"/>
+            <Setter Property="BorderBrush" Value="#24FFFFFF"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Padding" Value="6,3"/>
+            <Setter Property="FontSize" Value="11"/>
+            <Setter Property="FontFamily" Value="Cascadia Mono, Consolas"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="TextBox">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="5">
+                            <ScrollViewer x:Name="PART_ContentHost" VerticalAlignment="Center" Margin="2,0"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource AccentBrush}"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Dark ComboBox for Key & Mouse Bindings -->
+        <Style x:Key="DarkComboItem" TargetType="ComboBoxItem">
+            <Setter Property="Foreground" Value="#F5F7FA"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Padding" Value="8,5"/>
+            <Setter Property="FontSize" Value="11"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ComboBoxItem">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}" CornerRadius="5" Margin="2,1">
+                            <ContentPresenter VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsHighlighted" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#28FFFFFF"/>
+                            </Trigger>
+                            <Trigger Property="IsSelected" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{StaticResource AccentBrush}"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="DarkComboBox" TargetType="ComboBox">
+            <Setter Property="Foreground" Value="#F5F7FA"/>
+            <Setter Property="Background" Value="#1EFFFFFF"/>
+            <Setter Property="BorderBrush" Value="#26FFFFFF"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="FontSize" Value="10.5"/>
+            <Setter Property="Height" Value="24"/>
+            <Setter Property="Width" Value="172"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="ItemContainerStyle" Value="{StaticResource DarkComboItem}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ComboBox">
+                        <Grid>
+                            <ToggleButton x:Name="ToggleBtn" Focusable="False" ClickMode="Press"
+                                          IsChecked="{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}">
+                                <ToggleButton.Template>
+                                    <ControlTemplate TargetType="ToggleButton">
+                                        <Border x:Name="BtnBd" Background="#1AFFFFFF" BorderBrush="#26FFFFFF" BorderThickness="1" CornerRadius="6" Padding="7,0,6,0">
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                </Grid.ColumnDefinitions>
+                                                <Path Grid.Column="1" Data="M 1,2 L 4.5,5.5 L 8,2" Stroke="#98A2B3" StrokeThickness="1.4"
+                                                      StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
+                                                      VerticalAlignment="Center" Margin="4,0,1,0"/>
+                                            </Grid>
+                                        </Border>
+                                        <ControlTemplate.Triggers>
+                                            <Trigger Property="IsMouseOver" Value="True">
+                                                <Setter TargetName="BtnBd" Property="Background" Value="#26FFFFFF"/>
+                                                <Setter TargetName="BtnBd" Property="BorderBrush" Value="#600A84FF"/>
+                                            </Trigger>
+                                        </ControlTemplate.Triggers>
+                                    </ControlTemplate>
+                                </ToggleButton.Template>
+                            </ToggleButton>
+                            <ContentPresenter IsHitTestVisible="False"
+                                              Content="{TemplateBinding SelectionBoxItem}"
+                                              ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}"
+                                              Margin="8,0,22,0"
+                                              VerticalAlignment="Center"
+                                              HorizontalAlignment="Left"/>
+                            <Popup x:Name="PART_Popup" Placement="Bottom" IsOpen="{TemplateBinding IsDropDownOpen}" AllowsTransparency="True" Focusable="False" PopupAnimation="Fade">
+                                <Border Background="#FA1A1D24" BorderBrush="#34FFFFFF" BorderThickness="1" CornerRadius="8" Padding="2" Margin="0,2,0,0"
+                                        MinWidth="{TemplateBinding ActualWidth}" MaxHeight="220">
+                                    <ScrollViewer VerticalScrollBarVisibility="Auto">
+                                        <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Contained"/>
+                                    </ScrollViewer>
+                                </Border>
+                            </Popup>
+                        </Grid>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </Window.Resources>
+
+    <!-- Outer Shadow Margin=10 -> Inner Popover is exact 436x636 (1:1 with macOS WarpKMPopoverView) -->
+    <Grid Margin="10">
+        <Border CornerRadius="12" Background="#F41A1D24" BorderBrush="#26FFFFFF" BorderThickness="1">
+            <Border.Effect>
+                <DropShadowEffect BlurRadius="18" ShadowDepth="4" Direction="270" Color="#000000" Opacity="0.58"/>
+            </Border.Effect>
+
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="*"/>
+                    <RowDefinition Height="Auto"/>
+                </Grid.RowDefinitions>
+
+                <!-- ROW 0: HEADER + OPTIONAL ELEVATION BANNER -->
+                <StackPanel Grid.Row="0">
+                    <Grid Margin="16,12,16,12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+
+                        <!-- Crisp Vector Header Badge (matches macOS 34x34 rounded square + SF Symbol) -->
+                        <Border Grid.Column="0" Width="34" Height="34" CornerRadius="8"
+                                Background="{Binding StatusSoftBrush}" Margin="0,0,10,0">
+                            <Grid>
+                                <!-- Idle / Ready: rectangle.on.rectangle.angled vector -->
+                                <Viewbox Width="18" Height="18" Visibility="{Binding IsAnyRemoteActive, Converter={StaticResource InvBoolVis}}">
+                                    <Canvas Width="24" Height="24">
+                                        <Rectangle Width="13" Height="9.5" RadiusX="2.1" RadiusY="2.1" Canvas.Left="2" Canvas.Top="4"
+                                                   Stroke="{Binding StatusBrush}" StrokeThickness="1.9" Opacity="0.82">
+                                            <Rectangle.RenderTransform>
+                                                <RotateTransform Angle="-11" CenterX="6.5" CenterY="4.75"/>
+                                            </Rectangle.RenderTransform>
+                                        </Rectangle>
+                                        <Rectangle Width="13.5" Height="10" RadiusX="2.1" RadiusY="2.1" Canvas.Left="8.5" Canvas.Top="10.2"
+                                                   Fill="#E81A1D24" Stroke="{Binding StatusBrush}" StrokeThickness="2.0"/>
+                                    </Canvas>
+                                </Viewbox>
+                                <!-- Active Control: cursorarrow.motionlines vector -->
+                                <Viewbox Width="18" Height="18" Visibility="{Binding IsAnyRemoteActive, Converter={StaticResource BoolVis}}">
+                                    <Canvas Width="24" Height="24">
+                                        <Polygon Points="2.5,2.5 2.5,18.2 6.8,14.6 9.5,21.2 12.1,20.0 9.4,13.6 14.6,13.0"
+                                                 Fill="{Binding StatusBrush}" Stroke="{Binding StatusBrush}" StrokeThickness="0.8" StrokeLineJoin="Round"/>
+                                        <Line X1="12.5" Y1="4.8" X2="20.6" Y2="4.8" Stroke="{Binding StatusBrush}" StrokeThickness="2.0" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                                        <Line X1="15.2" Y1="9.2" X2="22.0" Y2="9.2" Stroke="{Binding StatusBrush}" StrokeThickness="2.0" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                                        <Line X1="17.2" Y1="13.6" X2="21.6" Y2="13.6" Stroke="{Binding StatusBrush}" StrokeThickness="2.0" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                                    </Canvas>
+                                </Viewbox>
+                            </Grid>
+                        </Border>
+
+                        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="WarpKM" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="14" FontWeight="Bold" Foreground="{StaticResource TextPrimaryBrush}" VerticalAlignment="Center"/>
+                                <Border CornerRadius="9" Background="{Binding StatusSoftBrush}" Padding="6,1.5" Margin="6,0,0,0" VerticalAlignment="Center">
+                                    <TextBlock Text="{Binding StatusBadgeText}" FontSize="9.5" FontWeight="SemiBold" Foreground="{Binding StatusBrush}"/>
+                                </Border>
+                                <Border CornerRadius="9" Background="{Binding LiveRttBgBrush}" Padding="6,1.5" Margin="5,0,0,0" VerticalAlignment="Center"
+                                        Visibility="{Binding HasLiveRtt, Converter={StaticResource BoolVis}}">
+                                    <TextBlock Text="{Binding LiveRttBadgeText}" FontSize="9.5" FontWeight="SemiBold"
+                                               FontFamily="Cascadia Mono, Consolas" Foreground="{Binding LiveRttFgBrush}"/>
+                                </Border>
+                            </StackPanel>
+                            <TextBlock Text="{Binding StatusSubtitle}" FontSize="10.5" Foreground="{StaticResource TextSecondaryBrush}"
+                                       TextTrimming="CharacterEllipsis" Margin="0,2,0,0"/>
+                        </StackPanel>
+
+                        <CheckBox Grid.Column="2" Style="{StaticResource FluentSwitch}" IsChecked="{Binding Enabled, Mode=TwoWay}"
+                                  ToolTip="Enable or pause WarpKM"/>
+                    </Grid>
+
+                    <!-- Non-elevated warning banner (mirrors macOS Accessibility banner) -->
+                    <Border Background="{StaticResource OrangeSoftBrush}" BorderBrush="#35FF9F0A" BorderThickness="0,1,0,0"
+                            Padding="16,9" Visibility="{Binding IsElevated, Converter={StaticResource InvBoolVis}}">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <Viewbox Grid.Column="0" Width="15" Height="15" VerticalAlignment="Center" Margin="0,0,10,0">
+                                <Canvas Width="24" Height="24">
+                                    <Path Data="M12,3 L22,20 L2,20 Z" Fill="{StaticResource OrangeBrush}"/>
+                                    <Line X1="12" Y1="9" X2="12" Y2="14.2" Stroke="#1A1D24" StrokeThickness="2.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                                    <Ellipse Width="2.4" Height="2.4" Canvas.Left="10.8" Canvas.Top="16.4" Fill="#1A1D24"/>
+                                </Canvas>
+                            </Viewbox>
+                            <StackPanel Grid.Column="1">
+                                <TextBlock Text="Running Without Elevation" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource TextPrimaryBrush}"/>
+                                <TextBlock Text="Launch via the WarpKM-Peer elevated task so hooks work over UAC and admin windows."
+                                           FontSize="10" Foreground="{StaticResource TextSecondaryBrush}" TextWrapping="Wrap"/>
+                            </StackPanel>
+                        </Grid>
+                    </Border>
+
+                    <Border Height="1" Background="#16FFFFFF"/>
+                </StackPanel>
+
+                <!-- ROW 1: SEGMENTED TAB BAR (4 TABS, mirrors macOS Picker(.segmented)) -->
+                <Border Grid.Row="1" Background="{StaticResource TrackBgBrush}" CornerRadius="8" Padding="2.5" Margin="16,10,16,8">
+                    <UniformGrid Rows="1">
+                        <Button Style="{StaticResource FlatBtn}" ui:CornerProps.Radius="6" Padding="4,4.5"
+                                Background="{Binding SelectedTab, Converter={StaticResource TabBg}, ConverterParameter=0}"
+                                Foreground="{Binding SelectedTab, Converter={StaticResource TabFg}, ConverterParameter=0}"
+                                Content="Control" FontSize="11" FontWeight="SemiBold" Click="Tab_Click" Tag="0"/>
+                        <Button Style="{StaticResource FlatBtn}" ui:CornerProps.Radius="6" Padding="4,4.5"
+                                Background="{Binding SelectedTab, Converter={StaticResource TabBg}, ConverterParameter=1}"
+                                Foreground="{Binding SelectedTab, Converter={StaticResource TabFg}, ConverterParameter=1}"
+                                Content="Bindings" FontSize="11" FontWeight="SemiBold" Click="Tab_Click" Tag="1"/>
+                        <Button Style="{StaticResource FlatBtn}" ui:CornerProps.Radius="6" Padding="4,4.5"
+                                Background="{Binding SelectedTab, Converter={StaticResource TabBg}, ConverterParameter=2}"
+                                Foreground="{Binding SelectedTab, Converter={StaticResource TabFg}, ConverterParameter=2}"
+                                Content="Latency" FontSize="11" FontWeight="SemiBold" Click="Tab_Click" Tag="2"/>
+                        <Button Style="{StaticResource FlatBtn}" ui:CornerProps.Radius="6" Padding="4,4.5"
+                                Background="{Binding SelectedTab, Converter={StaticResource TabBg}, ConverterParameter=3}"
+                                Foreground="{Binding SelectedTab, Converter={StaticResource TabFg}, ConverterParameter=3}"
+                                Content="Tuning" FontSize="11" FontWeight="SemiBold" Click="Tab_Click" Tag="3"/>
+                    </UniformGrid>
+                </Border>
+
+                <!-- ROW 2: SCROLLABLE TAB CONTENT -->
+                <ScrollViewer x:Name="MainScroll" Grid.Row="2" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                              Padding="16,2,12,8">
+                    <Grid>
+                        <!-- TAB 0: CONTROL -->
+                        <StackPanel Visibility="{Binding SelectedTab, Converter={StaticResource TabVis}, ConverterParameter=0}">
+
+                            <!-- CARD 1: MACBOOK (macOS) -->
+                            <Border Style="{StaticResource SectionCard}">
+                                <StackPanel>
+                                    <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+                                        <!-- laptopcomputer vector -->
+                                        <Viewbox Width="13" Height="13" VerticalAlignment="Center" Margin="0,0,6,0">
+                                            <Canvas Width="24" Height="24">
+                                                <Rectangle Width="16" Height="11" RadiusX="1.8" RadiusY="1.8" Canvas.Left="4" Canvas.Top="4"
+                                                           Stroke="{StaticResource AccentLightBrush}" StrokeThickness="2"/>
+                                                <Line X1="1.5" Y1="18.5" X2="22.5" Y2="18.5" Stroke="{StaticResource AccentLightBrush}" StrokeThickness="2.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                                            </Canvas>
+                                        </Viewbox>
+                                        <TextBlock Text="MacBook (macOS)" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource TextSecondaryBrush}"/>
+                                    </StackPanel>
+
+                                    <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+                                        <Ellipse Width="7" Height="7" Fill="{Binding MacDotBrush}" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                                        <TextBlock Text="{Binding MacStatusLineText}" FontSize="10.5" FontFamily="Cascadia Mono, Consolas"
+                                                   Foreground="{Binding MacAlive, Converter={StaticResource AliveTextFg}}" TextTrimming="CharacterEllipsis"/>
+                                    </StackPanel>
+
+                                    <!-- Role Selector -->
+                                    <Grid Margin="0,0,0,7">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="42"/>
+                                            <ColumnDefinition Width="*"/>
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Text="Role:" FontSize="11" Foreground="{StaticResource TextSecondaryBrush}" VerticalAlignment="Center"/>
+                                        <Border Grid.Column="1" Background="{StaticResource TrackBgBrush}" CornerRadius="8" Padding="2.5">
+                                            <UniformGrid Rows="1">
+                                                <Button Style="{StaticResource FlatBtn}" ui:CornerProps.Radius="6" Padding="4,4.5"
+                                                        Background="{Binding RoleInt, Converter={StaticResource SegBg}, ConverterParameter=0}"
+                                                        Foreground="{Binding RoleInt, Converter={StaticResource SegFg}, ConverterParameter=0}"
+                                                        Content="Dual" FontSize="10.5" FontWeight="SemiBold" Click="Role_Click" Tag="0"/>
+                                                <Button Style="{StaticResource FlatBtn}" ui:CornerProps.Radius="6" Padding="4,4.5"
+                                                        Background="{Binding RoleInt, Converter={StaticResource SegBg}, ConverterParameter=1}"
+                                                        Foreground="{Binding RoleInt, Converter={StaticResource SegFg}, ConverterParameter=1}"
+                                                        Content="Legion &#x2192; Mac" FontSize="10.5" FontWeight="SemiBold" Click="Role_Click" Tag="1"/>
+                                                <Button Style="{StaticResource FlatBtn}" ui:CornerProps.Radius="6" Padding="4,4.5"
+                                                        Background="{Binding RoleInt, Converter={StaticResource SegBg}, ConverterParameter=2}"
+                                                        Foreground="{Binding RoleInt, Converter={StaticResource SegFg}, ConverterParameter=2}"
+                                                        Content="Mac &#x2192; Legion" FontSize="10.5" FontWeight="SemiBold" Click="Role_Click" Tag="2"/>
+                                            </UniformGrid>
+                                        </Border>
+                                    </Grid>
+
+                                    <!-- Crossing Edge Selector -->
+                                    <Grid Margin="0,0,0,7">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="42"/>
+                                            <ColumnDefinition Width="*"/>
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Text="Edge:" FontSize="11" Foreground="{StaticResource TextSecondaryBrush}" VerticalAlignment="Center"/>
+                                        <Border Grid.Column="1" Background="{StaticResource TrackBgBrush}" CornerRadius="8" Padding="2.5">
+                                            <UniformGrid Rows="1">
+                                                <Button Style="{StaticResource FlatBtn}" ui:CornerProps.Radius="6" Padding="4,4.5"
+                                                        Background="{Binding EdgeInt, Converter={StaticResource SegBg}, ConverterParameter=0}"
+                                                        Foreground="{Binding EdgeInt, Converter={StaticResource SegFg}, ConverterParameter=0}"
+                                                        Content="Left" FontSize="10.5" FontWeight="SemiBold" Click="Edge_Click" Tag="0"/>
+                                                <Button Style="{StaticResource FlatBtn}" ui:CornerProps.Radius="6" Padding="4,4.5"
+                                                        Background="{Binding EdgeInt, Converter={StaticResource SegBg}, ConverterParameter=1}"
+                                                        Foreground="{Binding EdgeInt, Converter={StaticResource SegFg}, ConverterParameter=1}"
+                                                        Content="Right" FontSize="10.5" FontWeight="SemiBold" Click="Edge_Click" Tag="1"/>
+                                                <Button Style="{StaticResource FlatBtn}" ui:CornerProps.Radius="6" Padding="4,4.5"
+                                                        Background="{Binding EdgeInt, Converter={StaticResource SegBg}, ConverterParameter=2}"
+                                                        Foreground="{Binding EdgeInt, Converter={StaticResource SegFg}, ConverterParameter=2}"
+                                                        Content="Top" FontSize="10.5" FontWeight="SemiBold" Click="Edge_Click" Tag="2"/>
+                                                <Button Style="{StaticResource FlatBtn}" ui:CornerProps.Radius="6" Padding="4,4.5"
+                                                        Background="{Binding EdgeInt, Converter={StaticResource SegBg}, ConverterParameter=3}"
+                                                        Foreground="{Binding EdgeInt, Converter={StaticResource SegFg}, ConverterParameter=3}"
+                                                        Content="Bottom" FontSize="10.5" FontWeight="SemiBold" Click="Edge_Click" Tag="3"/>
+                                            </UniformGrid>
+                                        </Border>
+                                    </Grid>
+
+                                    <!-- Mouse Polling Rate Selector -->
+                                    <Grid Margin="0,0,0,9">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="42"/>
+                                            <ColumnDefinition Width="*"/>
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Text="Rate:" FontSize="11" Foreground="{StaticResource TextSecondaryBrush}" VerticalAlignment="Center"/>
+                                        <Border Grid.Column="1" Background="{StaticResource TrackBgBrush}" CornerRadius="8" Padding="2.5">
+                                            <UniformGrid Rows="1">
+                                                <Button Style="{StaticResource FlatBtn}" ui:CornerProps.Radius="6" Padding="3,4.5"
+                                                        Background="{Binding PollingRateHz, Converter={StaticResource SegBg}, ConverterParameter=250}"
+                                                        Foreground="{Binding PollingRateHz, Converter={StaticResource SegFg}, ConverterParameter=250}"
+                                                        Content="250 Hz" FontSize="10.5" FontWeight="SemiBold" Click="Rate_Click" Tag="250"/>
+                                                <Button Style="{StaticResource FlatBtn}" ui:CornerProps.Radius="6" Padding="3,4.5"
+                                                        Background="{Binding PollingRateHz, Converter={StaticResource SegBg}, ConverterParameter=500}"
+                                                        Foreground="{Binding PollingRateHz, Converter={StaticResource SegFg}, ConverterParameter=500}"
+                                                        Content="500 Hz" FontSize="10.5" FontWeight="SemiBold" Click="Rate_Click" Tag="500"/>
+                                                <Button Style="{StaticResource FlatBtn}" ui:CornerProps.Radius="6" Padding="3,4.5"
+                                                        Background="{Binding PollingRateHz, Converter={StaticResource SegBg}, ConverterParameter=1000}"
+                                                        Foreground="{Binding PollingRateHz, Converter={StaticResource SegFg}, ConverterParameter=1000}"
+                                                        Content="1 kHz" FontSize="10.5" FontWeight="SemiBold" Click="Rate_Click" Tag="1000"/>
+                                                <Button Style="{StaticResource FlatBtn}" ui:CornerProps.Radius="6" Padding="3,4.5"
+                                                        Background="{Binding PollingRateHz, Converter={StaticResource SegBg}, ConverterParameter=0}"
+                                                        Foreground="{Binding PollingRateHz, Converter={StaticResource SegFg}, ConverterParameter=0}"
+                                                        Content="Raw" FontSize="10.5" FontWeight="SemiBold" Click="Rate_Click" Tag="0"/>
+                                            </UniformGrid>
+                                        </Border>
+                                    </Grid>
+
+                                    <Grid Visibility="{Binding ShowJumpToMacRow, Converter={StaticResource BoolVis}}">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <Button Grid.Column="0" Style="{StaticResource FlatBtn}" ui:CornerProps.Radius="6" Padding="10,6"
+                                                Background="{StaticResource AccentBrush}" Foreground="White"
+                                                IsEnabled="{Binding CanJumpToMac}" Click="JumpMac_Click">
+                                            <StackPanel Orientation="Horizontal">
+                                                <Viewbox Width="11.5" Height="11.5" VerticalAlignment="Center" Margin="0,0,6,0">
+                                                    <Canvas Width="24" Height="24">
+                                                        <Line X1="3" Y1="12" X2="17" Y2="12" Stroke="White" StrokeThickness="2.4" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                                                        <Polyline Points="11.5,6.5 17.5,12 11.5,17.5" Stroke="White" StrokeThickness="2.4" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
+                                                        <Line X1="21" Y1="5" X2="21" Y2="19" Stroke="White" StrokeThickness="2.4" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                                                    </Canvas>
+                                                </Viewbox>
+                                                <TextBlock Text="{Binding JumpButtonText}" FontSize="11" FontWeight="SemiBold"/>
+                                            </StackPanel>
+                                        </Button>
+                                        <Button Grid.Column="1" Style="{StaticResource FlatBtn}" ui:CornerProps.Radius="6" Padding="12,6" Margin="8,0,0,0"
+                                                Background="{StaticResource PillBgBrush}" Foreground="{StaticResource TextPrimaryBrush}"
+                                                BorderBrush="#24FFFFFF" BorderThickness="1"
+                                                Content="Release" FontSize="11" FontWeight="SemiBold"
+                                                Visibility="{Binding IsAnyRemoteActive, Converter={StaticResource BoolVis}}"
+                                                Click="Release_Click"/>
+                                    </Grid>
+
+                                    <Grid Visibility="{Binding ShowClientOnlyHint, Converter={StaticResource BoolVis}}">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Text="Listening for input from MacBook as host." FontSize="10.5"
+                                                   Foreground="{StaticResource TextSecondaryBrush}" VerticalAlignment="Center"/>
+                                        <Button Grid.Column="1" Style="{StaticResource FlatBtn}" ui:CornerProps.Radius="6" Padding="12,5" Margin="8,0,0,0"
+                                                Background="{StaticResource PillBgBrush}" Foreground="{StaticResource TextPrimaryBrush}"
+                                                BorderBrush="#24FFFFFF" BorderThickness="1"
+                                                Content="Release" FontSize="11" FontWeight="SemiBold"
+                                                Visibility="{Binding IsAnyRemoteActive, Converter={StaticResource BoolVis}}"
+                                                Click="Release_Click"/>
+                                    </Grid>
+                                </StackPanel>
+                            </Border>
+
+                            <!-- CARD 2: PIXEL 10 PRO XL (ANDROID UHID CURSOR) -->
+                            <Border Style="{StaticResource SectionCard}">
+                                <StackPanel>
+                                    <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+                                        <!-- iphone.gen3 vector -->
+                                        <Viewbox Width="12" Height="13" VerticalAlignment="Center" Margin="0,0,6,0">
+                                            <Canvas Width="20" Height="24">
+                                                <Rectangle Width="12" Height="20" RadiusX="2.8" RadiusY="2.8" Canvas.Left="4" Canvas.Top="2"
+                                                           Stroke="{StaticResource AccentLightBrush}" StrokeThickness="2"/>
+                                                <Line X1="8" Y1="5.2" X2="12" Y2="5.2" Stroke="{StaticResource AccentLightBrush}" StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                                            </Canvas>
+                                        </Viewbox>
+                                        <TextBlock Text="Pixel 10 Pro XL (UHID Cursor)" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource TextSecondaryBrush}"/>
+                                    </StackPanel>
+
+                                    <!-- Status line + inline mini toggle switch (1:1 with macOS MenuBarUI.swift) -->
+                                    <Grid Margin="0,0,0,8">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto"/>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <Ellipse Grid.Column="0" Width="7" Height="7" Fill="{Binding PixelDotBrush}" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                                        <TextBlock Grid.Column="1" Text="{Binding PixelStatusLineText}" FontSize="10.5" FontFamily="Cascadia Mono, Consolas"
+                                                   Foreground="{Binding PixelAlive, Converter={StaticResource AliveTextFg}}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                                        <CheckBox Grid.Column="2" Style="{StaticResource MiniSwitch}" Margin="6,0,0,0"
+                                                  IsChecked="{Binding PixelEnabled, Mode=TwoWay}"
+                                                  ToolTip="Enable or disable Pixel UHID peer"/>
+                                    </Grid>
+
+                                    <!-- Pixel Crossing Edge Selector -->
+                                    <Grid Margin="0,0,0,8">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="42"/>
+                                            <ColumnDefinition Width="*"/>
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Text="Edge:" FontSize="11" Foreground="{StaticResource TextSecondaryBrush}" VerticalAlignment="Center"/>
+                                        <Border Grid.Column="1" Background="{StaticResource TrackBgBrush}" CornerRadius="8" Padding="2.5">
+                                            <UniformGrid Rows="1">
+                                                <Button Style="{StaticResource FlatBtn}" ui:CornerProps.Radius="6" Padding="3,4.5"
+                                                        Background="{Binding PixelEdgeInt, Converter={StaticResource CyanSegBg}, ConverterParameter=-1}"
+                                                        Foreground="{Binding PixelEdgeInt, Converter={StaticResource SegFg}, ConverterParameter=-1}"
+                                                        Content="Off" FontSize="10" FontWeight="SemiBold" Click="PixelEdge_Click" Tag="-1"/>
+                                                <Button Style="{StaticResource FlatBtn}" ui:CornerProps.Radius="6" Padding="3,4.5"
+                                                        Background="{Binding PixelEdgeInt, Converter={StaticResource CyanSegBg}, ConverterParameter=0}"
+                                                        Foreground="{Binding PixelEdgeInt, Converter={StaticResource SegFg}, ConverterParameter=0}"
+                                                        Content="Left" FontSize="10" FontWeight="SemiBold" Click="PixelEdge_Click" Tag="0"/>
+                                                <Button Style="{StaticResource FlatBtn}" ui:CornerProps.Radius="6" Padding="3,4.5"
+                                                        Background="{Binding PixelEdgeInt, Converter={StaticResource CyanSegBg}, ConverterParameter=1}"
+                                                        Foreground="{Binding PixelEdgeInt, Converter={StaticResource SegFg}, ConverterParameter=1}"
+                                                        Content="Right" FontSize="10" FontWeight="SemiBold" Click="PixelEdge_Click" Tag="1"/>
+                                                <Button Style="{StaticResource FlatBtn}" ui:CornerProps.Radius="6" Padding="3,4.5"
+                                                        Background="{Binding PixelEdgeInt, Converter={StaticResource CyanSegBg}, ConverterParameter=2}"
+                                                        Foreground="{Binding PixelEdgeInt, Converter={StaticResource SegFg}, ConverterParameter=2}"
+                                                        Content="Top" FontSize="10" FontWeight="SemiBold" Click="PixelEdge_Click" Tag="2"/>
+                                                <Button Style="{StaticResource FlatBtn}" ui:CornerProps.Radius="6" Padding="3,4.5"
+                                                        Background="{Binding PixelEdgeInt, Converter={StaticResource CyanSegBg}, ConverterParameter=3}"
+                                                        Foreground="{Binding PixelEdgeInt, Converter={StaticResource SegFg}, ConverterParameter=3}"
+                                                        Content="Bottom" FontSize="10" FontWeight="SemiBold" Click="PixelEdge_Click" Tag="3"/>
+                                            </UniformGrid>
+                                        </Border>
+                                    </Grid>
+
+                                    <Border Background="{StaticResource OrangeSoftBrush}" BorderBrush="#44FF9F0A" BorderThickness="1"
+                                            CornerRadius="6" Padding="8,5" Margin="0,0,0,8"
+                                            Visibility="{Binding PortalsConflict, Converter={StaticResource BoolVis}}">
+                                        <TextBlock Text="{Binding PortalConflictText}" FontSize="10" Foreground="{StaticResource OrangeBrush}" TextWrapping="Wrap"/>
+                                    </Border>
+
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <Button Grid.Column="0" Style="{StaticResource FlatBtn}" ui:CornerProps.Radius="6" Padding="10,6"
+                                                Background="{StaticResource CyanSolidBrush}" Foreground="White"
+                                                IsEnabled="{Binding CanJumpToPixel}" Click="JumpPixel_Click">
+                                            <StackPanel Orientation="Horizontal">
+                                                <Viewbox Width="11.5" Height="11.5" VerticalAlignment="Center" Margin="0,0,6,0">
+                                                    <Canvas Width="24" Height="24">
+                                                        <Polygon Points="5,3 5,19 9.5,15.5 12.2,21.5 14.8,20.3 12.1,14.4 17.5,13.8"
+                                                                 Fill="White" Stroke="White" StrokeThickness="0.8" StrokeLineJoin="Round"/>
+                                                    </Canvas>
+                                                </Viewbox>
+                                                <TextBlock Text="Jump to Pixel" FontSize="11" FontWeight="SemiBold"/>
+                                            </StackPanel>
+                                        </Button>
+                                        <Button Grid.Column="1" Style="{StaticResource FlatBtn}" ui:CornerProps.Radius="6" Padding="10,6" Margin="8,0,0,0"
+                                                Background="{StaticResource PillBgBrush}" BorderBrush="#20FFFFFF" BorderThickness="1"
+                                                Foreground="{StaticResource TextPrimaryBrush}" IsEnabled="{Binding CanStartPixelPeer}" Click="StartPixelPeer_Click">
+                                            <StackPanel Orientation="Horizontal">
+                                                <Viewbox Width="10.5" Height="11.5" VerticalAlignment="Center" Margin="0,0,5,0">
+                                                    <Canvas Width="20" Height="24">
+                                                        <Polygon Points="11.5,2 3.5,13.5 9.5,13.5 8.2,22 16.5,10.5 10.5,10.5" Fill="{StaticResource CyanBrush}"/>
+                                                    </Canvas>
+                                                </Viewbox>
+                                                <TextBlock Text="{Binding StartPixelPeerText}" FontSize="11" FontWeight="SemiBold"/>
+                                            </StackPanel>
+                                        </Button>
+                                    </Grid>
+                                </StackPanel>
+                            </Border>
+
+                            <!-- CARD 3: PHYSICAL EDGE PLACEMENT & PROPORTIONAL BEZEL ALIGNMENT -->
+                            <Border Style="{StaticResource SectionCard}">
+                                <StackPanel>
+                                    <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+                                        <!-- rectangle.3.group vector -->
+                                        <Viewbox Width="13" Height="13" VerticalAlignment="Center" Margin="0,0,6,0">
+                                            <Canvas Width="24" Height="24">
+                                                <Rectangle Width="12" Height="9" RadiusX="1.8" RadiusY="1.8" Canvas.Left="2" Canvas.Top="4"
+                                                           Stroke="{StaticResource AccentLightBrush}" StrokeThickness="2"/>
+                                                <Rectangle Width="6" Height="11" RadiusX="1.6" RadiusY="1.6" Canvas.Left="16.5" Canvas.Top="3.5"
+                                                           Fill="{StaticResource AccentLightBrush}"/>
+                                                <Rectangle Width="11" Height="5" RadiusX="1.5" RadiusY="1.5" Canvas.Left="4" Canvas.Top="16"
+                                                           Fill="{StaticResource AccentLightBrush}" Opacity="0.75"/>
+                                            </Canvas>
+                                        </Viewbox>
+                                        <TextBlock Text="Physical Edge Placement (Drag to Align)" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource TextSecondaryBrush}"/>
+                                    </StackPanel>
+
+                                    <!-- Interactive Proportional Desk Edge Layout Canvas (exact 162px height matching macOS) -->
+                                    <ui:DeskEdgeLayoutControl Height="162" Margin="0,0,0,8"/>
+
+                                    <!-- Target Selector Pill Bar -->
+                                    <Border Background="{StaticResource TrackBgBrush}" CornerRadius="8" Padding="2.5" Margin="0,0,0,7">
+                                        <UniformGrid Rows="1">
+                                            <Button Style="{StaticResource FlatBtn}" ui:CornerProps.Radius="6" Padding="4,4.5"
+                                                    Background="{Binding PlacementTargetInt, Converter={StaticResource SegBg}, ConverterParameter=0}"
+                                                    Foreground="{Binding PlacementTargetInt, Converter={StaticResource SegFg}, ConverterParameter=0}"
+                                                    Content="{Binding PlacementTargetMacLabel}" FontSize="10.5" FontWeight="SemiBold"
+                                                    Click="PlacementTarget_Click" Tag="0"/>
+                                            <Button Style="{StaticResource FlatBtn}" ui:CornerProps.Radius="6" Padding="4,4.5"
+                                                    Background="{Binding PlacementTargetInt, Converter={StaticResource CyanSegBg}, ConverterParameter=1}"
+                                                    Foreground="{Binding PlacementTargetInt, Converter={StaticResource SegFg}, ConverterParameter=1}"
+                                                    Content="{Binding PlacementTargetPixelLabel}" FontSize="10.5" FontWeight="SemiBold"
+                                                    Click="PlacementTarget_Click" Tag="1"/>
+                                        </UniformGrid>
+                                    </Border>
+
+                                    <!-- Exact Zone & Host Edge Readout -->
+                                    <Grid Margin="0,0,0,7">
+                                        <TextBlock Text="{Binding PlacementZoneText}" FontSize="10.5" FontWeight="SemiBold"
+                                                   FontFamily="Cascadia Mono, Consolas" Foreground="{Binding PlacementAccentBrush}"/>
+                                        <TextBlock Text="{Binding PlacementEdgeSpanInfoText}" FontSize="10"
+                                                   FontFamily="Cascadia Mono, Consolas" Foreground="{StaticResource TextSecondaryBrush}" HorizontalAlignment="Right"/>
+                                    </Grid>
+
+                                    <!-- Physical Size Presets (MacBook) -->
+                                    <Grid Margin="0,0,0,7" Visibility="{Binding IsEditingMacPlacement, Converter={StaticResource BoolVis}}">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="36"/>
+                                            <ColumnDefinition Width="*"/>
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Text="Size:" FontSize="10.5" Foreground="{StaticResource TextSecondaryBrush}" VerticalAlignment="Center"/>
+                                        <UniformGrid Grid.Column="1" Rows="1">
+                                            <Button Style="{StaticResource FlatBtn}" ui:CornerProps.Radius="6" Padding="2,4" Margin="0,0,3,0" BorderThickness="1"
+                                                    Background="{Binding PresetMac14Active, Converter={StaticResource MacPresetBg}}"
+                                                    BorderBrush="{Binding PresetMac14Active, Converter={StaticResource MacPresetBorder}}"
+                                                    Foreground="{Binding PresetMac14Active, Converter={StaticResource MacPresetFg}}"
+                                                    Content="14&quot;" FontSize="10" FontWeight="SemiBold" Click="MacPreset_Click" Tag="14"/>
+                                            <Button Style="{StaticResource FlatBtn}" ui:CornerProps.Radius="6" Padding="2,4" Margin="1.5,0" BorderThickness="1"
+                                                    Background="{Binding PresetMac16Active, Converter={StaticResource MacPresetBg}}"
+                                                    BorderBrush="{Binding PresetMac16Active, Converter={StaticResource MacPresetBorder}}"
+                                                    Foreground="{Binding PresetMac16Active, Converter={StaticResource MacPresetFg}}"
+                                                    Content="16&quot;" FontSize="10" FontWeight="SemiBold" Click="MacPreset_Click" Tag="16"/>
+                                            <Button Style="{StaticResource FlatBtn}" ui:CornerProps.Radius="6" Padding="2,4" Margin="1.5,0" BorderThickness="1"
+                                                    Background="{Binding PresetMac24Active, Converter={StaticResource MacPresetBg}}"
+                                                    BorderBrush="{Binding PresetMac24Active, Converter={StaticResource MacPresetBorder}}"
+                                                    Foreground="{Binding PresetMac24Active, Converter={StaticResource MacPresetFg}}"
+                                                    Content="24&quot;" FontSize="10" FontWeight="SemiBold" Click="MacPreset_Click" Tag="24"/>
+                                            <Button Style="{StaticResource FlatBtn}" ui:CornerProps.Radius="6" Padding="2,4" Margin="1.5,0" BorderThickness="1"
+                                                    Background="{Binding PresetMac27Active, Converter={StaticResource MacPresetBg}}"
+                                                    BorderBrush="{Binding PresetMac27Active, Converter={StaticResource MacPresetBorder}}"
+                                                    Foreground="{Binding PresetMac27Active, Converter={StaticResource MacPresetFg}}"
+                                                    Content="27&quot;" FontSize="10" FontWeight="SemiBold" Click="MacPreset_Click" Tag="27"/>
+                                            <Button Style="{StaticResource FlatBtn}" ui:CornerProps.Radius="6" Padding="2,4" Margin="3,0,0,0" BorderThickness="1"
+                                                    Background="{Binding PresetMacFullActive, Converter={StaticResource MacPresetBg}}"
+                                                    BorderBrush="{Binding PresetMacFullActive, Converter={StaticResource MacPresetBorder}}"
+                                                    Foreground="{Binding PresetMacFullActive, Converter={StaticResource MacPresetFg}}"
+                                                    Content="Full" FontSize="10" FontWeight="SemiBold" Click="MacPreset_Click" Tag="full"/>
+                                        </UniformGrid>
+                                    </Grid>
+
+                                    <!-- Physical Size Presets (Pixel) -->
+                                    <Grid Margin="0,0,0,7" Visibility="{Binding IsEditingPixelPlacement, Converter={StaticResource BoolVis}}">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="36"/>
+                                            <ColumnDefinition Width="*"/>
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Text="Size:" FontSize="10.5" Foreground="{StaticResource TextSecondaryBrush}" VerticalAlignment="Center"/>
+                                        <UniformGrid Grid.Column="1" Rows="1">
+                                            <Button Style="{StaticResource FlatBtn}" ui:CornerProps.Radius="6" Padding="2,4" Margin="0,0,3,0" BorderThickness="1"
+                                                    Background="{Binding PresetPxPortActive, Converter={StaticResource PxPresetBg}}"
+                                                    BorderBrush="{Binding PresetPxPortActive, Converter={StaticResource PxPresetBorder}}"
+                                                    Foreground="{Binding PresetPxPortActive, Converter={StaticResource PxPresetFg}}"
+                                                    Content="6.8&quot; Port" FontSize="9.5" FontWeight="SemiBold" Click="PixelPreset_Click" Tag="port"/>
+                                            <Button Style="{StaticResource FlatBtn}" ui:CornerProps.Radius="6" Padding="2,4" Margin="1.5,0" BorderThickness="1"
+                                                    Background="{Binding PresetPxLandActive, Converter={StaticResource PxPresetBg}}"
+                                                    BorderBrush="{Binding PresetPxLandActive, Converter={StaticResource PxPresetBorder}}"
+                                                    Foreground="{Binding PresetPxLandActive, Converter={StaticResource PxPresetFg}}"
+                                                    Content="6.8&quot; Land" FontSize="9.5" FontWeight="SemiBold" Click="PixelPreset_Click" Tag="land"/>
+                                            <Button Style="{StaticResource FlatBtn}" ui:CornerProps.Radius="6" Padding="2,4" Margin="1.5,0" BorderThickness="1"
+                                                    Background="{Binding PresetPx20Active, Converter={StaticResource PxPresetBg}}"
+                                                    BorderBrush="{Binding PresetPx20Active, Converter={StaticResource PxPresetBorder}}"
+                                                    Foreground="{Binding PresetPx20Active, Converter={StaticResource PxPresetFg}}"
+                                                    Content="20%" FontSize="10" FontWeight="SemiBold" Click="PixelPreset_Click" Tag="20"/>
+                                            <Button Style="{StaticResource FlatBtn}" ui:CornerProps.Radius="6" Padding="2,4" Margin="3,0,0,0" BorderThickness="1"
+                                                    Background="{Binding PresetPxFullActive, Converter={StaticResource PxPresetBg}}"
+                                                    BorderBrush="{Binding PresetPxFullActive, Converter={StaticResource PxPresetBorder}}"
+                                                    Foreground="{Binding PresetPxFullActive, Converter={StaticResource PxPresetFg}}"
+                                                    Content="Full" FontSize="10" FontWeight="SemiBold" Click="PixelPreset_Click" Tag="full"/>
+                                        </UniformGrid>
+                                    </Grid>
+
+                                    <!-- Position Slider + Quick Snap Buttons -->
+                                    <Grid Margin="0,0,0,6">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="36"/>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Text="Pos:" FontSize="10.5" Foreground="{StaticResource TextSecondaryBrush}" VerticalAlignment="Center"/>
+                                        <Slider Grid.Column="1" Style="{StaticResource FluentSlider}" Foreground="{Binding PlacementAccentBrush}"
+                                                Minimum="0.0" Maximum="1.0" SmallChange="0.01" LargeChange="0.05" TickFrequency="0.01" IsSnapToTickEnabled="True"
+                                                IsEnabled="{Binding CanAdjustPlacementPos}" Value="{Binding PlacementPos, Mode=TwoWay}" Margin="0,0,8,0"/>
+                                        <StackPanel Grid.Column="2" Orientation="Horizontal">
+                                            <Button Style="{StaticResource FlatBtn}" ui:CornerProps.Radius="5" Padding="5.5,2.5" Margin="0,0,3,0"
+                                                    Background="#14FFFFFF" Foreground="{StaticResource TextSecondaryBrush}" FontSize="9.5" FontWeight="Medium"
+                                                    Content="{Binding SnapMinLabel}" Click="SnapPos_Click" Tag="0"/>
+                                            <Button Style="{StaticResource FlatBtn}" ui:CornerProps.Radius="5" Padding="5.5,2.5" Margin="0,0,3,0"
+                                                    Background="#14FFFFFF" Foreground="{StaticResource TextSecondaryBrush}" FontSize="9.5" FontWeight="Medium"
+                                                    Content="Mid" Click="SnapPos_Click" Tag="0.5"/>
+                                            <Button Style="{StaticResource FlatBtn}" ui:CornerProps.Radius="5" Padding="5.5,2.5"
+                                                    Background="#14FFFFFF" Foreground="{StaticResource TextSecondaryBrush}" FontSize="9.5" FontWeight="Medium"
+                                                    Content="{Binding SnapMaxLabel}" Click="SnapPos_Click" Tag="1"/>
+                                        </StackPanel>
+                                    </Grid>
+
+                                    <!-- Exact Span Slider -->
+                                    <Grid Margin="0,0,0,6">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="36"/>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="36"/>
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Text="Span:" FontSize="10.5" Foreground="{StaticResource TextSecondaryBrush}" VerticalAlignment="Center"/>
+                                        <Slider Grid.Column="1" Style="{StaticResource FluentSlider}" Foreground="{Binding PlacementAccentBrush}"
+                                                Minimum="0.06" Maximum="1.0" SmallChange="0.01" LargeChange="0.05" TickFrequency="0.01" IsSnapToTickEnabled="True"
+                                                Value="{Binding PlacementSpan, Mode=TwoWay}" Margin="0,0,6,0"/>
+                                        <TextBlock Grid.Column="2" Text="{Binding PlacementSpanPctText}" FontSize="10.5" FontFamily="Cascadia Mono, Consolas"
+                                                   Foreground="{StaticResource TextSecondaryBrush}" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                                    </Grid>
+
+                                    <TextBlock Text="Cursor only crosses inside the highlighted bezel zone and maps 1:1 to/from the remote display."
+                                               FontSize="9.5" Foreground="{StaticResource TextSecondaryBrush}" TextWrapping="Wrap"/>
+                                </StackPanel>
+                            </Border>
+
+                            <!-- CARD 4: TRANSPORT LINK + USB4 SETUP + PEER ENDPOINTS -->
+                            <Border Style="{StaticResource SectionCard}">
+                                <StackPanel>
+                                    <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+                                        <!-- bolt.horizontal.fill vector -->
+                                        <Viewbox Width="14" Height="11" VerticalAlignment="Center" Margin="0,0,6,0">
+                                            <Canvas Width="24" Height="16">
+                                                <Polygon Points="1.5,12.5 9.5,2.5 14.2,6.8 22.5,3.5 14.5,13.5 9.8,9.2"
+                                                         Fill="{StaticResource AccentLightBrush}" Stroke="{StaticResource AccentLightBrush}" StrokeThickness="0.8" StrokeLineJoin="Round"/>
+                                            </Canvas>
+                                        </Viewbox>
+                                        <TextBlock Text="Transport Link" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource TextSecondaryBrush}"/>
+                                    </StackPanel>
+
+                                    <Border Background="{StaticResource TrackBgBrush}" CornerRadius="8" Padding="2.5" Margin="0,0,0,8">
+                                        <UniformGrid Rows="1">
+                                            <Button Style="{StaticResource FlatBtn}" ui:CornerProps.Radius="6" Padding="4,4.5"
+                                                    Background="{Binding TransportInt, Converter={StaticResource SegBg}, ConverterParameter=0}"
+                                                    Foreground="{Binding TransportInt, Converter={StaticResource SegFg}, ConverterParameter=0}"
+                                                    Content="Auto" FontSize="10.5" FontWeight="SemiBold" Click="Transport_Click" Tag="0"/>
+                                            <Button Style="{StaticResource FlatBtn}" ui:CornerProps.Radius="6" Padding="4,4.5"
+                                                    Background="{Binding TransportInt, Converter={StaticResource SegBg}, ConverterParameter=1}"
+                                                    Foreground="{Binding TransportInt, Converter={StaticResource SegFg}, ConverterParameter=1}"
+                                                    Content="USB4" FontSize="10.5" FontWeight="SemiBold" Click="Transport_Click" Tag="1"/>
+                                            <Button Style="{StaticResource FlatBtn}" ui:CornerProps.Radius="6" Padding="4,4.5"
+                                                    Background="{Binding TransportInt, Converter={StaticResource SegBg}, ConverterParameter=2}"
+                                                    Foreground="{Binding TransportInt, Converter={StaticResource SegFg}, ConverterParameter=2}"
+                                                    Content="LAN" FontSize="10.5" FontWeight="SemiBold" Click="Transport_Click" Tag="2"/>
+                                            <Button Style="{StaticResource FlatBtn}" ui:CornerProps.Radius="6" Padding="4,4.5"
+                                                    Background="{Binding TransportInt, Converter={StaticResource SegBg}, ConverterParameter=3}"
+                                                    Foreground="{Binding TransportInt, Converter={StaticResource SegFg}, ConverterParameter=3}"
+                                                    Content="Tailscale" FontSize="10.5" FontWeight="SemiBold" Click="Transport_Click" Tag="3"/>
+                                        </UniformGrid>
+                                    </Border>
+
+                                    <!-- Live Path Chips -->
+                                    <UniformGrid Rows="1" Margin="0,0,0,8">
+                                        <Border CornerRadius="6" Padding="6,6.5" Margin="0,0,3,0" BorderThickness="1"
+                                                Background="{Binding Usb4Selected, Converter={StaticResource ChipBg}}"
+                                                BorderBrush="{Binding Usb4Selected, Converter={StaticResource ChipBorder}}">
+                                            <StackPanel HorizontalAlignment="Center">
+                                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,0,0,2">
+                                                    <Ellipse Width="6" Height="6" Fill="{Binding Usb4DotBrush}" Margin="0,0,4,0"/>
+                                                    <TextBlock Text="USB4" FontSize="10.5" FontWeight="SemiBold"/>
+                                                </StackPanel>
+                                                <TextBlock Text="{Binding Usb4RttText}" FontSize="10" FontFamily="Cascadia Mono, Consolas"
+                                                           Foreground="{Binding Usb4Alive, Converter={StaticResource AliveTextFg}}" HorizontalAlignment="Center"/>
+                                            </StackPanel>
+                                        </Border>
+
+                                        <Border CornerRadius="6" Padding="6,6.5" Margin="3,0" BorderThickness="1"
+                                                Background="{Binding LanSelected, Converter={StaticResource ChipBg}}"
+                                                BorderBrush="{Binding LanSelected, Converter={StaticResource ChipBorder}}">
+                                            <StackPanel HorizontalAlignment="Center">
+                                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,0,0,2">
+                                                    <Ellipse Width="6" Height="6" Fill="{Binding LanDotBrush}" Margin="0,0,4,0"/>
+                                                    <TextBlock Text="LAN" FontSize="10.5" FontWeight="SemiBold"/>
+                                                </StackPanel>
+                                                <TextBlock Text="{Binding LanRttText}" FontSize="10" FontFamily="Cascadia Mono, Consolas"
+                                                           Foreground="{Binding LanAlive, Converter={StaticResource AliveTextFg}}" HorizontalAlignment="Center"/>
+                                            </StackPanel>
+                                        </Border>
+
+                                        <Border CornerRadius="6" Padding="6,6.5" Margin="3,0,0,0" BorderThickness="1"
+                                                Background="{Binding TsSelected, Converter={StaticResource ChipBg}}"
+                                                BorderBrush="{Binding TsSelected, Converter={StaticResource ChipBorder}}">
+                                            <StackPanel HorizontalAlignment="Center">
+                                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,0,0,2">
+                                                    <Ellipse Width="6" Height="6" Fill="{Binding TsDotBrush}" Margin="0,0,4,0"/>
+                                                    <TextBlock Text="TS" FontSize="10.5" FontWeight="SemiBold"/>
+                                                </StackPanel>
+                                                <TextBlock Text="{Binding TsRttText}" FontSize="10" FontFamily="Cascadia Mono, Consolas"
+                                                           Foreground="{Binding TsAlive, Converter={StaticResource AliveTextFg}}" HorizontalAlignment="Center"/>
+                                            </StackPanel>
+                                        </Border>
+                                    </UniformGrid>
+
+                                    <!-- USB4 Status Row + Setup Disclosure -->
+                                    <Grid Margin="0,0,0,4">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto"/>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <Ellipse Grid.Column="0" Width="7" Height="7" Fill="{Binding Usb4BridgeUp, Converter={StaticResource Usb4Dot}}" Margin="0,0,6,0" VerticalAlignment="Center"/>
+                                        <TextBlock Grid.Column="1" Text="{Binding Usb4StatusText}" FontSize="10.5" Foreground="{StaticResource TextSecondaryBrush}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                                        <Button Grid.Column="2" Style="{StaticResource FlatBtn}" Padding="5,1" Foreground="{StaticResource AccentLightBrush}" FontSize="10.5"
+                                                Content="{Binding Usb4HelpButtonText}" Click="ToggleUsb4Help_Click"/>
+                                    </Grid>
+
+                                    <Border Background="#20000000" BorderBrush="#14FFFFFF" BorderThickness="1" CornerRadius="6" Padding="8,6" Margin="0,2,0,6"
+                                            Visibility="{Binding ShowUsb4Help, Converter={StaticResource BoolVis}}">
+                                        <StackPanel>
+                                            <TextBlock Text="USB4 / Thunderbolt Direct Setup (~0.2 ms):" FontSize="10.5" FontWeight="SemiBold" Margin="0,0,0,3"/>
+                                            <TextBlock Text="Plug a USB4/TB4 cable between Legion and MacBook. Legion auto-assigns 10.99.99.2/30 via WarpKM-USB4-AutoIP; MacBook Thunderbolt Bridge uses 10.99.99.1/30."
+                                                       FontSize="10" Foreground="{StaticResource TextSecondaryBrush}" TextWrapping="Wrap"/>
+                                        </StackPanel>
+                                    </Border>
+
+                                    <!-- Collapsible Peer Endpoints (MacBook + Pixel) -->
+                                    <Button Style="{StaticResource FlatBtn}" HorizontalAlignment="Left" Padding="2,3" Click="ToggleEndpoints_Click">
+                                        <StackPanel Orientation="Horizontal">
+                                            <TextBlock Text="{Binding EndpointsChevron}" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="8.5"
+                                                       Foreground="{StaticResource TextSecondaryBrush}" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                            <TextBlock Text="Peer Endpoints" FontSize="11" FontWeight="Medium" Foreground="{StaticResource TextSecondaryBrush}"/>
+                                        </StackPanel>
+                                    </Button>
+
+                                    <StackPanel Visibility="{Binding ShowEndpoints, Converter={StaticResource BoolVis}}" Margin="0,4,0,0">
+                                        <Grid Margin="0,2.5">
+                                            <TextBlock Text="MacBook USB4 / TB4 IP" FontSize="11" Foreground="{StaticResource TextSecondaryBrush}" VerticalAlignment="Center"/>
+                                            <TextBox Style="{StaticResource DarkTextBox}" Width="152" HorizontalAlignment="Right"
+                                                     Text="{Binding Usb4PeerIp, UpdateSourceTrigger=PropertyChanged}"/>
+                                        </Grid>
+                                        <Grid Margin="0,2.5">
+                                            <TextBlock Text="MacBook LAN IP" FontSize="11" Foreground="{StaticResource TextSecondaryBrush}" VerticalAlignment="Center"/>
+                                            <TextBox Style="{StaticResource DarkTextBox}" Width="152" HorizontalAlignment="Right"
+                                                     Text="{Binding LanPeerIp, UpdateSourceTrigger=PropertyChanged}"/>
+                                        </Grid>
+                                        <Grid Margin="0,2.5">
+                                            <TextBlock Text="MacBook Tailscale IP" FontSize="11" Foreground="{StaticResource TextSecondaryBrush}" VerticalAlignment="Center"/>
+                                            <TextBox Style="{StaticResource DarkTextBox}" Width="152" HorizontalAlignment="Right"
+                                                     Text="{Binding TailscalePeerIp, UpdateSourceTrigger=PropertyChanged}"/>
+                                        </Grid>
+                                        <Border Height="1" Background="#16FFFFFF" Margin="0,5"/>
+                                        <Grid Margin="0,2.5">
+                                            <TextBlock Text="Pixel LAN IP" FontSize="11" Foreground="{StaticResource TextSecondaryBrush}" VerticalAlignment="Center"/>
+                                            <TextBox Style="{StaticResource DarkTextBox}" Width="152" HorizontalAlignment="Right"
+                                                     Text="{Binding PixelLanIp, UpdateSourceTrigger=PropertyChanged}"/>
+                                        </Grid>
+                                        <Grid Margin="0,2.5">
+                                            <TextBlock Text="Pixel Tailscale IP" FontSize="11" Foreground="{StaticResource TextSecondaryBrush}" VerticalAlignment="Center"/>
+                                            <TextBox Style="{StaticResource DarkTextBox}" Width="152" HorizontalAlignment="Right"
+                                                     Text="{Binding PixelTailscaleIp, UpdateSourceTrigger=PropertyChanged}"/>
+                                        </Grid>
+                                    </StackPanel>
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
+
+                        <!-- TAB 1: KEY & MOUSE BINDINGS -->
+                        <StackPanel Visibility="{Binding SelectedTab, Converter={StaticResource TabVis}, ConverterParameter=1}">
+                            <!-- Keychron Hardware & Presets -->
+                            <Border Style="{StaticResource SectionCard}">
+                                <StackPanel>
+                                    <StackPanel Orientation="Horizontal" Margin="0,0,0,7">
+                                        <!-- keyboard vector -->
+                                        <Viewbox Width="13" Height="11" VerticalAlignment="Center" Margin="0,0,6,0">
+                                            <Canvas Width="24" Height="18">
+                                                <Rectangle Width="21" Height="14" RadiusX="2.5" RadiusY="2.5" Canvas.Left="1.5" Canvas.Top="2"
+                                                           Stroke="{StaticResource AccentLightBrush}" StrokeThickness="2"/>
+                                                <Line X1="5.5" Y1="6.5" X2="8" Y2="6.5" Stroke="{StaticResource AccentLightBrush}" StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                                                <Line X1="10.8" Y1="6.5" X2="13.2" Y2="6.5" Stroke="{StaticResource AccentLightBrush}" StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                                                <Line X1="16" Y1="6.5" X2="18.5" Y2="6.5" Stroke="{StaticResource AccentLightBrush}" StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                                                <Line X1="7" Y1="11.5" X2="17" Y2="11.5" Stroke="{StaticResource AccentLightBrush}" StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                                            </Canvas>
+                                        </Viewbox>
+                                        <TextBlock Text="Keychron Devices &amp; Presets (Legion &#x2192; Mac)" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource TextSecondaryBrush}"/>
+                                    </StackPanel>
+
+                                    <!-- Live green dot + detected Keychron hardware (1:1 with macOS MenuBarUI.swift) -->
+                                    <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+                                        <Ellipse Width="6" Height="6" Fill="{StaticResource GreenBrush}" VerticalAlignment="Center" Margin="0,0,6,0"
+                                                 Visibility="{Binding HasKeychronDevices, Converter={StaticResource BoolVis}}"/>
+                                        <TextBlock Text="{Binding ConnectedKeychronText}" FontSize="10.5" FontWeight="Medium"
+                                                   Foreground="{Binding HasKeychronDevices, Converter={StaticResource AliveTextFg}}"
+                                                   TextTrimming="CharacterEllipsis"/>
+                                    </StackPanel>
+
+                                    <Border Background="{StaticResource TrackBgBrush}" CornerRadius="8" Padding="2.5">
+                                        <UniformGrid Rows="1">
+                                            <Button Style="{StaticResource FlatBtn}" ui:CornerProps.Radius="6" Padding="4,5"
+                                                    Background="{Binding ActivePresetInt, Converter={StaticResource SegBg}, ConverterParameter=0}"
+                                                    Foreground="{Binding ActivePresetInt, Converter={StaticResource SegFg}, ConverterParameter=0}"
+                                                    Content="Win &#x2192; Mac Smart" FontSize="10.5" FontWeight="SemiBold" Click="Preset_Click" Tag="0"/>
+                                            <Button Style="{StaticResource FlatBtn}" ui:CornerProps.Radius="6" Padding="4,5"
+                                                    Background="{Binding ActivePresetInt, Converter={StaticResource SegBg}, ConverterParameter=1}"
+                                                    Foreground="{Binding ActivePresetInt, Converter={StaticResource SegFg}, ConverterParameter=1}"
+                                                    Content="1:1 (Raw)" FontSize="10.5" FontWeight="SemiBold" Click="Preset_Click" Tag="1"/>
+                                            <Button Style="{StaticResource FlatBtn}" ui:CornerProps.Radius="6" Padding="4,5"
+                                                    Background="{Binding ActivePresetInt, Converter={StaticResource SegBg}, ConverterParameter=2}"
+                                                    Foreground="{Binding ActivePresetInt, Converter={StaticResource SegFg}, ConverterParameter=2}"
+                                                    Content="Mac Bottom Row" FontSize="10.5" FontWeight="SemiBold" Click="Preset_Click" Tag="2"/>
+                                        </UniformGrid>
+                                    </Border>
+                                </StackPanel>
+                            </Border>
+
+                            <!-- Live Key & Mouse Inspector -->
+                            <Border Style="{StaticResource SectionCard}">
+                                <StackPanel>
+                                    <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+                                        <!-- magnifyingglass.circle vector -->
+                                        <Viewbox Width="13" Height="13" VerticalAlignment="Center" Margin="0,0,6,0">
+                                            <Canvas Width="24" Height="24">
+                                                <Ellipse Width="12" Height="12" Canvas.Left="3.5" Canvas.Top="3.5" Stroke="{StaticResource AccentLightBrush}" StrokeThickness="2.2"/>
+                                                <Line X1="14" Y1="14" X2="20.5" Y2="20.5" Stroke="{StaticResource AccentLightBrush}" StrokeThickness="2.4" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                                            </Canvas>
+                                        </Viewbox>
+                                        <TextBlock Text="Live Key &amp; Mouse Inspector" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource TextSecondaryBrush}"/>
+                                    </StackPanel>
+
+                                    <Grid Margin="0,0,0,7">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <Button Grid.Column="0" Style="{StaticResource FlatBtn}" ui:CornerProps.Radius="6" Padding="10,6"
+                                                Background="{Binding InspectInputEnabled, Converter={StaticResource InspectBtnBg}}" Foreground="White"
+                                                Click="ToggleInspector_Click">
+                                            <StackPanel Orientation="Horizontal">
+                                                <Ellipse Width="7" Height="7" Fill="{Binding InspectInputEnabled, Converter={StaticResource InspectDotFill}}" Margin="0,0,6,0" VerticalAlignment="Center"/>
+                                                <TextBlock Text="{Binding InspectButtonText}" FontSize="11" FontWeight="SemiBold"/>
+                                            </StackPanel>
+                                        </Button>
+                                        <Button Grid.Column="1" Style="{StaticResource FlatBtn}" ui:CornerProps.Radius="6" Padding="10,6" Margin="8,0,0,0"
+                                                Background="{StaticResource PillBgBrush}" BorderBrush="#20FFFFFF" BorderThickness="1"
+                                                Foreground="{StaticResource TextPrimaryBrush}" Content="Clear" FontSize="11" FontWeight="SemiBold"
+                                                Visibility="{Binding HasInspectedEvents, Converter={StaticResource BoolVis}}"
+                                                Click="ClearInspector_Click"/>
+                                    </Grid>
+
+                                    <TextBlock Text="Click Inspect, then press Ctrl, Win, Alt, Menu, or your Keychron mouse side buttons to verify what MacBook receives."
+                                               FontSize="10" Foreground="{StaticResource TextSecondaryBrush}" TextWrapping="Wrap"
+                                               Visibility="{Binding HasInspectedEvents, Converter={StaticResource InvBoolVis}}"/>
+
+                                    <Border Background="#2C000000" BorderBrush="#14FFFFFF" BorderThickness="1" CornerRadius="6" Padding="6,4"
+                                            Visibility="{Binding HasInspectedEvents, Converter={StaticResource BoolVis}}">
+                                        <ItemsControl ItemsSource="{Binding InspectedEvents}">
+                                            <ItemsControl.ItemTemplate>
+                                                <DataTemplate>
+                                                    <Grid Margin="0,2.5">
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="Auto"/>
+                                                            <ColumnDefinition Width="*"/>
+                                                            <ColumnDefinition Width="Auto"/>
+                                                        </Grid.ColumnDefinitions>
+                                                        <Border Grid.Column="0" CornerRadius="4" Padding="5,1.5" Margin="0,0,6,0"
+                                                                Background="{Binding Kind, Converter={StaticResource EventKindBg}}">
+                                                            <TextBlock Text="{Binding Kind}" FontSize="9" FontWeight="Bold" FontFamily="Cascadia Mono, Consolas"
+                                                                       Foreground="{Binding Kind, Converter={StaticResource EventKindFg}}"/>
+                                                        </Border>
+                                                        <TextBlock Grid.Column="1" Text="{Binding SourceText}" FontSize="10" FontFamily="Cascadia Mono, Consolas"
+                                                                   Foreground="{StaticResource TextPrimaryBrush}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                                                        <TextBlock Grid.Column="2" Text="{Binding TargetText, StringFormat=&#x2192; {0}}" FontSize="10" FontWeight="SemiBold" FontFamily="Cascadia Mono, Consolas"
+                                                                   Foreground="{StaticResource GreenBrush}" Margin="6,0,0,0" VerticalAlignment="Center"/>
+                                                    </Grid>
+                                                </DataTemplate>
+                                            </ItemsControl.ItemTemplate>
+                                        </ItemsControl>
+                                    </Border>
+                                </StackPanel>
+                            </Border>
+
+                            <!-- Mouse Side & Middle Buttons -->
+                            <Border Style="{StaticResource SectionCard}">
+                                <StackPanel>
+                                    <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+                                        <!-- computermouse vector -->
+                                        <Viewbox Width="11" Height="13" VerticalAlignment="Center" Margin="0,0,6,0">
+                                            <Canvas Width="18" Height="24">
+                                                <Rectangle Width="13" Height="20" RadiusX="6.5" RadiusY="6.5" Canvas.Left="2.5" Canvas.Top="2"
+                                                           Stroke="{StaticResource AccentLightBrush}" StrokeThickness="2"/>
+                                                <Line X1="9" Y1="6" X2="9" Y2="10.2" Stroke="{StaticResource AccentLightBrush}" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                                            </Canvas>
+                                        </Viewbox>
+                                        <TextBlock Text="Mouse Side &amp; Middle Buttons" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource TextSecondaryBrush}"/>
+                                    </StackPanel>
+
+                                    <Border CornerRadius="5" Padding="4,3" Background="{Binding HighlightedMouseSlot, Converter={StaticResource RowHighlightBg}, ConverterParameter=0}">
+                                        <Grid>
+                                            <TextBlock Text="Middle Click (Btn 2)" FontSize="11" VerticalAlignment="Center"
+                                                       Foreground="{Binding HighlightedMouseSlot, Converter={StaticResource RowHighlightFg}, ConverterParameter=0}"/>
+                                            <ComboBox Style="{StaticResource DarkComboBox}" HorizontalAlignment="Right"
+                                                      ItemsSource="{Binding MouseActionChoices}" DisplayMemberPath="Label" SelectedValuePath="Value"
+                                                      SelectedValue="{Binding BindMouseMiddle, Mode=TwoWay}"/>
+                                        </Grid>
+                                    </Border>
+                                    <Border CornerRadius="5" Padding="4,3" Background="{Binding HighlightedMouseSlot, Converter={StaticResource RowHighlightBg}, ConverterParameter=1}">
+                                        <Grid>
+                                            <TextBlock Text="Side 1 / Back (X1)" FontSize="11" VerticalAlignment="Center"
+                                                       Foreground="{Binding HighlightedMouseSlot, Converter={StaticResource RowHighlightFg}, ConverterParameter=1}"/>
+                                            <ComboBox Style="{StaticResource DarkComboBox}" HorizontalAlignment="Right"
+                                                      ItemsSource="{Binding MouseActionChoices}" DisplayMemberPath="Label" SelectedValuePath="Value"
+                                                      SelectedValue="{Binding BindMouseSide1, Mode=TwoWay}"/>
+                                        </Grid>
+                                    </Border>
+                                    <Border CornerRadius="5" Padding="4,3" Background="{Binding HighlightedMouseSlot, Converter={StaticResource RowHighlightBg}, ConverterParameter=2}">
+                                        <Grid>
+                                            <TextBlock Text="Side 2 / Forward (X2)" FontSize="11" VerticalAlignment="Center"
+                                                       Foreground="{Binding HighlightedMouseSlot, Converter={StaticResource RowHighlightFg}, ConverterParameter=2}"/>
+                                            <ComboBox Style="{StaticResource DarkComboBox}" HorizontalAlignment="Right"
+                                                      ItemsSource="{Binding MouseActionChoices}" DisplayMemberPath="Label" SelectedValuePath="Value"
+                                                      SelectedValue="{Binding BindMouseSide2, Mode=TwoWay}"/>
+                                        </Grid>
+                                    </Border>
+                                </StackPanel>
+                            </Border>
+
+                            <!-- Modifiers & Special Keys -->
+                            <Border Style="{StaticResource SectionCard}">
+                                <StackPanel>
+                                    <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+                                        <!-- macOS command glyph matching SF Symbol "command" -->
+                                        <TextBlock Text="&#x2318;" FontSize="12" FontWeight="Bold" Foreground="{StaticResource AccentLightBrush}" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                        <TextBlock Text="Modifiers &amp; Special Keys (Ctrl / Win / Alt / Menu)" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource TextSecondaryBrush}"/>
+                                    </StackPanel>
+
+                                    <Border CornerRadius="5" Padding="4,3" Background="{Binding HighlightedModSlot, Converter={StaticResource RowHighlightBg}, ConverterParameter=0}">
+                                        <Grid>
+                                            <TextBlock Text="Left Ctrl" FontSize="11" VerticalAlignment="Center"
+                                                       Foreground="{Binding HighlightedModSlot, Converter={StaticResource RowHighlightFg}, ConverterParameter=0}"/>
+                                            <ComboBox Style="{StaticResource DarkComboBox}" HorizontalAlignment="Right"
+                                                      ItemsSource="{Binding MacKeyTargetChoices}" DisplayMemberPath="Label" SelectedValuePath="Value"
+                                                      SelectedValue="{Binding BindLeftCtrl, Mode=TwoWay}"/>
+                                        </Grid>
+                                    </Border>
+                                    <Border CornerRadius="5" Padding="4,3" Background="{Binding HighlightedModSlot, Converter={StaticResource RowHighlightBg}, ConverterParameter=1}">
+                                        <Grid>
+                                            <TextBlock Text="Left Win (&#x229E;)" FontSize="11" VerticalAlignment="Center"
+                                                       Foreground="{Binding HighlightedModSlot, Converter={StaticResource RowHighlightFg}, ConverterParameter=1}"/>
+                                            <ComboBox Style="{StaticResource DarkComboBox}" HorizontalAlignment="Right"
+                                                      ItemsSource="{Binding MacKeyTargetChoices}" DisplayMemberPath="Label" SelectedValuePath="Value"
+                                                      SelectedValue="{Binding BindLeftWin, Mode=TwoWay}"/>
+                                        </Grid>
+                                    </Border>
+                                    <Border CornerRadius="5" Padding="4,3" Background="{Binding HighlightedModSlot, Converter={StaticResource RowHighlightBg}, ConverterParameter=2}">
+                                        <Grid>
+                                            <TextBlock Text="Left Alt" FontSize="11" VerticalAlignment="Center"
+                                                       Foreground="{Binding HighlightedModSlot, Converter={StaticResource RowHighlightFg}, ConverterParameter=2}"/>
+                                            <ComboBox Style="{StaticResource DarkComboBox}" HorizontalAlignment="Right"
+                                                      ItemsSource="{Binding MacKeyTargetChoices}" DisplayMemberPath="Label" SelectedValuePath="Value"
+                                                      SelectedValue="{Binding BindLeftAlt, Mode=TwoWay}"/>
+                                        </Grid>
+                                    </Border>
+                                    <Border CornerRadius="5" Padding="4,3" Background="{Binding HighlightedModSlot, Converter={StaticResource RowHighlightBg}, ConverterParameter=3}">
+                                        <Grid>
+                                            <TextBlock Text="Right Alt / AltGr" FontSize="11" VerticalAlignment="Center"
+                                                       Foreground="{Binding HighlightedModSlot, Converter={StaticResource RowHighlightFg}, ConverterParameter=3}"/>
+                                            <ComboBox Style="{StaticResource DarkComboBox}" HorizontalAlignment="Right"
+                                                      ItemsSource="{Binding MacKeyTargetChoices}" DisplayMemberPath="Label" SelectedValuePath="Value"
+                                                      SelectedValue="{Binding BindRightAlt, Mode=TwoWay}"/>
+                                        </Grid>
+                                    </Border>
+                                    <Border CornerRadius="5" Padding="4,3" Background="{Binding HighlightedModSlot, Converter={StaticResource RowHighlightBg}, ConverterParameter=4}">
+                                        <Grid>
+                                            <TextBlock Text="Right Win (&#x229E;)" FontSize="11" VerticalAlignment="Center"
+                                                       Foreground="{Binding HighlightedModSlot, Converter={StaticResource RowHighlightFg}, ConverterParameter=4}"/>
+                                            <ComboBox Style="{StaticResource DarkComboBox}" HorizontalAlignment="Right"
+                                                      ItemsSource="{Binding MacKeyTargetChoices}" DisplayMemberPath="Label" SelectedValuePath="Value"
+                                                      SelectedValue="{Binding BindRightWin, Mode=TwoWay}"/>
+                                        </Grid>
+                                    </Border>
+                                    <Border CornerRadius="5" Padding="4,3" Background="{Binding HighlightedModSlot, Converter={StaticResource RowHighlightBg}, ConverterParameter=5}">
+                                        <Grid>
+                                            <TextBlock Text="Right Ctrl" FontSize="11" VerticalAlignment="Center"
+                                                       Foreground="{Binding HighlightedModSlot, Converter={StaticResource RowHighlightFg}, ConverterParameter=5}"/>
+                                            <ComboBox Style="{StaticResource DarkComboBox}" HorizontalAlignment="Right"
+                                                      ItemsSource="{Binding MacKeyTargetChoices}" DisplayMemberPath="Label" SelectedValuePath="Value"
+                                                      SelectedValue="{Binding BindRightCtrl, Mode=TwoWay}"/>
+                                        </Grid>
+                                    </Border>
+                                    <Border CornerRadius="5" Padding="4,3" Background="{Binding HighlightedModSlot, Converter={StaticResource RowHighlightBg}, ConverterParameter=6}">
+                                        <Grid>
+                                            <TextBlock Text="Menu / Apps Key" FontSize="11" VerticalAlignment="Center"
+                                                       Foreground="{Binding HighlightedModSlot, Converter={StaticResource RowHighlightFg}, ConverterParameter=6}"/>
+                                            <ComboBox Style="{StaticResource DarkComboBox}" HorizontalAlignment="Right"
+                                                      ItemsSource="{Binding MacKeyTargetChoices}" DisplayMemberPath="Label" SelectedValuePath="Value"
+                                                      SelectedValue="{Binding BindAppsMenu, Mode=TwoWay}"/>
+                                        </Grid>
+                                    </Border>
+                                    <Border CornerRadius="5" Padding="4,3" Background="{Binding HighlightedModSlot, Converter={StaticResource RowHighlightBg}, ConverterParameter=7}">
+                                        <Grid>
+                                            <TextBlock Text="Caps Lock" FontSize="11" VerticalAlignment="Center"
+                                                       Foreground="{Binding HighlightedModSlot, Converter={StaticResource RowHighlightFg}, ConverterParameter=7}"/>
+                                            <ComboBox Style="{StaticResource DarkComboBox}" HorizontalAlignment="Right"
+                                                      ItemsSource="{Binding MacKeyTargetChoices}" DisplayMemberPath="Label" SelectedValuePath="Value"
+                                                      SelectedValue="{Binding BindCapsLock, Mode=TwoWay}"/>
+                                        </Grid>
+                                    </Border>
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
+
+                        <!-- TAB 2: LATENCY LAB -->
+                        <StackPanel Visibility="{Binding SelectedTab, Converter={StaticResource TabVis}, ConverterParameter=2}">
+                            <Border Style="{StaticResource SectionCard}">
+                                <StackPanel>
+                                    <StackPanel Orientation="Horizontal" Margin="0,0,0,9">
+                                        <!-- waveform.path.ecg vector -->
+                                        <Viewbox Width="14" Height="12" VerticalAlignment="Center" Margin="0,0,6,0">
+                                            <Canvas Width="24" Height="20">
+                                                <Polyline Points="1,11 6,11 9,3 13,17 16,9 18.5,11 23,11"
+                                                          Stroke="{StaticResource AccentLightBrush}" StrokeThickness="2.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
+                                            </Canvas>
+                                        </Viewbox>
+                                        <TextBlock Text="Mouse-Rate Latency &amp; Jitter Test" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource TextSecondaryBrush}"/>
+                                    </StackPanel>
+
+                                    <Grid Margin="0,0,0,7">
+                                        <TextBlock Text="Target Peer:" FontSize="11.5" Foreground="{StaticResource TextPrimaryBrush}" VerticalAlignment="Center"/>
+                                        <Border Background="{StaticResource TrackBgBrush}" CornerRadius="8" Padding="2.5" Width="216" HorizontalAlignment="Right">
+                                            <UniformGrid Rows="1">
+                                                <Button Style="{StaticResource FlatBtn}" ui:CornerProps.Radius="6" Padding="4,4.5"
+                                                        Background="{Binding BenchTargetInt, Converter={StaticResource SegBg}, ConverterParameter=0}"
+                                                        Foreground="{Binding BenchTargetInt, Converter={StaticResource SegFg}, ConverterParameter=0}"
+                                                        Content="MacBook" FontSize="10.5" FontWeight="SemiBold" Click="BenchTarget_Click" Tag="0"/>
+                                                <Button Style="{StaticResource FlatBtn}" ui:CornerProps.Radius="6" Padding="4,4.5"
+                                                        Background="{Binding BenchTargetInt, Converter={StaticResource CyanSegBg}, ConverterParameter=1}"
+                                                        Foreground="{Binding BenchTargetInt, Converter={StaticResource SegFg}, ConverterParameter=1}"
+                                                        Content="Pixel" FontSize="10.5" FontWeight="SemiBold" Click="BenchTarget_Click" Tag="1"/>
+                                            </UniformGrid>
+                                        </Border>
+                                    </Grid>
+
+                                    <Grid Margin="0,0,0,10">
+                                        <TextBlock Text="Test Rate:" FontSize="11.5" Foreground="{StaticResource TextPrimaryBrush}" VerticalAlignment="Center"/>
+                                        <Border Background="{StaticResource TrackBgBrush}" CornerRadius="8" Padding="2.5" Width="216" HorizontalAlignment="Right">
+                                            <UniformGrid Rows="1">
+                                                <Button Style="{StaticResource FlatBtn}" ui:CornerProps.Radius="6" Padding="4,4.5"
+                                                        Background="{Binding BenchRateHz, Converter={StaticResource SegBg}, ConverterParameter=250}"
+                                                        Foreground="{Binding BenchRateHz, Converter={StaticResource SegFg}, ConverterParameter=250}"
+                                                        Content="250 Hz" FontSize="10.5" FontWeight="SemiBold" Click="BenchRate_Click" Tag="250"/>
+                                                <Button Style="{StaticResource FlatBtn}" ui:CornerProps.Radius="6" Padding="4,4.5"
+                                                        Background="{Binding BenchRateHz, Converter={StaticResource SegBg}, ConverterParameter=500}"
+                                                        Foreground="{Binding BenchRateHz, Converter={StaticResource SegFg}, ConverterParameter=500}"
+                                                        Content="500 Hz" FontSize="10.5" FontWeight="SemiBold" Click="BenchRate_Click" Tag="500"/>
+                                                <Button Style="{StaticResource FlatBtn}" ui:CornerProps.Radius="6" Padding="4,4.5"
+                                                        Background="{Binding BenchRateHz, Converter={StaticResource SegBg}, ConverterParameter=1000}"
+                                                        Foreground="{Binding BenchRateHz, Converter={StaticResource SegFg}, ConverterParameter=1000}"
+                                                        Content="1 kHz" FontSize="10.5" FontWeight="SemiBold" Click="BenchRate_Click" Tag="1000"/>
+                                            </UniformGrid>
+                                        </Border>
+                                    </Grid>
+
+                                    <Grid Margin="0,0,0,9">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <Button Grid.Column="0" Style="{StaticResource FlatBtn}" ui:CornerProps.Radius="6" Padding="10,7"
+                                                Background="{StaticResource AccentBrush}" Foreground="White"
+                                                IsEnabled="{Binding CanRunBench}" Click="RunBench_Click">
+                                            <StackPanel Orientation="Horizontal">
+                                                <Viewbox Width="9.5" Height="10.5" VerticalAlignment="Center" Margin="0,0,6,0">
+                                                    <Canvas Width="16" Height="18">
+                                                        <Polygon Points="2,1.5 14.5,9 2,16.5" Fill="White"/>
+                                                    </Canvas>
+                                                </Viewbox>
+                                                <TextBlock Text="{Binding RunBenchButtonText}" FontSize="11.5" FontWeight="SemiBold"/>
+                                            </StackPanel>
+                                        </Button>
+                                        <Button Grid.Column="1" Style="{StaticResource FlatBtn}" ui:CornerProps.Radius="6" Padding="11,7" Margin="8,0,0,0"
+                                                Background="{StaticResource PillBgBrush}" BorderBrush="#20FFFFFF" BorderThickness="1"
+                                                Foreground="{StaticResource TextPrimaryBrush}" IsEnabled="{Binding CanRunBench}" Click="RunCompare_Click">
+                                            <StackPanel Orientation="Horizontal">
+                                                <Viewbox Width="12" Height="11" VerticalAlignment="Center" Margin="0,0,6,0">
+                                                    <Canvas Width="20" Height="18">
+                                                        <Rectangle Width="3.5" Height="7" RadiusX="1" RadiusY="1" Canvas.Left="2" Canvas.Top="9" Fill="#D0D7E2"/>
+                                                        <Rectangle Width="3.5" Height="13" RadiusX="1" RadiusY="1" Canvas.Left="8.2" Canvas.Top="3" Fill="#D0D7E2"/>
+                                                        <Rectangle Width="3.5" Height="10" RadiusX="1" RadiusY="1" Canvas.Left="14.5" Canvas.Top="6" Fill="#D0D7E2"/>
+                                                    </Canvas>
+                                                </Viewbox>
+                                                <TextBlock Text="Compare All" FontSize="11.5" FontWeight="SemiBold"/>
+                                            </StackPanel>
+                                        </Button>
+                                    </Grid>
+
+                                    <StackPanel Visibility="{Binding HasBenchmark, Converter={StaticResource BoolVis}}">
+                                        <Grid Margin="0,0,0,6">
+                                            <TextBlock Text="{Binding BenchHeaderText}" FontSize="11" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                                            <TextBlock Text="{Binding BenchLossText}" FontSize="10.5" FontFamily="Cascadia Mono, Consolas"
+                                                       Foreground="{Binding BenchHasLoss, Converter={StaticResource LossFg}}" HorizontalAlignment="Right"/>
+                                        </Grid>
+
+                                        <!-- Responsive Full-Width RTT Sparkline -->
+                                        <Border CornerRadius="6" Background="#38000000" BorderBrush="#14FFFFFF" BorderThickness="1" Height="70" Margin="0,0,0,8" ClipToBounds="True">
+                                            <Viewbox Stretch="Fill">
+                                                <Canvas Width="380" Height="68">
+                                                    <Line X1="4" X2="376" Y1="{Binding SparklineP50Y}" Y2="{Binding SparklineP50Y}"
+                                                          Stroke="#7730D158" StrokeThickness="1" StrokeDashArray="3 3"/>
+                                                    <Polyline Points="{Binding SparklinePoints}" Stroke="{StaticResource CyanBrush}" StrokeThickness="1.5"/>
+                                                </Canvas>
+                                            </Viewbox>
+                                        </Border>
+
+                                        <!-- 6 Metric Tiles -->
+                                        <UniformGrid Columns="3" Rows="2" Margin="0,0,0,6">
+                                            <Border Background="#0EFFFFFF" CornerRadius="6" Padding="4,5.5" Margin="0,0,4,5">
+                                                <StackPanel HorizontalAlignment="Center">
+                                                    <TextBlock Text="p50 RTT" FontSize="9.5" Foreground="{StaticResource TextSecondaryBrush}" HorizontalAlignment="Center"/>
+                                                    <TextBlock Text="{Binding BenchP50Text}" FontSize="12" FontWeight="Bold" FontFamily="Cascadia Mono, Consolas" Foreground="{StaticResource GreenBrush}" HorizontalAlignment="Center"/>
+                                                </StackPanel>
+                                            </Border>
+                                            <Border Background="#0EFFFFFF" CornerRadius="6" Padding="4,5.5" Margin="2,0,2,5">
+                                                <StackPanel HorizontalAlignment="Center">
+                                                    <TextBlock Text="p95 RTT" FontSize="9.5" Foreground="{StaticResource TextSecondaryBrush}" HorizontalAlignment="Center"/>
+                                                    <TextBlock Text="{Binding BenchP95Text}" FontSize="12" FontWeight="Bold" FontFamily="Cascadia Mono, Consolas" HorizontalAlignment="Center"/>
+                                                </StackPanel>
+                                            </Border>
+                                            <Border Background="#0EFFFFFF" CornerRadius="6" Padding="4,5.5" Margin="4,0,0,5">
+                                                <StackPanel HorizontalAlignment="Center">
+                                                    <TextBlock Text="p99 RTT" FontSize="9.5" Foreground="{StaticResource TextSecondaryBrush}" HorizontalAlignment="Center"/>
+                                                    <TextBlock Text="{Binding BenchP99Text}" FontSize="12" FontWeight="Bold" FontFamily="Cascadia Mono, Consolas" HorizontalAlignment="Center"/>
+                                                </StackPanel>
+                                            </Border>
+                                            <Border Background="#0EFFFFFF" CornerRadius="6" Padding="4,5.5" Margin="0,0,4,0">
+                                                <StackPanel HorizontalAlignment="Center">
+                                                    <TextBlock Text="Jitter" FontSize="9.5" Foreground="{StaticResource TextSecondaryBrush}" HorizontalAlignment="Center"/>
+                                                    <TextBlock Text="{Binding BenchJitterText}" FontSize="12" FontWeight="Bold" FontFamily="Cascadia Mono, Consolas" HorizontalAlignment="Center"/>
+                                                </StackPanel>
+                                            </Border>
+                                            <Border Background="#0EFFFFFF" CornerRadius="6" Padding="4,5.5" Margin="2,0,2,0">
+                                                <StackPanel HorizontalAlignment="Center">
+                                                    <TextBlock Text="1-Way Est" FontSize="9.5" Foreground="{StaticResource TextSecondaryBrush}" HorizontalAlignment="Center"/>
+                                                    <TextBlock Text="{Binding BenchOneWayText}" FontSize="12" FontWeight="Bold" FontFamily="Cascadia Mono, Consolas" HorizontalAlignment="Center"/>
+                                                </StackPanel>
+                                            </Border>
+                                            <Border Background="#0EFFFFFF" CornerRadius="6" Padding="4,5.5" Margin="4,0,0,0">
+                                                <StackPanel HorizontalAlignment="Center">
+                                                    <TextBlock Text="240Hz Lag" FontSize="9.5" Foreground="{StaticResource TextSecondaryBrush}" HorizontalAlignment="Center"/>
+                                                    <TextBlock Text="{Binding BenchFramesText}" FontSize="12" FontWeight="Bold" FontFamily="Cascadia Mono, Consolas" HorizontalAlignment="Center"/>
+                                                </StackPanel>
+                                            </Border>
+                                        </UniformGrid>
+
+                                        <TextBlock Text="{Binding BenchFooterText}" FontSize="9.5" FontFamily="Cascadia Mono, Consolas" Foreground="{StaticResource TextSecondaryBrush}"/>
+                                    </StackPanel>
+
+                                    <TextBlock Visibility="{Binding HasBenchmark, Converter={StaticResource InvBoolVis}}"
+                                               Text="Sends 200 paced 32-byte binary UDP packets at real mouse polling rates to measure end-to-end RTT, RFC 3550 jitter, loss, and 240 Hz frame impact."
+                                               FontSize="10.5" Foreground="{StaticResource TextSecondaryBrush}" TextWrapping="Wrap"/>
+                                </StackPanel>
+                            </Border>
+
+                            <!-- Compare Transports Table -->
+                            <Border Style="{StaticResource SectionCard}" Visibility="{Binding HasCompareResults, Converter={StaticResource BoolVis}}">
+                                <StackPanel>
+                                    <StackPanel Orientation="Horizontal" Margin="0,0,0,7">
+                                        <Viewbox Width="13" Height="11" VerticalAlignment="Center" Margin="0,0,6,0">
+                                            <Canvas Width="22" Height="18">
+                                                <Rectangle Width="19" Height="14" RadiusX="2.5" RadiusY="2.5" Canvas.Left="1.5" Canvas.Top="2" Stroke="{StaticResource AccentLightBrush}" StrokeThickness="2"/>
+                                                <Line X1="6" Y1="6.8" X2="16" Y2="6.8" Stroke="{StaticResource AccentLightBrush}" StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                                                <Line X1="6" Y1="11.2" X2="16" Y2="11.2" Stroke="{StaticResource AccentLightBrush}" StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                                            </Canvas>
+                                        </Viewbox>
+                                        <TextBlock Text="Transport Comparison" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource TextSecondaryBrush}"/>
+                                    </StackPanel>
+                                    <ItemsControl ItemsSource="{Binding CompareRows}">
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate>
+                                                <Grid Margin="0,2.5">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="82"/>
+                                                        <ColumnDefinition Width="*"/>
+                                                        <ColumnDefinition Width="Auto"/>
+                                                        <ColumnDefinition Width="Auto"/>
+                                                    </Grid.ColumnDefinitions>
+                                                    <TextBlock Grid.Column="0" Text="{Binding TransportLabel}" FontSize="11" FontWeight="SemiBold"/>
+                                                    <TextBlock Grid.Column="1" Text="{Binding P50Text}" FontSize="10.5" FontFamily="Cascadia Mono, Consolas"/>
+                                                    <TextBlock Grid.Column="2" Text="{Binding P99Text}" FontSize="10.5" FontFamily="Cascadia Mono, Consolas" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,8,0"/>
+                                                    <TextBlock Grid.Column="3" Text="{Binding JitterText}" FontSize="10.5" FontFamily="Cascadia Mono, Consolas" Foreground="{StaticResource CyanBrush}"/>
+                                                </Grid>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
+
+                        <!-- TAB 3: TUNING -->
+                        <StackPanel Visibility="{Binding SelectedTab, Converter={StaticResource TabVis}, ConverterParameter=3}">
+                            <Border Style="{StaticResource SectionCard}">
+                                <StackPanel>
+                                    <StackPanel Orientation="Horizontal" Margin="0,0,0,9">
+                                        <!-- slider.horizontal.3 vector -->
+                                        <Viewbox Width="13" Height="12" VerticalAlignment="Center" Margin="0,0,6,0">
+                                            <Canvas Width="22" Height="20">
+                                                <Line X1="2" Y1="4" X2="20" Y2="4" Stroke="{StaticResource AccentLightBrush}" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                                                <Ellipse Width="5" Height="5" Canvas.Left="12" Canvas.Top="1.5" Fill="{StaticResource AccentLightBrush}"/>
+                                                <Line X1="2" Y1="10" X2="20" Y2="10" Stroke="{StaticResource AccentLightBrush}" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                                                <Ellipse Width="5" Height="5" Canvas.Left="5" Canvas.Top="7.5" Fill="{StaticResource AccentLightBrush}"/>
+                                                <Line X1="2" Y1="16" X2="20" Y2="16" Stroke="{StaticResource AccentLightBrush}" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                                                <Ellipse Width="5" Height="5" Canvas.Left="11" Canvas.Top="13.5" Fill="{StaticResource AccentLightBrush}"/>
+                                            </Canvas>
+                                        </Viewbox>
+                                        <TextBlock Text="Cursor &amp; Keyboard" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource TextSecondaryBrush}"/>
+                                    </StackPanel>
+
+                                    <Grid>
+                                        <TextBlock Text="Remote Cursor Speed" FontSize="11.5"/>
+                                        <TextBlock Text="{Binding SensitivityText}" FontSize="11" FontFamily="Cascadia Mono, Consolas" Foreground="{StaticResource TextSecondaryBrush}" HorizontalAlignment="Right"/>
+                                    </Grid>
+                                    <Slider Style="{StaticResource FluentSlider}" Minimum="0.4" Maximum="2.2" SmallChange="0.05" LargeChange="0.1" TickFrequency="0.05" IsSnapToTickEnabled="True"
+                                            Value="{Binding Sensitivity, Mode=TwoWay}" Margin="0,3,0,9"/>
+
+                                    <Grid Margin="0,0,0,9">
+                                        <TextBlock Text="Edge Barrier Delay" FontSize="11.5" VerticalAlignment="Center"/>
+                                        <Border Background="{StaticResource TrackBgBrush}" CornerRadius="8" Padding="2.5" Width="190" HorizontalAlignment="Right">
+                                            <UniformGrid Rows="1">
+                                                <Button Style="{StaticResource FlatBtn}" ui:CornerProps.Radius="6" Padding="4,4.5"
+                                                        Background="{Binding BarrierMs, Converter={StaticResource SegBg}, ConverterParameter=0}"
+                                                        Foreground="{Binding BarrierMs, Converter={StaticResource SegFg}, ConverterParameter=0}"
+                                                        Content="0 ms" FontSize="10.5" FontWeight="SemiBold" Click="Barrier_Click" Tag="0"/>
+                                                <Button Style="{StaticResource FlatBtn}" ui:CornerProps.Radius="6" Padding="4,4.5"
+                                                        Background="{Binding BarrierMs, Converter={StaticResource SegBg}, ConverterParameter=40}"
+                                                        Foreground="{Binding BarrierMs, Converter={StaticResource SegFg}, ConverterParameter=40}"
+                                                        Content="40 ms" FontSize="10.5" FontWeight="SemiBold" Click="Barrier_Click" Tag="40"/>
+                                                <Button Style="{StaticResource FlatBtn}" ui:CornerProps.Radius="6" Padding="4,4.5"
+                                                        Background="{Binding BarrierMs, Converter={StaticResource SegBg}, ConverterParameter=80}"
+                                                        Foreground="{Binding BarrierMs, Converter={StaticResource SegFg}, ConverterParameter=80}"
+                                                        Content="80 ms" FontSize="10.5" FontWeight="SemiBold" Click="Barrier_Click" Tag="80"/>
+                                            </UniformGrid>
+                                        </Border>
+                                    </Grid>
+
+                                    <Grid Margin="0,0,0,8">
+                                        <TextBlock Text="Smart Win &#x2194; Mac Modifier Swap (Ctrl &#x2194; &#x2318;)" FontSize="11.5" VerticalAlignment="Center"/>
+                                        <CheckBox Style="{StaticResource FluentSwitch}" HorizontalAlignment="Right" IsChecked="{Binding SwapCmdCtrl, Mode=TwoWay}"/>
+                                    </Grid>
+                                    <Button Style="{StaticResource FlatBtn}" HorizontalAlignment="Left" Padding="0,2,4,7" Foreground="{StaticResource AccentLightBrush}" Click="OpenBindings_Click">
+                                        <StackPanel Orientation="Horizontal">
+                                            <Viewbox Width="12" Height="10" VerticalAlignment="Center" Margin="0,0,6,0">
+                                                <Canvas Width="24" Height="18">
+                                                    <Rectangle Width="21" Height="14" RadiusX="2.5" RadiusY="2.5" Canvas.Left="1.5" Canvas.Top="2" Stroke="{StaticResource AccentLightBrush}" StrokeThickness="2"/>
+                                                    <Line X1="7" Y1="11.5" X2="17" Y2="11.5" Stroke="{StaticResource AccentLightBrush}" StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                                                </Canvas>
+                                            </Viewbox>
+                                            <TextBlock Text="Customize Keychron Keys &amp; Mouse Buttons&#x2026;" FontSize="11" FontWeight="Medium"/>
+                                        </StackPanel>
+                                    </Button>
+                                    <Grid Margin="0,2,0,0">
+                                        <TextBlock Text="Auto-Sync Text Clipboard on Cross" FontSize="11.5" VerticalAlignment="Center"/>
+                                        <CheckBox Style="{StaticResource FluentSwitch}" HorizontalAlignment="Right" IsChecked="{Binding ClipboardSync, Mode=TwoWay}"/>
+                                    </Grid>
+                                </StackPanel>
+                            </Border>
+
+                            <!-- Tray Icon Color Scale & Matched Glyph Legend (mirrors macOS Menu Bar Icon Color Scale) -->
+                            <Border Style="{StaticResource SectionCard}">
+                                <StackPanel>
+                                    <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+                                        <!-- paintpalette vector -->
+                                        <Viewbox Width="13" Height="13" VerticalAlignment="Center" Margin="0,0,6,0">
+                                            <Canvas Width="24" Height="24">
+                                                <Ellipse Width="18" Height="18" Canvas.Left="3" Canvas.Top="3" Stroke="{StaticResource AccentLightBrush}" StrokeThickness="2"/>
+                                                <Ellipse Width="3" Height="3" Canvas.Left="7.5" Canvas.Top="8" Fill="#FFFFFF"/>
+                                                <Ellipse Width="3" Height="3" Canvas.Left="13" Canvas.Top="7.5" Fill="{StaticResource YellowBrush}"/>
+                                                <Ellipse Width="3" Height="3" Canvas.Left="14.5" Canvas.Top="13" Fill="{StaticResource DangerBrush}"/>
+                                                <Ellipse Width="3" Height="3" Canvas.Left="8.5" Canvas.Top="14" Fill="{StaticResource CyanBrush}"/>
+                                            </Canvas>
+                                        </Viewbox>
+                                        <TextBlock Text="System Tray Icon Color Scale" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource TextSecondaryBrush}"/>
+                                    </StackPanel>
+
+                                    <WrapPanel Orientation="Horizontal" Margin="0,0,0,6">
+                                        <StackPanel Orientation="Horizontal" Margin="0,0,12,3">
+                                            <Ellipse Width="8" Height="8" Fill="#FFFFFF" Stroke="#44FFFFFF" StrokeThickness="0.5" Margin="0,0,5,0" VerticalAlignment="Center"/>
+                                            <TextBlock Text="&lt; 12ms Normal" FontSize="10" Foreground="{StaticResource TextSecondaryBrush}"/>
+                                        </StackPanel>
+                                        <StackPanel Orientation="Horizontal" Margin="0,0,12,3">
+                                            <Ellipse Width="8" Height="8" Fill="{StaticResource YellowBrush}" Margin="0,0,5,0" VerticalAlignment="Center"/>
+                                            <TextBlock Text="12&#x2013;25ms Med" FontSize="10" Foreground="{StaticResource TextSecondaryBrush}"/>
+                                        </StackPanel>
+                                        <StackPanel Orientation="Horizontal" Margin="0,0,12,3">
+                                            <Ellipse Width="8" Height="8" Fill="{StaticResource DangerBrush}" Margin="0,0,5,0" VerticalAlignment="Center"/>
+                                            <TextBlock Text="&gt; 25ms Slow" FontSize="10" Foreground="{StaticResource TextSecondaryBrush}"/>
+                                        </StackPanel>
+                                        <StackPanel Orientation="Horizontal" Margin="0,0,0,3">
+                                            <Ellipse Width="8" Height="8" Fill="{StaticResource CyanBrush}" Margin="0,0,5,0" VerticalAlignment="Center"/>
+                                            <TextBlock Text="Active Control" FontSize="10" Foreground="{StaticResource TextSecondaryBrush}"/>
+                                        </StackPanel>
+                                    </WrapPanel>
+
+                                    <!-- Matched macOS / Windows tray icon states legend -->
+                                    <Border Background="#20000000" CornerRadius="6" Padding="8,6">
+                                        <UniformGrid Rows="1">
+                                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                                                <Viewbox Width="13" Height="13" Margin="0,0,5,0">
+                                                    <Canvas Width="24" Height="24">
+                                                        <Rectangle Width="13" Height="9.5" RadiusX="2" RadiusY="2" Canvas.Left="2" Canvas.Top="4" Stroke="#FFFFFF" StrokeThickness="2" Opacity="0.82">
+                                                            <Rectangle.RenderTransform><RotateTransform Angle="-11" CenterX="6.5" CenterY="4.75"/></Rectangle.RenderTransform>
+                                                        </Rectangle>
+                                                        <Rectangle Width="13.5" Height="10" RadiusX="2" RadiusY="2" Canvas.Left="8.5" Canvas.Top="10.2" Fill="#1A1D24" Stroke="#FFFFFF" StrokeThickness="2"/>
+                                                    </Canvas>
+                                                </Viewbox>
+                                                <TextBlock Text="LAN" FontSize="9.5" Foreground="{StaticResource TextSecondaryBrush}" VerticalAlignment="Center"/>
+                                            </StackPanel>
+                                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                                                <Viewbox Width="13" Height="11" Margin="0,0,5,0">
+                                                    <Canvas Width="24" Height="16">
+                                                        <Polygon Points="1.5,12.5 9.5,2.5 14.2,6.8 22.5,3.5 14.5,13.5 9.8,9.2" Fill="#FFFFFF"/>
+                                                    </Canvas>
+                                                </Viewbox>
+                                                <TextBlock Text="USB4" FontSize="9.5" Foreground="{StaticResource TextSecondaryBrush}" VerticalAlignment="Center"/>
+                                            </StackPanel>
+                                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                                                <Viewbox Width="13" Height="13" Margin="0,0,5,0">
+                                                    <Canvas Width="24" Height="24">
+                                                        <Polygon Points="2.5,2.5 2.5,18.2 6.8,14.6 9.5,21.2 12.1,20.0 9.4,13.6 14.6,13.0" Fill="{StaticResource CyanBrush}"/>
+                                                        <Line X1="12.5" Y1="4.8" X2="20.6" Y2="4.8" Stroke="{StaticResource CyanBrush}" StrokeThickness="2.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                                                        <Line X1="15.2" Y1="9.2" X2="22.0" Y2="9.2" Stroke="{StaticResource CyanBrush}" StrokeThickness="2.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                                                        <Line X1="17.2" Y1="13.6" X2="21.6" Y2="13.6" Stroke="{StaticResource CyanBrush}" StrokeThickness="2.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                                                    </Canvas>
+                                                </Viewbox>
+                                                <TextBlock Text="Active" FontSize="9.5" Foreground="{StaticResource TextSecondaryBrush}" VerticalAlignment="Center"/>
+                                            </StackPanel>
+                                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                                                <Viewbox Width="13" Height="13" Margin="0,0,5,0">
+                                                    <Canvas Width="24" Height="24">
+                                                        <Rectangle Width="18" Height="13" RadiusX="2.5" RadiusY="2.5" Canvas.Left="3" Canvas.Top="5.5" Stroke="#8E8E93" StrokeThickness="2"/>
+                                                        <Line X1="4" Y1="20" X2="20" Y2="4" Stroke="#8E8E93" StrokeThickness="2.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                                                    </Canvas>
+                                                </Viewbox>
+                                                <TextBlock Text="Paused" FontSize="9.5" Foreground="{StaticResource TextSecondaryBrush}" VerticalAlignment="Center"/>
+                                            </StackPanel>
+                                        </UniformGrid>
+                                    </Border>
+                                </StackPanel>
+                            </Border>
+
+                            <!-- App & Safety -->
+                            <Border Style="{StaticResource SectionCard}">
+                                <StackPanel>
+                                    <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+                                        <!-- shield.checkered vector -->
+                                        <Viewbox Width="12" Height="13" VerticalAlignment="Center" Margin="0,0,6,0">
+                                            <Canvas Width="20" Height="22">
+                                                <Path Data="M10,1.5 L18,4.8 L18,11.2 C18,16.2 14.5,19.4 10,20.8 C5.5,19.4 2,16.2 2,11.2 L2,4.8 Z"
+                                                      Stroke="{StaticResource AccentLightBrush}" StrokeThickness="2" StrokeLineJoin="Round"/>
+                                            </Canvas>
+                                        </Viewbox>
+                                        <TextBlock Text="App &amp; Safety" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource TextSecondaryBrush}"/>
+                                    </StackPanel>
+                                    <Grid Margin="0,0,0,8">
+                                        <TextBlock Text="Start WarpKM at Login" FontSize="11.5" VerticalAlignment="Center"/>
+                                        <CheckBox Style="{StaticResource FluentSwitch}" HorizontalAlignment="Right" IsChecked="{Binding StartAtLogin, Mode=TwoWay}"/>
+                                    </Grid>
+                                    <Grid Margin="0,0,0,8">
+                                        <TextBlock Text="Privilege Level" FontSize="11.5" VerticalAlignment="Center"/>
+                                        <Border CornerRadius="5" Padding="7,2.5" HorizontalAlignment="Right"
+                                                Background="{Binding IsElevated, Converter={StaticResource ElevBg}}">
+                                            <TextBlock Text="{Binding ElevationBadgeText}" FontSize="10" FontWeight="SemiBold"
+                                                       Foreground="{Binding IsElevated, Converter={StaticResource ElevFg}}"/>
+                                        </Border>
+                                    </Grid>
+                                    <Grid>
+                                        <TextBlock Text="Hardware Panic Unlock" FontSize="11.5" VerticalAlignment="Center"/>
+                                        <Border CornerRadius="5" Background="#16FFFFFF" Padding="7,2.5" HorizontalAlignment="Right">
+                                            <TextBlock Text="Ctrl+Alt+Win+Esc" FontSize="10.5" FontWeight="SemiBold" FontFamily="Cascadia Mono, Consolas"/>
+                                        </Border>
+                                    </Grid>
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
+                    </Grid>
+                </ScrollViewer>
+
+                <!-- ROW 3: FIXED FOOTER (matches macOS footerBar) -->
+                <Border Grid.Row="3" BorderBrush="#16FFFFFF" BorderThickness="0,1,0,0" Padding="16,9">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Grid.Column="0" Text="Ctrl+Alt+Win+Esc Panic Release &#x00B7; Ctrl+Alt+W" FontSize="10.5" Foreground="{StaticResource TextSecondaryBrush}" VerticalAlignment="Center"/>
+                        <TextBlock Grid.Column="1" Text="{Binding LivePacketsText}" FontSize="10.5" FontFamily="Cascadia Mono, Consolas"
+                                   Foreground="{StaticResource CyanBrush}" Margin="0,0,10,0" VerticalAlignment="Center"
+                                   Visibility="{Binding HasLivePackets, Converter={StaticResource BoolVis}}"/>
+                        <Button Grid.Column="2" Style="{StaticResource FlatBtn}" Padding="6,2" Content="Quit" FontSize="11.5" FontWeight="Medium"
+                                Foreground="{StaticResource TextSecondaryBrush}" Click="Quit_Click"/>
+                    </Grid>
+                </Border>
+            </Grid>
+        </Border>
+    </Grid>
+</Window>

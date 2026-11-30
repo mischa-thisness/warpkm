@@ -1,0 +1,35 @@
+# OS & Editor
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+.vscode/
+.idea/
+__pycache__/
+*.py[cod]
+
+# macOS & Go build outputs
+dist/
+*.dSYM/
+*.app/
+*.icns
+
+# .NET / Windows build outputs
+windows/WarpKMWin/bin/
+windows/WarpKMWin/obj/
+windows/WarpKMWin/publish/
+windows/WarpKMWin/publish_stage/
+*.exe
+*.dll
+*.pdb
+*.user
+*.suo
+*.cache
+
+# Local runtime state & secrets (NEVER commit)
+config.json
+warpkmwin-status.json
+*.log
+*.env
+*.key
+*.pem

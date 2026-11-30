@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <AssemblyName>WarpKMWin</AssemblyName>
+    <RootNamespace>WarpKMWin</RootNamespace>
+    <ApplicationIcon Condition="Exists('Assets\warpkm.ico')">Assets\warpkm.ico</ApplicationIcon>
+    <Version>0.5.0</Version>
+    <Product>WarpKM — Ultra-Low-Latency Multi-Peer KVM</Product>
+  </PropertyGroup>
+</Project>

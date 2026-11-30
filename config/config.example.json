@@ -1,0 +1,53 @@
+{
+  "LocalName": "desk-pc",
+  "PrimaryPeerName": "studio-mac",
+  "PixelPeerName": "phone-peer",
+  "Enabled": true,
+  "Role": "Dual",
+  "Transport": "Auto",
+  "CrossingEdge": "Right",
+  "MacPortal": {
+    "Position": 0.5,
+    "Span": 0.54,
+    "PhysicalInches": 16.0
+  },
+  "PollingRateHz": 500,
+  "Sensitivity": 1.0,
+  "BarrierMs": 40,
+  "SwapCmdCtrl": true,
+  "ClipboardSync": true,
+  "LockToCurrent": false,
+  "ScrollNatural": false,
+  "HotkeyToggle": "Ctrl+Alt+W",
+  "HotkeyPanic": "Ctrl+Alt+Win+Esc",
+  "Bindings": {
+    "LeftCtrl": "LeftCmd",
+    "LeftWin": "LeftCtrl",
+    "LeftAlt": "LeftOpt",
+    "RightAlt": "RightOpt",
+    "RightWin": "RightCtrl",
+    "RightCtrl": "RightCmd",
+    "AppsMenu": "RightCmd",
+    "CapsLock": "CapsLock",
+    "MouseMiddle": "MiddleClick",
+    "MouseSide1": "MacBrowserBack",
+    "MouseSide2": "MacBrowserFwd"
+  },
+  "Usb4PeerIp": "10.99.99.1",
+  "LanPeerIp": "192.168.1.20",
+  "TailscalePeerIp": "100.64.0.20",
+  "PixelEnabled": true,
+  "PixelEdge": "Bottom",
+  "PixelPortal": {
+    "Position": 0.5,
+    "Span": 0.11,
+    "PhysicalInches": 6.8
+  },
+  "PixelLanIp": "192.168.1.30",
+  "PixelTailscaleIp": "100.64.0.30",
+  "ExtraPeers": [],
+  "agent_mcp_enabled": true,
+  "agent_mcp_port": 18433,
+  "agent_remote_token": "",
+  "agent_allow_input_injection": false
+}

@@ -1,0 +1,794 @@
+package main
+
+import (
+	"crypto/rand"
+	"encoding/binary"
+	"flag"
+	"log"
+	"net"
+	"os"
+	"os/signal"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"time"
+)
+
+type PeerEndpoint struct {
+	Addr *net.UDPAddr
+	Tag  uint8
+	Name string
+}
+
+type Agent struct {
+	conn      *net.UDPConn
+	sessionID uint32
+	seq       atomic.Uint32
+
+	role atomic.Uint32 // RoleClient or RoleHost
+
+	endpoints []PeerEndpoint
+	txPackets atomic.Uint64
+	rxPackets atomic.Uint64
+	boundPort int
+	paused    atomic.Bool
+	locked    atomic.Bool
+	cfgPath   string
+
+	mu                   sync.Mutex
+	activePeer           *net.UDPAddr
+	controllingPeer      *net.UDPAddr
+	controllingSessionID uint32
+	activeTransport      uint8
+	lastPeerRx           time.Time
+	controlled         bool  // true when remote host is currently controlling our cursor
+	returnEdge         uint8 // edge on OUR screen that hands control back to remote host
+	edgePushAccum      int32 // pixels pushed past returnEdge to confirm intentional return
+	enteredAt          time.Time
+	lastMoveAt         time.Time
+	lastClipSent       string
+	lastPeerSessionID  uint32
+	lastEnterSessionID uint32
+	lastEnterSeq       uint32
+	lastMouseSeq       uint32
+	hasMouseSeq        bool
+	virtX              float64
+	virtY              float64
+	lastRealX          int32
+	lastRealY          int32
+	stuckMoves         int32
+}
+
+func clampFloat(v, lo, hi float64) float64 {
+	if v < lo {
+		return lo
+	}
+	if v > hi {
+		return hi
+	}
+	return v
+}
+
+func clampInt32(v, lo, hi int32) int32 {
+	if v < lo {
+		return lo
+	}
+	if v > hi {
+		return hi
+	}
+	return v
+}
+
+func randUint32() uint32 {
+	var b [4]byte
+	_, _ = rand.Read(b[:])
+	v := binary.LittleEndian.Uint32(b[:])
+	if v == 0 {
+		return 1
+	}
+	return v
+}
+
+func clampNorm(val, span int32) uint16 {
+	if span <= 1 {
+		return 32768
+	}
+	if val < 0 {
+		val = 0
+	}
+	if val >= span {
+		val = span - 1
+	}
+	return uint16((int64(val) * 65535) / int64(span-1))
+}
+
+func edgeEntryPoint(b ScreenBounds, edge uint8, norm uint16, inset int32) (int32, int32) {
+	frac := float64(norm) / 65535.0
+	switch edge {
+	case EdgeRight:
+		return b.X + b.W - 1 - inset, b.Y + int32(frac*float64(b.H-1))
+	case EdgeLeft:
+		return b.X + inset, b.Y + int32(frac*float64(b.H-1))
+	case EdgeTop:
+		return b.X + int32(frac*float64(b.W-1)), b.Y + inset
+	case EdgeBottom:
+		return b.X + int32(frac*float64(b.W-1)), b.Y + b.H - 1 - inset
+	default:
+		return b.X + b.W/2, b.Y + b.H/2
+	}
+}
+
+func (a *Agent) nextSeq() uint32 {
+	return a.seq.Add(1)
+}
+
+func (a *Agent) sendTo(addr *net.UDPAddr, pkt []byte) {
+	if addr == nil || a.conn == nil {
+		return
+	}
+	if _, err := a.conn.WriteToUDP(pkt, addr); err == nil {
+		a.txPackets.Add(1)
+	}
+}
+
+func (a *Agent) sendLeave(addr *net.UDPAddr, edge uint8, norm uint16) {
+	var buf [32]byte
+	h := Header{
+		MsgType:     MsgLeave,
+		Seq:         a.nextSeq(),
+		TimestampNs: uint64(time.Now().UnixNano()),
+		SessionID:   a.sessionID,
+	}
+	n := encodeEdgeEvent(buf[:], h, edge, norm)
+	// Send 3 copies (0ms, 1ms, 2ms) so a dropped Wi-Fi packet never traps the cursor!
+	a.sendTo(addr, buf[:n])
+	go func(dst *net.UDPAddr, payload []byte) {
+		time.Sleep(1 * time.Millisecond)
+		a.sendTo(dst, payload)
+		time.Sleep(2 * time.Millisecond)
+		a.sendTo(dst, payload)
+	}(addr, append([]byte(nil), buf[:n]...))
+
+	// Also push local clipboard text back to host on return if changed
+	if clip := getClipboardText(); clip != "" && len(clip) <= 1350 {
+		a.mu.Lock()
+		changed := clip != a.lastClipSent
+		if changed {
+			a.lastClipSent = clip
+		}
+		a.mu.Unlock()
+		if changed {
+			cbuf := make([]byte, HeaderSize+len(clip))
+			encodeHeader(cbuf, Header{
+				MsgType:     MsgClipboardText,
+				Seq:         a.nextSeq(),
+				TimestampNs: uint64(time.Now().UnixNano()),
+				SessionID:   a.sessionID,
+			})
+			copy(cbuf[HeaderSize:], clip)
+			a.sendTo(addr, cbuf)
+		}
+	}
+}
+
+func (a *Agent) handlePacket(data []byte, src *net.UDPAddr) {
+	recvStart := time.Now()
+	h, err := decodeHeader(data)
+	if err != nil {
+		return
+	}
+	a.rxPackets.Add(1)
+
+	// Instant ultra-low-latency PING -> PONG echo (zero lock!)
+	if h.MsgType == MsgPing && len(data) >= 32 {
+		benchID := binary.LittleEndian.Uint32(data[20:24])
+		clientSendNs := binary.LittleEndian.Uint64(data[24:32])
+		procUs := uint32(time.Since(recvStart).Microseconds())
+		var resp [36]byte
+		n := encodePong(resp[:], Header{
+			MsgType:     MsgPong,
+			Seq:         h.Seq,
+			TimestampNs: uint64(time.Now().UnixNano()),
+			SessionID:   a.sessionID,
+		}, benchID, clientSendNs, procUs)
+		a.sendTo(src, resp[:n])
+		return
+	}
+
+	a.mu.Lock()
+	if a.controlled && a.controllingPeer != nil {
+		if src.IP.Equal(a.controllingPeer.IP) {
+			a.lastPeerRx = recvStart
+			if a.controllingSessionID != 0 && h.SessionID != a.controllingSessionID && h.MsgType != MsgEnter {
+				// Active controlling host restarted while controlling us — release everything safely
+				a.controlled = false
+				a.controllingSessionID = 0
+				a.hasMouseSeq = false
+				a.mu.Unlock()
+				releaseAllInjected()
+				a.mu.Lock()
+			}
+		}
+	} else {
+		a.lastPeerRx = recvStart
+		a.lastPeerSessionID = h.SessionID
+		a.activePeer = src
+	}
+	a.mu.Unlock()
+
+	switch h.MsgType {
+	case MsgHello:
+		// Reply with HELLO_ACK carrying our current screen dimensions and role
+		b := getScreenBounds()
+		var resp [32]byte
+		tag := TransportLAN
+		if len(data) >= 22 {
+			tag = data[21]
+		}
+		n := encodeHello(resp[:], Header{
+			MsgType:     MsgHelloAck,
+			Seq:         a.nextSeq(),
+			TimestampNs: uint64(time.Now().UnixNano()),
+			SessionID:   a.sessionID,
+		}, uint8(a.role.Load()), tag, uint16(b.W), uint16(b.H), platformOSCode())
+		a.sendTo(src, resp[:n])
+
+	case MsgHelloAck:
+		// Peer alive; nothing else required
+
+	case MsgEnter:
+		if len(data) < 24 || a.paused.Load() {
+			return
+		}
+		hostEdge := data[20]
+		normPos := binary.LittleEndian.Uint16(data[22:24])
+		ourEdge := oppositeEdge(hostEdge)
+
+		// Unconditionally deduplicate 3x redundant Wi-Fi ENTER copies by (sessionID, seq),
+		// even if a fast bounce already cleared a.controlled!
+		a.mu.Lock()
+		if h.SessionID == a.lastEnterSessionID && h.Seq == a.lastEnterSeq {
+			a.mu.Unlock()
+			return
+		}
+		a.lastEnterSessionID = h.SessionID
+		a.lastEnterSeq = h.Seq
+		if a.controlled && a.returnEdge == ourEdge && time.Since(a.enteredAt) < 120*time.Millisecond {
+			a.mu.Unlock()
+			return
+		}
+		a.mu.Unlock()
+
+		b := getScreenBounds()
+		ex, ey := edgeEntryPoint(b, ourEdge, normPos, platformEntryInset())
+		setCursorPos(ex, ey)
+		rx, ry, posOK := getCursorPos()
+		if !posOK {
+			rx, ry = ex, ey
+		}
+
+		now := time.Now()
+		a.mu.Lock()
+		a.controlled = true
+		a.controllingPeer = src
+		a.controllingSessionID = h.SessionID
+		a.activePeer = src
+		a.lastPeerRx = now
+		a.returnEdge = ourEdge
+		a.edgePushAccum = 0
+		a.enteredAt = now
+		a.lastMoveAt = now
+		a.hasMouseSeq = false
+		a.virtX = float64(ex)
+		a.virtY = float64(ey)
+		a.lastRealX = rx
+		a.lastRealY = ry
+		a.stuckMoves = 0
+		a.mu.Unlock()
+		log.Printf("[client] ENTER from %v hostEdge=%d -> ourEdge=%d pos=(%d,%d) screen=%dx%d", src, hostEdge, ourEdge, ex, ey, b.W, b.H)
+
+	case MsgLeave:
+		// Only relevant when we are Host and remote client returns cursor to us
+		if a.role.Load() == uint32(RoleHost) && len(data) >= 24 {
+			remoteEdge := data[20]
+			normPos := binary.LittleEndian.Uint16(data[22:24])
+			hostReleaseToLocal(oppositeEdge(remoteEdge), normPos)
+		}
+
+	case MsgMouseRel:
+		if len(data) < 26 {
+			return
+		}
+		dx := int16(binary.LittleEndian.Uint16(data[20:22]))
+		dy := int16(binary.LittleEndian.Uint16(data[22:24]))
+
+		a.mu.Lock()
+		ctrl := a.controlled && (a.controllingSessionID == 0 || h.SessionID == a.controllingSessionID)
+		if !ctrl {
+			a.mu.Unlock()
+			return
+		}
+		if a.hasMouseSeq {
+			deltaSeq := int32(h.Seq - a.lastMouseSeq)
+			if deltaSeq <= 0 && deltaSeq > -10000 {
+				a.mu.Unlock()
+				return
+			}
+		}
+		a.lastMouseSeq = h.Seq
+		a.hasMouseSeq = true
+		rEdge := a.returnEdge
+		enteredAt := a.enteredAt
+		prevMoveAt := a.lastMoveAt
+		now := time.Now()
+		a.lastMoveAt = now
+		a.mu.Unlock()
+
+		// Defense-in-depth: drop any giant host warp-jump spike right after ENTER before injecting!
+		if now.Sub(enteredAt) < 80*time.Millisecond && (dx > 400 || dx < -400 || dy > 400 || dy < -400) {
+			return
+		}
+
+		injOK := injectMouseRel(dx, dy)
+		cx, cy, posOK := getCursorPos()
+		b := getScreenBounds()
+		dtSec := now.Sub(prevMoveAt).Seconds()
+		vGain := platformVirtualGain(dx, dy, dtSec)
+
+		// Hybrid real + calibrated virtual cursor tracking
+		a.mu.Lock()
+		useVirtual := false
+		minX, maxX := float64(b.X), float64(b.X+b.W-1)
+		minY, maxY := float64(b.Y), float64(b.Y+b.H-1)
+		if !injOK || !posOK {
+			a.stuckMoves++
+			a.virtX = clampFloat(a.virtX+float64(dx)*vGain, minX, maxX)
+			a.virtY = clampFloat(a.virtY+float64(dy)*vGain, minY, maxY)
+			useVirtual = true
+		} else if cx != a.lastRealX || cy != a.lastRealY {
+			a.stuckMoves = 0
+			a.lastRealX = cx
+			a.lastRealY = cy
+			a.virtX = float64(cx)
+			a.virtY = float64(cy)
+		} else if dx != 0 || dy != 0 {
+			// Real cursor did not move: either pinned at an outer screen border, async lag, or UIPI drop
+			pinnedAtBorder := (cx <= b.X && dx < 0) || (cx >= b.X+b.W-1 && dx > 0) ||
+				(cy <= b.Y && dy < 0) || (cy >= b.Y+b.H-1 && dy > 0)
+			if !pinnedAtBorder {
+				a.stuckMoves++
+				a.virtX = clampFloat(a.virtX+float64(dx)*vGain, minX, maxX)
+				a.virtY = clampFloat(a.virtY+float64(dy)*vGain, minY, maxY)
+				if a.stuckMoves >= 3 {
+					useVirtual = true
+				}
+			}
+		}
+		effX, effY := cx, cy
+		if useVirtual {
+			effX, effY = int32(a.virtX+0.5), int32(a.virtY+0.5)
+		}
+		a.mu.Unlock()
+
+		// 100ms grace window after entry prevents accidental double-bounce across the seam
+		if now.Sub(enteredAt) < 100*time.Millisecond {
+			return
+		}
+
+		// Check if cursor pushed into our return edge to seamlessly hand control back to host
+		atEdge := false
+		var push int32
+		var norm uint16
+
+		switch rEdge {
+		case EdgeRight:
+			if effX >= b.X+b.W-1 && dx > 0 {
+				atEdge = true
+				push = int32(dx)
+				norm = clampNorm(effY-b.Y, b.H)
+			}
+		case EdgeLeft:
+			if effX <= b.X && dx < 0 {
+				atEdge = true
+				push = int32(-dx)
+				norm = clampNorm(effY-b.Y, b.H)
+			}
+		case EdgeTop:
+			if effY <= b.Y && dy < 0 {
+				atEdge = true
+				push = int32(-dy)
+				norm = clampNorm(effX-b.X, b.W)
+			}
+		case EdgeBottom:
+			if effY >= b.Y+b.H-1 && dy > 0 {
+				atEdge = true
+				push = int32(dy)
+				norm = clampNorm(effX-b.X, b.W)
+			}
+		}
+
+		a.mu.Lock()
+		if atEdge {
+			a.edgePushAccum += push
+			if a.edgePushAccum >= platformReturnPush() {
+				leaveDst := a.controllingPeer
+				if leaveDst == nil {
+					leaveDst = src
+				}
+				a.controlled = false
+				a.controllingSessionID = 0
+				a.edgePushAccum = 0
+				a.stuckMoves = 0
+				a.mu.Unlock()
+				releaseAllInjected()
+				onClientLeaveHook()
+				a.sendLeave(leaveDst, rEdge, norm)
+				log.Printf("[client] LEAVE back to %v edge=%d norm=%d virtual=%v", src, rEdge, norm, useVirtual)
+				return
+			}
+		} else {
+			a.edgePushAccum = 0
+		}
+		a.mu.Unlock()
+
+	case MsgMouseBtn:
+		if len(data) < 22 {
+			return
+		}
+		btn := data[20]
+		down := data[21] != 0
+		a.mu.Lock()
+		ctrl := a.controlled && (a.controllingSessionID == 0 || h.SessionID == a.controllingSessionID)
+		a.mu.Unlock()
+		if down && !ctrl {
+			return
+		}
+		trackMouseBtn(btn, down)
+
+	case MsgMouseWheel:
+		if len(data) < 25 {
+			return
+		}
+		a.mu.Lock()
+		ctrl := a.controlled && (a.controllingSessionID == 0 || h.SessionID == a.controllingSessionID)
+		a.mu.Unlock()
+		if !ctrl {
+			return
+		}
+		dx := int16(binary.LittleEndian.Uint16(data[20:22]))
+		dy := int16(binary.LittleEndian.Uint16(data[22:24]))
+		flags := data[24]
+		injectMouseWheel(dx, dy, flags)
+
+	case MsgKey:
+		if len(data) < 24 {
+			return
+		}
+		hid := binary.LittleEndian.Uint16(data[20:22])
+		down := data[22] != 0
+		a.mu.Lock()
+		ctrl := a.controlled && (a.controllingSessionID == 0 || h.SessionID == a.controllingSessionID)
+		a.mu.Unlock()
+		if down && !ctrl {
+			return
+		}
+		injectKey(hid, down)
+
+	case MsgReleaseAll:
+		a.mu.Lock()
+		if a.controlled && a.controllingSessionID != 0 && h.SessionID != a.controllingSessionID {
+			a.mu.Unlock()
+			return
+		}
+		wasCtrl := a.controlled
+		a.controlled = false
+		a.controllingSessionID = 0
+		a.edgePushAccum = 0
+		a.mu.Unlock()
+		releaseAllInjected()
+		if wasCtrl {
+			onClientLeaveHook()
+		}
+
+	case MsgClipboardText:
+		if len(data) > HeaderSize {
+			txt := string(data[HeaderSize:])
+			a.mu.Lock()
+			a.lastClipSent = txt
+			a.mu.Unlock()
+			setClipboardText(txt)
+		}
+
+	case MsgRoleSync:
+		// Peer tells us what role WE should adopt (0=Client, 1=Host) and crossing edge
+		if len(data) >= 22 {
+			newRole := data[20]
+			newEdge := data[21]
+			oldRole := uint8(a.role.Swap(uint32(newRole)))
+			if newRole == RoleHost {
+				a.mu.Lock()
+				a.controlled = false
+				a.mu.Unlock()
+				releaseAllInjected()
+				a.enableHostMode(newEdge)
+				log.Printf("[role] Switched to HOST mode (edge=%d)", newEdge)
+			} else if oldRole == RoleHost {
+				stopHostCapture()
+				log.Printf("[role] Switched to CLIENT mode")
+			}
+		}
+	}
+}
+
+func (a *Agent) enableHostMode(edge uint8) {
+	startHostCapture(edge, hostEventHandler{
+		onEnter: func(e uint8, norm uint16) {
+			a.mu.Lock()
+			dst := a.activePeer
+			a.mu.Unlock()
+			var buf [24]byte
+			n := encodeEdgeEvent(buf[:], Header{
+				MsgType: MsgEnter, Seq: a.nextSeq(), TimestampNs: uint64(time.Now().UnixNano()), SessionID: a.sessionID,
+			}, e, norm)
+			a.sendTo(dst, buf[:n])
+		},
+		onRel: func(dx, dy int16) {
+			a.mu.Lock()
+			dst := a.activePeer
+			a.mu.Unlock()
+			var buf [26]byte
+			n := encodeMouseRel(buf[:], Header{
+				MsgType: MsgMouseRel, Seq: a.nextSeq(), TimestampNs: uint64(time.Now().UnixNano()), SessionID: a.sessionID,
+			}, dx, dy, 0)
+			a.sendTo(dst, buf[:n])
+		},
+		onBtn: func(btn uint8, down bool) {
+			a.mu.Lock()
+			dst := a.activePeer
+			a.mu.Unlock()
+			var buf [22]byte
+			n := encodeMouseBtn(buf[:], Header{
+				MsgType: MsgMouseBtn, Seq: a.nextSeq(), TimestampNs: uint64(time.Now().UnixNano()), SessionID: a.sessionID,
+			}, btn, down)
+			a.sendTo(dst, buf[:n])
+		},
+		onWheel: func(dx, dy int16) {
+			a.mu.Lock()
+			dst := a.activePeer
+			a.mu.Unlock()
+			var buf [25]byte
+			n := encodeMouseWheel(buf[:], Header{
+				MsgType: MsgMouseWheel, Seq: a.nextSeq(), TimestampNs: uint64(time.Now().UnixNano()), SessionID: a.sessionID,
+			}, dx, dy, 0)
+			a.sendTo(dst, buf[:n])
+		},
+		onKey: func(hid uint16, down bool) {
+			a.mu.Lock()
+			dst := a.activePeer
+			a.mu.Unlock()
+			var buf [24]byte
+			n := encodeKey(buf[:], Header{
+				MsgType: MsgKey, Seq: a.nextSeq(), TimestampNs: uint64(time.Now().UnixNano()), SessionID: a.sessionID,
+			}, hid, down, 0)
+			a.sendTo(dst, buf[:n])
+		},
+	})
+}
+
+func (a *Agent) beaconLoop(stop <-chan struct{}) {
+	ticker := time.NewTicker(1 * time.Second)
+	defer ticker.Stop()
+
+	sendAll := func() {
+		b := getScreenBounds()
+		var buf [32]byte
+		for _, ep := range a.endpoints {
+			n := encodeHello(buf[:], Header{
+				MsgType:     MsgHello,
+				Seq:         a.nextSeq(),
+				TimestampNs: uint64(time.Now().UnixNano()),
+				SessionID:   a.sessionID,
+			}, uint8(a.role.Load()), ep.Tag, uint16(b.W), uint16(b.H), platformOSCode())
+			a.sendTo(ep.Addr, buf[:n])
+		}
+	}
+
+	sendAll()
+	for {
+		select {
+		case <-stop:
+			return
+		case <-ticker.C:
+			sendAll()
+			// Safety timeout: if remote host disappeared while controlling us, release stuck keys
+			a.mu.Lock()
+			stuck := a.controlled && !a.lastPeerRx.IsZero() && time.Since(a.lastPeerRx) > 2500*time.Millisecond
+			if stuck {
+				a.controlled = false
+				a.edgePushAccum = 0
+			}
+			a.mu.Unlock()
+			if stuck {
+				log.Println("[safety] Host heartbeat timeout while controlled — releasing all keys/buttons")
+				releaseAllInjected()
+				onClientLeaveHook()
+			}
+		}
+	}
+}
+
+func parseEndpoints(raw string) []PeerEndpoint {
+	var out []PeerEndpoint
+	for _, part := range strings.Split(raw, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		// Format: tag:host:port or host:port
+		tag := TransportLAN
+		name := "lan"
+		addrStr := part
+		if strings.HasPrefix(part, "usb4:") {
+			tag = TransportUSB4
+			name = "usb4"
+			addrStr = strings.TrimPrefix(part, "usb4:")
+		} else if strings.HasPrefix(part, "lan:") {
+			tag = TransportLAN
+			name = "lan"
+			addrStr = strings.TrimPrefix(part, "lan:")
+		} else if strings.HasPrefix(part, "ts:") {
+			tag = TransportTailscale
+			name = "tailscale"
+			addrStr = strings.TrimPrefix(part, "ts:")
+		}
+		if !strings.Contains(addrStr, ":") {
+			addrStr = addrStr + ":48890"
+		}
+		ua, err := net.ResolveUDPAddr("udp4", addrStr)
+		if err != nil {
+			log.Printf("skipping bad endpoint %q: %v", part, err)
+			continue
+		}
+		out = append(out, PeerEndpoint{Addr: ua, Tag: tag, Name: name})
+	}
+	return out
+}
+
+func main() {
+	listenAddr := flag.String("listen", ":48890", "UDP listen address")
+	peersFlag := flag.String("peers", "", "Comma-separated host endpoints (tag:ip:port); defaults to WARPKM_PEERS or config.json")
+	roleFlag := flag.String("role", "client", "Initial role: client or host")
+	edgeFlag := flag.String("edge", "right", "Host crossing edge when role=host (left/right/top/bottom)")
+	logFile := flag.String("log", "", "Optional log file path")
+	cfgFlag := flag.String("config", "", "Optional config.json path (overrides WARPKM_CONFIG_PATH / ~/.config/warpkm/config.json)")
+	mcpHttpFlag := flag.String("mcp-http", "", "Optional embedded MCP/REST/SSE HTTP listen address (e.g. 127.0.0.1:18433)")
+	mcpStdioFlag := flag.Bool("mcp-stdio", false, "Run as stdio MCP JSON-RPC 2.0 server (zero dependencies)")
+	mcpConfigFlag := flag.String("mcp-config", "", "Print MCP client JSON config snippet (http|stdio|claude|cursor|antigravity|codex|vscode) and exit")
+	flag.Parse()
+
+	if *cfgFlag != "" {
+		_ = os.Setenv("WARPKM_CONFIG_PATH", *cfgFlag)
+	}
+
+	if *mcpConfigFlag != "" {
+		printMcpClientConfig(*mcpConfigFlag)
+		return
+	}
+
+	if *mcpStdioFlag {
+		srv := newMCPServer(nil, resolveConfigPath())
+		srv.serveStdio()
+		return
+	}
+
+	if *logFile != "" {
+		if f, err := os.OpenFile(*logFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644); err == nil {
+			log.SetOutput(f)
+		}
+	}
+
+	cleanup := platformInit()
+	defer cleanup()
+
+	laddr, err := net.ResolveUDPAddr("udp4", *listenAddr)
+	if err != nil {
+		log.Fatalf("resolve listen: %v", err)
+	}
+	conn, err := net.ListenUDP("udp4", laddr)
+	if err != nil {
+		log.Fatalf("listen udp %s: %v", *listenAddr, err)
+	}
+	defer conn.Close()
+	_ = conn.SetReadBuffer(1 << 20)
+	_ = conn.SetWriteBuffer(1 << 20)
+
+	rawPeers := strings.TrimSpace(*peersFlag)
+	if rawPeers == "" {
+		rawPeers = strings.TrimSpace(os.Getenv("WARPKM_PEERS"))
+	}
+	cfgPath := resolveConfigPath()
+	var eps []PeerEndpoint
+	if rawPeers != "" {
+		eps = parseEndpoints(rawPeers)
+	} else {
+		eps = loadEndpointsFromConfig(cfgPath)
+	}
+
+	boundPort := DefaultPort
+	if ua, ok := conn.LocalAddr().(*net.UDPAddr); ok {
+		boundPort = ua.Port
+	}
+
+	agent := &Agent{
+		conn:      conn,
+		sessionID: randUint32(),
+		endpoints: eps,
+		boundPort: boundPort,
+		cfgPath:   cfgPath,
+	}
+	if strings.EqualFold(*roleFlag, "host") {
+		agent.role.Store(uint32(RoleHost))
+		var e uint8 = EdgeRight
+		switch strings.ToLower(*edgeFlag) {
+		case "left":
+			e = EdgeLeft
+		case "top":
+			e = EdgeTop
+		case "bottom":
+			e = EdgeBottom
+		}
+		agent.enableHostMode(e)
+	} else {
+		agent.role.Store(uint32(RoleClient))
+	}
+
+	b := getScreenBounds()
+	log.Printf("WarpKM peer started (session=%08x listen=%s screen=%dx%d role=%s endpoints=%d)",
+		agent.sessionID, *listenAddr, b.W, b.H, *roleFlag, len(agent.endpoints))
+
+	stop := make(chan struct{})
+	go agent.beaconLoop(stop)
+
+	mcpBind := strings.TrimSpace(*mcpHttpFlag)
+	if mcpBind == "" && strings.TrimSpace(os.Getenv("WARPKM_MCP_PORT")) != "" {
+		mcpBind = "127.0.0.1:" + strings.TrimSpace(os.Getenv("WARPKM_MCP_PORT"))
+	}
+	var mcpSrv *MCPServer
+	if mcpBind != "" {
+		mcpSrv = newMCPServer(agent, cfgPath)
+		go func() {
+			if err := mcpSrv.serveHTTP(mcpBind); err != nil {
+				log.Printf("[mcp] HTTP server stopped: %v", err)
+			}
+		}()
+	}
+
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
+	go func() {
+		<-sigCh
+		close(stop)
+		if mcpSrv != nil {
+			mcpSrv.close()
+		}
+		stopHostCapture()
+		releaseAllInjected()
+		_ = conn.Close()
+		os.Exit(0)
+	}()
+
+	buf := make([]byte, 2048)
+	for {
+		n, src, err := conn.ReadFromUDP(buf)
+		if err != nil {
+			select {
+			case <-stop:
+				return
+			default:
+				continue
+			}
+		}
+		agent.handlePacket(buf[:n], src)
+	}
+}

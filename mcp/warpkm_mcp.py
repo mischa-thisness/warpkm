@@ -1,0 +1,1942 @@
+#!/usr/bin/env python3
+"""
+warpkm_mcp.py — Universal Zero-Dependency Stdio & Streamable HTTP MCP Server for WarpKM (v0.5.0).
+
+Pure Python 3.9+ stdlib (zero pip packages required). Works on macOS, Windows 11, Linux, and Android Termux:
+  1. Fast Path (Live Desktop App / Go Peer): Proxies MCP JSON-RPC 2.0 to the embedded Streamable HTTP MCP
+     endpoint inside WarpKM.app (macOS), WarpKMWin.exe (Windows), or warpkm-peer (Go) at
+     http://127.0.0.1:18433/mcp (override via WARPKM_URL, WARPKM_MCP_PORT, and optional WARPKM_MCP_TOKEN).
+  2. Standalone Fallback (Headless / App Closed): Reads & writes ~/.config/warpkm/config.json
+     (with legacy ~/.warpkm/config.json fallback), speaks the 26-byte binary UDP WKM1 protocol (:48890)
+     directly for live multi-route MsgPing/MsgPong latency probing, clipboard push, peer switching, and
+     opt-in gated synthetic input injection.
+  3. Built-in Streamable HTTP + REST API v1 + OpenAPI 3.1 + Agent Manifest + Live SSE Server (`--http`).
+
+Usage:
+  python3 mcp/warpkm_mcp.py                                # Start MCP stdio server
+  python3 mcp/warpkm_mcp.py --http --port 18433            # Start Streamable HTTP MCP + REST + SSE server
+  python3 mcp/warpkm_mcp.py --print-config http            # Print MCP client JSON snippet
+  python3 mcp/warpkm_mcp.py --self-test                    # Run isolated zero-mutation end-to-end test suite
+"""
+from __future__ import annotations
+
+import argparse
+import copy
+import hmac
+import http.server
+import json
+import os
+import platform
+import queue
+import random
+import shutil
+import socket
+import socketserver
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.request
+import uuid
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+SERVER_NAME = "warpkm"
+SERVER_VERSION = "0.5.0"
+DEFAULT_MCP_PORT = 18433
+WKM_MAGIC = 0x574B  # "WK"
+WKM_VERSION = 1
+WKM_HEADER_SIZE = 20
+WKM_DEFAULT_PORT = 48890
+
+MSG_HELLO = 0x01
+MSG_HELLO_ACK = 0x02
+MSG_ENTER = 0x03
+MSG_LEAVE = 0x04
+MSG_MOUSE_REL = 0x05
+MSG_MOUSE_BTN = 0x06
+MSG_MOUSE_WHEEL = 0x07
+MSG_KEY = 0x08
+MSG_RELEASE_ALL = 0x09
+MSG_PING = 0x0A
+MSG_PONG = 0x0B
+MSG_CLIPBOARD_TEXT = 0x0C
+MSG_ROLE_SYNC = 0x0D
+
+EDGE_MAP = {"left": 0, "right": 1, "top": 2, "bottom": 3}
+BTN_MAP = {"left": 0, "right": 1, "middle": 2, "x1": 3, "back": 3, "x2": 4, "forward": 4}
+
+SUPPORTED_PROTOCOLS = {
+    "2024-11-05",
+    "2025-03-26",
+    "2025-06-18",
+    "2025-11-25",
+    "2026-01-26",
+}
+
+
+# ---------------------------------------------------------------------------
+# Config Resolution, Persistence & Security Helpers
+# ---------------------------------------------------------------------------
+
+def resolve_config_path() -> Path:
+    env_p = os.environ.get("WARPKM_CONFIG_PATH", "").strip()
+    if env_p:
+        return Path(env_p)
+    xdg = Path.home() / ".config" / "warpkm" / "config.json"
+    if xdg.exists():
+        return xdg
+    legacy = Path.home() / ".warpkm" / "config.json"
+    if legacy.exists():
+        return legacy
+    return xdg
+
+
+def default_config() -> Dict[str, Any]:
+    host = socket.gethostname() or "warpkm-host"
+    is_mac = platform.system().lower() == "darwin"
+    return {
+        "LocalName": host,
+        "PrimaryPeerName": "desk-pc" if is_mac else "studio-mac",
+        "PixelPeerName": "phone-peer",
+        "Enabled": True,
+        "Role": "Dual",
+        "Transport": "Auto",
+        "CrossingEdge": "Left" if is_mac else "Right",
+        "MacPortal": {"Position": 0.5, "Span": 0.54, "PhysicalInches": 16.0},
+        "PollingRateHz": 500,
+        "Sensitivity": 1.0,
+        "BarrierMs": 40,
+        "SwapCmdCtrl": True,
+        "ClipboardSync": True,
+        "LockToCurrent": False,
+        "ScrollNatural": False,
+        "HotkeyToggle": "Ctrl+Opt+W" if is_mac else "Ctrl+Alt+W",
+        "HotkeyPanic": "Ctrl+Opt+Cmd+Esc" if is_mac else "Ctrl+Alt+Win+Esc",
+        "Usb4PeerIp": "10.99.99.2" if is_mac else "10.99.99.1",
+        "LanPeerIp": "",
+        "TailscalePeerIp": "",
+        "PixelEnabled": True,
+        "PixelEdge": "Bottom",
+        "PixelPortal": {"Position": 0.5, "Span": 0.11, "PhysicalInches": 6.8},
+        "PixelLanIp": "",
+        "PixelTailscaleIp": "",
+        "ExtraPeers": [],
+        "agent_mcp_enabled": True,
+        "agent_mcp_port": DEFAULT_MCP_PORT,
+        "agent_remote_token": "",
+        "agent_allow_input_injection": False,
+    }
+
+
+def load_config() -> Dict[str, Any]:
+    cfg = default_config()
+    path = resolve_config_path()
+    try:
+        if path.exists():
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                cfg.update(raw)
+    except Exception:
+        pass
+    if not isinstance(cfg.get("ExtraPeers"), list):
+        cfg["ExtraPeers"] = []
+    if not isinstance(cfg.get("MacPortal"), dict):
+        cfg["MacPortal"] = {"Position": 0.5, "Span": 0.54, "PhysicalInches": 16.0}
+    if not isinstance(cfg.get("PixelPortal"), dict):
+        cfg["PixelPortal"] = {"Position": 0.5, "Span": 0.11, "PhysicalInches": 6.8}
+    return cfg
+
+
+def save_config(cfg: Dict[str, Any]) -> None:
+    path = resolve_config_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+    tmp.replace(path)
+
+
+def resolve_mcp_port(cfg: Optional[Dict[str, Any]] = None) -> int:
+    env_p = os.environ.get("WARPKM_MCP_PORT", "").strip()
+    if env_p.isdigit():
+        val = int(env_p)
+        if 1 <= val <= 65535:
+            return val
+    c = cfg if cfg is not None else load_config()
+    try:
+        val = int(c.get("agent_mcp_port", DEFAULT_MCP_PORT))
+        if 1 <= val <= 65535:
+            return val
+    except Exception:
+        pass
+    return DEFAULT_MCP_PORT
+
+
+def resolve_remote_token(cfg: Optional[Dict[str, Any]] = None) -> str:
+    env_t = os.environ.get("WARPKM_MCP_TOKEN", "").strip()
+    if env_t:
+        return env_t
+    c = cfg if cfg is not None else load_config()
+    return str(c.get("agent_remote_token", "") or "").strip()
+
+
+def constant_time_eq(a: str, b: str) -> bool:
+    if not a or not b:
+        return False
+    return hmac.compare_digest(a.encode("utf-8"), b.encode("utf-8"))
+
+
+def redact_secrets(obj: Any) -> Any:
+    if isinstance(obj, dict):
+        out: Dict[str, Any] = {}
+        for k, v in obj.items():
+            kl = str(k).lower()
+            if any(tok in kl for tok in ("token", "secret", "password")) and isinstance(v, str) and v:
+                out[k] = "***REDACTED***"
+            else:
+                out[k] = redact_secrets(v)
+        return out
+    if isinstance(obj, list):
+        return [redact_secrets(x) for x in obj]
+    return obj
+
+
+# ---------------------------------------------------------------------------
+# WKM1 26-Byte Binary UDP Wire Protocol Helpers (Pure Stdlib)
+# ---------------------------------------------------------------------------
+
+def wkm_encode_header(msg_type: int, seq: int, ts_ns: int, session_id: int) -> bytes:
+    return struct.pack("<HBB I Q I", WKM_MAGIC, WKM_VERSION, msg_type & 0xFF, seq & 0xFFFFFFFF, ts_ns & 0xFFFFFFFFFFFFFFFF, session_id & 0xFFFFFFFF)
+
+
+def wkm_decode_header(data: bytes) -> Optional[Tuple[int, int, int, int]]:
+    if len(data) < WKM_HEADER_SIZE:
+        return None
+    magic, ver, mtype, seq, ts_ns, sid = struct.unpack_from("<HBB I Q I", data, 0)
+    if magic != WKM_MAGIC or ver != WKM_VERSION:
+        return None
+    return mtype, seq, ts_ns, sid
+
+
+def wkm_send_udp(ip: str, port: int, payload: bytes) -> bool:
+    ip = (ip or "").strip()
+    if not ip:
+        return False
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        sock.sendto(payload, (ip, int(port or WKM_DEFAULT_PORT)))
+        return True
+    except Exception:
+        return False
+    finally:
+        sock.close()
+
+
+def wkm_probe_route(transport: str, ip: str, port: int = WKM_DEFAULT_PORT, samples: int = 3, timeout_ms: int = 400) -> Dict[str, Any]:
+    ip = (ip or "").strip()
+    samples = max(1, min(10, int(samples)))
+    timeout_sec = max(0.1, min(2.0, int(timeout_ms) / 1000.0))
+    if not ip:
+        return {
+            "transport": transport, "ip": "", "port": port, "reachable": False,
+            "sent": 0, "received": 0, "loss_pct": 100.0,
+            "min_ms": None, "p50_ms": None, "max_ms": None, "peer_proc_us": None,
+        }
+
+    sid = random.randint(1, 0xFFFFFFFF)
+    bench_id = 0x50524F42  # "PROB"
+    rtts: List[float] = []
+    procs: List[float] = []
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.settimeout(timeout_sec)
+    try:
+        for seq in range(1, samples + 1):
+            t0 = time.monotonic_ns()
+            hdr = wkm_encode_header(MSG_PING, seq, t0, sid)
+            pkt = hdr + struct.pack("<IQ", bench_id, t0)
+            sock.sendto(pkt, (ip, int(port or WKM_DEFAULT_PORT)))
+            try:
+                rx, _ = sock.recvfrom(128)
+                t1 = time.monotonic_ns()
+                dec = wkm_decode_header(rx)
+                if dec and dec[0] == MSG_PONG and len(rx) >= 36:
+                    _, sent_ns, proc_us = struct.unpack_from("<IQI", rx, 20)
+                    delta = (t1 - sent_ns) if t1 >= sent_ns else (t1 - t0)
+                    rtts.append(round(max(0.01, delta / 1_000_000.0), 3))
+                    procs.append(float(proc_us))
+            except socket.timeout:
+                pass
+            except OSError:
+                break
+    except OSError:
+        pass
+    finally:
+        sock.close()
+
+    if not rtts:
+        return {
+            "transport": transport, "ip": ip, "port": port, "reachable": False,
+            "sent": samples, "received": 0, "loss_pct": 100.0,
+            "min_ms": None, "p50_ms": None, "max_ms": None, "peer_proc_us": None,
+        }
+    rtts.sort()
+    return {
+        "transport": transport,
+        "ip": ip,
+        "port": port,
+        "reachable": True,
+        "sent": samples,
+        "received": len(rtts),
+        "loss_pct": round((samples - len(rtts)) / samples * 100.0, 1),
+        "min_ms": rtts[0],
+        "p50_ms": rtts[len(rtts) // 2],
+        "max_ms": rtts[-1],
+        "peer_proc_us": round(sum(procs) / len(procs), 1) if procs else 0.0,
+    }
+
+
+def utf8_safe_prefix(text: str, max_bytes: int = 1350) -> bytes:
+    raw = text.encode("utf-8")
+    if len(raw) <= max_bytes:
+        return raw
+    end = max_bytes
+    while end > 0 and (raw[end] & 0xC0) == 0x80:
+        end -= 1
+    return raw[:end]
+
+
+def read_local_clipboard() -> str:
+    sys_name = platform.system().lower()
+    try:
+        if sys_name == "darwin" and shutil.which("pbpaste"):
+            return subprocess.check_output(["pbpaste"], timeout=2.0).decode("utf-8", errors="replace")
+        if sys_name == "windows":
+            out = subprocess.check_output(
+                ["powershell", "-NoProfile", "-NonInteractive", "-Command", "[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-Clipboard -Raw"],
+                timeout=3.0,
+            )
+            return out.decode("utf-8", errors="replace")
+        for cmd in (["wl-paste", "-n"], ["xclip", "-o", "-selection", "clipboard"], ["xsel", "-ob"]):
+            if shutil.which(cmd[0]):
+                return subprocess.check_output(cmd, timeout=2.0).decode("utf-8", errors="replace")
+    except Exception:
+        pass
+    return ""
+
+
+def write_local_clipboard(text: str) -> bool:
+    sys_name = platform.system().lower()
+    try:
+        if sys_name == "darwin" and shutil.which("pbcopy"):
+            subprocess.run(["pbcopy"], input=text.encode("utf-8"), timeout=2.0, check=True)
+            return True
+        if sys_name == "windows":
+            subprocess.run(
+                ["powershell", "-NoProfile", "-NonInteractive", "-Command", "Set-Clipboard -Value ([Console]::In.ReadToEnd())"],
+                input=text.encode("utf-8"),
+                timeout=3.0,
+                check=True,
+            )
+            return True
+        for cmd in (["wl-copy"], ["xclip", "-i", "-selection", "clipboard"], ["xsel", "-ib"]):
+            if shutil.which(cmd[0]):
+                subprocess.run(cmd, input=text.encode("utf-8"), timeout=2.0, check=True)
+                return True
+    except Exception:
+        pass
+    return False
+
+
+# ---------------------------------------------------------------------------
+# HID Mapping for Opt-In Gated warp_send_input
+# ---------------------------------------------------------------------------
+
+KEY_NAME_TO_HID: Dict[str, int] = {
+    "enter": 0x28, "return": 0x28, "esc": 0x29, "escape": 0x29, "backspace": 0x2A, "bksp": 0x2A,
+    "tab": 0x2B, "space": 0x2C, "spacebar": 0x2C, "-": 0x2D, "=": 0x2E, "[": 0x2F, "]": 0x30,
+    "\\": 0x31, ";": 0x33, "'": 0x34, "`": 0x35, ",": 0x36, ".": 0x37, "/": 0x38, "capslock": 0x39,
+    "f1": 0x3A, "f2": 0x3B, "f3": 0x3C, "f4": 0x3D, "f5": 0x3E, "f6": 0x3F,
+    "f7": 0x40, "f8": 0x41, "f9": 0x42, "f10": 0x43, "f11": 0x44, "f12": 0x45,
+    "insert": 0x49, "home": 0x4A, "pageup": 0x4B, "delete": 0x4C, "end": 0x4D, "pagedown": 0x4E,
+    "right": 0x4F, "left": 0x50, "down": 0x51, "up": 0x52,
+    "ctrl": 0xE0, "lctrl": 0xE0, "control": 0xE0, "shift": 0xE1, "lshift": 0xE1,
+    "alt": 0xE2, "opt": 0xE2, "option": 0xE2, "lalt": 0xE2,
+    "cmd": 0xE3, "win": 0xE3, "meta": 0xE3, "super": 0xE3, "gui": 0xE3, "lcmd": 0xE3, "lwin": 0xE3,
+    "rctrl": 0xE4, "rshift": 0xE5, "ralt": 0xE6, "ropt": 0xE6, "rcmd": 0xE7, "rwin": 0xE7,
+    "mute": 0x7F, "volup": 0x80, "voldown": 0x81, "playpause": 0xE8, "next": 0xE9, "prev": 0xEA,
+}
+
+
+def resolve_key_hid(raw: str) -> Optional[int]:
+    k = raw.strip().lower()
+    if len(k) == 1:
+        o = ord(k)
+        if 97 <= o <= 122:
+            return 0x04 + (o - 97)
+        if 49 <= o <= 57:
+            return 0x1E + (o - 49)
+        if o == 48:
+            return 0x27
+    return KEY_NAME_TO_HID.get(k)
+
+
+SHIFT_SYMBOLS: Dict[str, Tuple[int, bool]] = {
+    "\n": (0x28, False), "\r": (0x28, False), "\t": (0x2B, False), " ": (0x2C, False),
+    "-": (0x2D, False), "_": (0x2D, True), "=": (0x2E, False), "+": (0x2E, True),
+    "[": (0x2F, False), "{": (0x2F, True), "]": (0x30, False), "}": (0x30, True),
+    "\\": (0x31, False), "|": (0x31, True), ";": (0x33, False), ":": (0x33, True),
+    "'": (0x34, False), '"': (0x34, True), "`": (0x35, False), "~": (0x35, True),
+    ",": (0x36, False), "<": (0x36, True), ".": (0x37, False), ">": (0x37, True),
+    "/": (0x38, False), "?": (0x38, True), "!": (0x1E, True), "@": (0x1F, True),
+    "#": (0x20, True), "$": (0x21, True), "%": (0x22, True), "^": (0x23, True),
+    "&": (0x24, True), "*": (0x25, True), "(": (0x26, True), ")": (0x27, True),
+}
+
+
+def char_to_hid(ch: str) -> Optional[Tuple[int, bool]]:
+    o = ord(ch)
+    if 97 <= o <= 122:
+        return 0x04 + (o - 97), False
+    if 65 <= o <= 90:
+        return 0x04 + (o - 65), True
+    if 49 <= o <= 57:
+        return 0x1E + (o - 49), False
+    if o == 48:
+        return 0x27, False
+    return SHIFT_SYMBOLS.get(ch)
+
+
+# ---------------------------------------------------------------------------
+# MCP Schema Definitions (10 Tools, 4 Resources, 3 Prompts)
+# ---------------------------------------------------------------------------
+
+def _tool(
+    name: str,
+    title: str,
+    desc: str,
+    props: Dict[str, Any],
+    required: Optional[List[str]] = None,
+    read_only: bool = False,
+    destructive: bool = False,
+    idempotent: bool = True,
+) -> Dict[str, Any]:
+    schema: Dict[str, Any] = {"type": "object", "properties": props}
+    if required:
+        schema["required"] = required
+    return {
+        "name": name,
+        "title": title,
+        "description": desc,
+        "inputSchema": schema,
+        "annotations": {
+            "title": title,
+            "readOnlyHint": read_only,
+            "destructiveHint": destructive,
+            "idempotentHint": idempotent,
+            "openWorldHint": False,
+        },
+    }
+
+
+TOOLS_SPEC: List[Dict[str, Any]] = [
+    _tool(
+        "warp_status",
+        "Get WarpKM Live Status",
+        "Inspect active target node, local role, transport route (USB4/LAN/Tailscale), live RTT ms, packet stats, paused/locked state, and safety flags.",
+        {"refresh": {"type": "boolean"}},
+        read_only=True,
+    ),
+    _tool(
+        "warp_list_peers",
+        "List Configured KVM Peers",
+        "List all configured peers, routes (USB4/LAN/Tailscale), edge assignments, portal geometry, reachability, and RTT.",
+        {"include_offline": {"type": "boolean"}},
+        read_only=True,
+    ),
+    _tool(
+        "warp_switch_target",
+        "Switch Active Keyboard & Mouse Target",
+        "Switch active keyboard/mouse target to 'local' or any configured peer by name or ID.",
+        {
+            "target": {"type": "string", "description": "Target node: 'local', 'primary', 'pixel', or peer name/ID."},
+            "force": {"type": "boolean"},
+        },
+        required=["target"],
+    ),
+    _tool(
+        "warp_control",
+        "Control KVM State & Edge Lock",
+        "Pause, resume, toggle_pause, lock_to_current, unlock_screen_edge, reconnect, or start_android_peer.",
+        {
+            "action": {"type": "string", "enum": ["pause", "resume", "toggle_pause", "lock_to_current", "unlock_screen_edge", "reconnect", "start_android_peer"]},
+            "role": {"type": "string", "enum": ["dual", "host", "client"]},
+            "transport": {"type": "string", "enum": ["auto", "usb4", "lan", "tailscale"]},
+        },
+        required=["action"],
+        idempotent=False,
+    ),
+    _tool(
+        "warp_clipboard",
+        "Read or Sync Mesh Clipboard",
+        "Read local clipboard ('get'), push UTF-8 text to one peer ('push_to_peer'), or sync across all mesh peers ('sync_all').",
+        {
+            "action": {"type": "string", "enum": ["get", "push_to_peer", "sync_all"]},
+            "peer": {"type": "string"},
+            "text": {"type": "string"},
+            "set_local": {"type": "boolean"},
+        },
+        required=["action"],
+        idempotent=False,
+    ),
+    _tool(
+        "warp_peers_config",
+        "Configure Peers, Routes & Edge Portals",
+        "Upsert/remove peers, update USB4/LAN/Tailscale routes, or configure screen edges and portal geometry in config.json.",
+        {
+            "action": {"type": "string", "enum": ["upsert_peer", "remove_peer", "set_routes", "set_edge_layout"]},
+            "peer": {"type": "string"},
+            "name": {"type": "string"},
+            "os": {"type": "string"},
+            "enabled": {"type": "boolean"},
+            "usb4_ip": {"type": "string"},
+            "lan_ip": {"type": "string"},
+            "tailscale_ip": {"type": "string"},
+            "port": {"type": "integer"},
+            "edge": {"type": "string", "enum": ["off", "left", "right", "top", "bottom"]},
+            "position": {"type": "number"},
+            "span": {"type": "number"},
+            "physical_inches": {"type": "number"},
+        },
+        required=["action"],
+    ),
+    _tool(
+        "warp_preferences",
+        "Read or Update KVM Preferences & Guardrails",
+        "Get (secrets redacted) or set role, transport, polling rate, pointer scaling, scroll direction, edge dwell ms, hotkeys, and safety flags.",
+        {
+            "action": {"type": "string", "enum": ["get", "set"]},
+            "local_name": {"type": "string"},
+            "role": {"type": "string", "enum": ["dual", "host", "client"]},
+            "transport": {"type": "string", "enum": ["auto", "usb4", "lan", "tailscale"]},
+            "polling_rate_hz": {"type": "integer"},
+            "sensitivity": {"type": "number"},
+            "barrier_ms": {"type": "integer"},
+            "swap_cmd_ctrl": {"type": "boolean"},
+            "clipboard_sync": {"type": "boolean"},
+            "scroll_natural": {"type": "boolean"},
+            "hotkey_toggle": {"type": "string"},
+            "hotkey_panic": {"type": "string"},
+            "binding_preset": {"type": "string"},
+            "agent_mcp_enabled": {"type": "boolean"},
+            "agent_allow_input_injection": {"type": "boolean"},
+        },
+        required=["action"],
+    ),
+    _tool(
+        "warp_probe_routes",
+        "Probe Live Multi-Transport UDP Latency",
+        "Send real WKM1 MsgPing UDP probes across USB4, LAN, and Tailscale routes for each peer and report optimal lowest-RTT route.",
+        {
+            "peer": {"type": "string"},
+            "samples": {"type": "integer"},
+            "timeout_ms": {"type": "integer"},
+        },
+        read_only=True,
+    ),
+    _tool(
+        "warp_send_input",
+        "Inject Synthetic Input via WKM1 (Opt-In)",
+        "Strictly gated by agent_allow_input_injection=true (default false) AND confirm=true. Emits key_chord, type_text, mouse_move, mouse_click, mouse_wheel, or release_all over WKM1.",
+        {
+            "target": {"type": "string"},
+            "action": {"type": "string", "enum": ["key_chord", "type_text", "mouse_move", "mouse_click", "mouse_wheel", "release_all"]},
+            "keys": {"type": "array", "items": {"type": "string"}},
+            "text": {"type": "string"},
+            "dx": {"type": "integer"},
+            "dy": {"type": "integer"},
+            "button": {"type": "string", "enum": ["left", "right", "middle", "x1", "x2"]},
+            "confirm": {"type": "boolean"},
+        },
+        required=["target", "action", "confirm"],
+        destructive=True,
+        idempotent=False,
+    ),
+    _tool(
+        "warp_diagnostics",
+        "Run KVM Health & Permissions Diagnostics",
+        "Check UDP :48890 socket bind availability, USB4 interface, platform permissions/UHID readiness, portal overlaps, and config validity.",
+        {"include_network_interfaces": {"type": "boolean"}},
+        read_only=True,
+    ),
+]
+
+RESOURCES_SPEC: List[Dict[str, Any]] = [
+    {"uri": "warpkm://status", "name": "Live WarpKM Status", "mimeType": "application/json"},
+    {"uri": "warpkm://peers", "name": "Configured Peers & Routes", "mimeType": "application/json"},
+    {"uri": "warpkm://topology", "name": "Desk Display & Edge Portal Topology", "mimeType": "application/json"},
+    {"uri": "warpkm://config", "name": "Sanitized Configuration (Secrets Redacted)", "mimeType": "application/json"},
+]
+
+PROMPTS_SPEC: List[Dict[str, Any]] = [
+    {"name": "optimize-kvm-routing", "description": "Probe USB4, LAN, and Tailscale routes and tune transport & polling rate for minimum RTT/jitter."},
+    {"name": "configure-three-node-desk", "description": "Configure non-overlapping physical edge portals for a 3-node macOS + Windows + Android desk."},
+    {"name": "diagnose-kvm-latency", "description": "Run diagnostics and multi-route probes to isolate jitter, packet loss, USB4 IP, or permission issues."},
+]
+
+
+def build_prompt_result(name: str) -> Optional[Dict[str, Any]]:
+    prompts = {
+        "optimize-kvm-routing": (
+            "1. Call warp_status and warp_probe_routes(peer='all', samples=5) to measure USB4, LAN, and Tailscale RTT and packet loss.\n"
+            "2. Compare p50/max RTT across routes. If USB4 direct is reachable (<1 ms), select transport='auto' or 'usb4' and polling_rate_hz=1000 (or 0 for raw).\n"
+            "3. Apply tuned settings with warp_preferences(action='set', ...) and confirm via warp_status."
+        ),
+        "configure-three-node-desk": (
+            "1. Read warpkm://topology and call warp_list_peers to inspect configured peers and portals.\n"
+            "2. Ensure primary desktop peer and Android UHID peer do not overlap on the same outer screen edge.\n"
+            "3. Use warp_peers_config(action='set_edge_layout', ...) to align edges and physical spans."
+        ),
+        "diagnose-kvm-latency": (
+            "1. Call warp_diagnostics(include_network_interfaces=true) and warp_probe_routes(peer='all', samples=5).\n"
+            "2. Verify UDP :48890 reachability, USB4 P2P addressing, OS permissions (Accessibility/UIPI/UHID), and packet loss.\n"
+            "3. Summarize findings with actionable fixes."
+        ),
+    }
+    if name not in prompts:
+        return None
+    return {
+        "description": f"WarpKM workflow: {name}",
+        "messages": [{"role": "user", "content": {"type": "text", "text": prompts[name]}}],
+    }
+
+
+# ---------------------------------------------------------------------------
+# Stateful Standalone Engine (Full Real Implementation When App Is Closed or --http)
+# ---------------------------------------------------------------------------
+
+class WarpKMStandaloneEngine:
+    def __init__(self, port: Optional[int] = None) -> None:
+        self.session_id = "warpkmpy-" + uuid.uuid4().hex[:12]
+        self.port = port or resolve_mcp_port()
+        self.active_target = "local"
+        self.tx_packets = 0
+        self.rx_packets = 0
+        self._sse_lock = threading.Lock()
+        self._sse_queues: List[queue.Queue] = []
+
+    def subscribe_sse(self) -> Optional[queue.Queue]:
+        with self._sse_lock:
+            if len(self._sse_queues) >= 16:
+                return None
+            q: queue.Queue = queue.Queue(maxsize=32)
+            self._sse_queues.append(q)
+            return q
+
+    def unsubscribe_sse(self, q: queue.Queue) -> None:
+        with self._sse_lock:
+            if q in self._sse_queues:
+                self._sse_queues.remove(q)
+
+    def broadcast_status(self) -> None:
+        with self._sse_lock:
+            if not self._sse_queues:
+                return
+            queues = list(self._sse_queues)
+        payload = json.dumps(self.build_status(), separators=(",", ":"))
+        frame = f"event: status\ndata: {payload}\n\n"
+        for q in queues:
+            try:
+                q.put_nowait(frame)
+            except queue.Full:
+                pass
+
+    def _portal_overlaps(self, cfg: Dict[str, Any]) -> bool:
+        if not cfg.get("PixelEnabled", True):
+            return False
+        pe = str(cfg.get("PixelEdge", "Off")).strip().lower()
+        ce = str(cfg.get("CrossingEdge", "Right")).strip().lower()
+        if pe in ("off", "none", "disabled", "") or pe != ce:
+            return False
+        def bounds(p: Dict[str, Any]) -> Tuple[float, float]:
+            pos = max(0.0, min(1.0, float(p.get("Position", 0.5))))
+            span = max(0.06, min(1.0, float(p.get("Span", 0.5))))
+            s = pos * (1.0 - span)
+            return s, s + span
+        s1, e1 = bounds(cfg.get("MacPortal", {}))
+        s2, e2 = bounds(cfg.get("PixelPortal", {}))
+        return max(s1, s2) < min(e1, e2) - 0.005
+
+    def _resolve_peer_route(self, cfg: Dict[str, Any], key: str) -> Tuple[str, int, str]:
+        k = (key or "").strip().lower()
+        pname = str(cfg.get("PrimaryPeerName", "studio-mac"))
+        pxname = str(cfg.get("PixelPeerName", "phone-peer"))
+        if k in ("primary", "mac", "macbook", "legion", pname.lower()):
+            ip = next((str(cfg.get(f, "")).strip() for f in ("Usb4PeerIp", "LanPeerIp", "TailscalePeerIp") if str(cfg.get(f, "")).strip()), "")
+            return ip, WKM_DEFAULT_PORT, pname
+        if k in ("pixel", "android", "secondary", pxname.lower()):
+            ip = next((str(cfg.get(f, "")).strip() for f in ("PixelLanIp", "PixelTailscaleIp") if str(cfg.get(f, "")).strip()), "")
+            return ip, WKM_DEFAULT_PORT, pxname
+        for ep in cfg.get("ExtraPeers", []):
+            eid = str(ep.get("Id", "")).lower()
+            ename = str(ep.get("Name", "")).lower()
+            if k in (eid, ename):
+                ip = next((str(ep.get(f, "")).strip() for f in ("Usb4Ip", "LanIp", "TailscaleIp") if str(ep.get(f, "")).strip()), "")
+                return ip, int(ep.get("Port") or WKM_DEFAULT_PORT), str(ep.get("Name") or ep.get("Id"))
+        return "", WKM_DEFAULT_PORT, key
+
+    def build_status(self) -> Dict[str, Any]:
+        cfg = load_config()
+        return {
+            "ok": True,
+            "app": "warpkm-mcp-python",
+            "mode": "standalone_udp",
+            "platform": platform.system().lower(),
+            "version": SERVER_VERSION,
+            "local_name": cfg.get("LocalName", ""),
+            "local_role": str(cfg.get("Role", "Dual")).lower(),
+            "active_target": self.active_target,
+            "controlling_remote": self.active_target != "local",
+            "controlled_by_remote": False,
+            "enabled": bool(cfg.get("Enabled", True)),
+            "paused": not bool(cfg.get("Enabled", True)),
+            "locked_to_current": bool(cfg.get("LockToCurrent", False)),
+            "transport_preference": str(cfg.get("Transport", "Auto")).lower(),
+            "active_transport": "auto" if (cfg.get("LanPeerIp") or cfg.get("Usb4PeerIp") or cfg.get("TailscalePeerIp")) else "none",
+            "rtt_ms": None,
+            "packet_stats": {
+                "packets_per_sec": 0,
+                "tx_packets": self.tx_packets,
+                "rx_packets": self.rx_packets,
+                "udp_port": WKM_DEFAULT_PORT,
+            },
+            "safety": {
+                "agent_mcp_enabled": bool(cfg.get("agent_mcp_enabled", True)),
+                "agent_mcp_port": self.port,
+                "agent_allow_input_injection": bool(cfg.get("agent_allow_input_injection", False)),
+                "remote_token_configured": bool(resolve_remote_token(cfg)),
+            },
+            "ts_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        }
+
+    def build_peers(self, include_offline: bool = True) -> Dict[str, Any]:
+        cfg = load_config()
+        peers: List[Dict[str, Any]] = []
+        if include_offline:
+            peers.append({
+                "id": "primary",
+                "name": cfg.get("PrimaryPeerName", "studio-mac"),
+                "enabled": True,
+                "edge": str(cfg.get("CrossingEdge", "Right")).lower(),
+                "portal": cfg.get("MacPortal", {}),
+                "routes": {
+                    "usb4": cfg.get("Usb4PeerIp", ""),
+                    "lan": cfg.get("LanPeerIp", ""),
+                    "tailscale": cfg.get("TailscalePeerIp", ""),
+                    "port": WKM_DEFAULT_PORT,
+                },
+            })
+            peers.append({
+                "id": "pixel",
+                "name": cfg.get("PixelPeerName", "phone-peer"),
+                "enabled": bool(cfg.get("PixelEnabled", True)),
+                "edge": str(cfg.get("PixelEdge", "Bottom")).lower(),
+                "portal": cfg.get("PixelPortal", {}),
+                "routes": {
+                    "usb4": "",
+                    "lan": cfg.get("PixelLanIp", ""),
+                    "tailscale": cfg.get("PixelTailscaleIp", ""),
+                    "port": WKM_DEFAULT_PORT,
+                },
+            })
+            for ep in cfg.get("ExtraPeers", []):
+                peers.append({
+                    "id": ep.get("Id", ""),
+                    "name": ep.get("Name", ""),
+                    "os": ep.get("Os", "linux"),
+                    "enabled": bool(ep.get("Enabled", True)),
+                    "edge": str(ep.get("Edge", "off")).lower(),
+                    "portal": ep.get("Portal", {}),
+                    "routes": {
+                        "usb4": ep.get("Usb4Ip", ""),
+                        "lan": ep.get("LanIp", ""),
+                        "tailscale": ep.get("TailscaleIp", ""),
+                        "port": int(ep.get("Port") or WKM_DEFAULT_PORT),
+                    },
+                })
+        return {"ok": True, "count": len(peers), "peers": peers}
+
+    def build_topology(self) -> Dict[str, Any]:
+        cfg = load_config()
+        return {
+            "ok": True,
+            "local_name": cfg.get("LocalName", ""),
+            "role": str(cfg.get("Role", "Dual")).lower(),
+            "portal_conflict": self._portal_overlaps(cfg),
+            "portals": {
+                "primary": {
+                    "peer": cfg.get("PrimaryPeerName", "studio-mac"),
+                    "edge": str(cfg.get("CrossingEdge", "Right")).lower(),
+                    "portal": cfg.get("MacPortal", {}),
+                },
+                "pixel": {
+                    "peer": cfg.get("PixelPeerName", "phone-peer"),
+                    "enabled": bool(cfg.get("PixelEnabled", True)),
+                    "edge": str(cfg.get("PixelEdge", "Bottom")).lower(),
+                    "portal": cfg.get("PixelPortal", {}),
+                },
+            },
+        }
+
+    def build_preferences(self, cfg: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        c = cfg if cfg is not None else load_config()
+        return {
+            "ok": True,
+            "local_name": c.get("LocalName", ""),
+            "role": str(c.get("Role", "Dual")).lower(),
+            "transport": str(c.get("Transport", "Auto")).lower(),
+            "polling_rate_hz": int(c.get("PollingRateHz", 500)),
+            "sensitivity": float(c.get("Sensitivity", 1.0)),
+            "barrier_ms": int(c.get("BarrierMs", 40)),
+            "swap_cmd_ctrl": bool(c.get("SwapCmdCtrl", True)),
+            "clipboard_sync": bool(c.get("ClipboardSync", True)),
+            "lock_to_current": bool(c.get("LockToCurrent", False)),
+            "scroll_natural": bool(c.get("ScrollNatural", False)),
+            "hotkey_toggle": str(c.get("HotkeyToggle", "Ctrl+Alt+W")),
+            "hotkey_panic": str(c.get("HotkeyPanic", "Ctrl+Alt+Win+Esc")),
+            "agent_mcp_enabled": bool(c.get("agent_mcp_enabled", True)),
+            "agent_mcp_port": resolve_mcp_port(c),
+            "agent_allow_input_injection": bool(c.get("agent_allow_input_injection", False)),
+            "agent_remote_token": "***REDACTED***" if c.get("agent_remote_token") else "",
+        }
+
+    def build_sanitized_config(self) -> Dict[str, Any]:
+        return redact_secrets(copy.deepcopy(load_config()))
+
+    def build_diagnostics(self, include_interfaces: bool = True) -> Dict[str, Any]:
+        cfg = load_config()
+        cfg_path = resolve_config_path()
+        udp_in_use = False
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            s.bind(("0.0.0.0", WKM_DEFAULT_PORT))
+        except OSError:
+            udp_in_use = True
+        finally:
+            s.close()
+
+        issues: List[str] = []
+        if self._portal_overlaps(cfg):
+            issues.append("Primary peer and Android peer portals overlap on the same edge.")
+        if not any(str(cfg.get(k, "")).strip() for k in ("Usb4PeerIp", "LanPeerIp", "TailscalePeerIp")):
+            issues.append("No routes configured for primary peer.")
+
+        ifaces: List[str] = []
+        if include_interfaces:
+            try:
+                host_ips = socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET)
+                ifaces = sorted({x[4][0] for x in host_ips if x[4][0] != "127.0.0.1"})
+            except Exception:
+                pass
+
+        return {
+            "ok": len(issues) == 0,
+            "platform": platform.system().lower(),
+            "python": platform.python_version(),
+            "version": SERVER_VERSION,
+            "udp_48890": {
+                "port": WKM_DEFAULT_PORT,
+                "bound_by_daemon": udp_in_use,
+                "available_for_bind": not udp_in_use,
+            },
+            "uhid_available": Path("/dev/uhid").exists(),
+            "adb_found": bool(shutil.which("adb")),
+            "config": {
+                "path": str(cfg_path),
+                "exists": cfg_path.exists(),
+                "portal_conflict": self._portal_overlaps(cfg),
+            },
+            "issues": issues,
+            "local_ipv4_addresses": ifaces,
+        }
+
+    def build_agent_manifest(self) -> Dict[str, Any]:
+        cfg = load_config()
+        return {
+            "schema_version": "1.0",
+            "name": SERVER_NAME,
+            "title": "WarpKM — Ultra-Low-Latency 3-Node KVM",
+            "version": SERVER_VERSION,
+            "mcp": {
+                "transport": "streamable-http",
+                "url": f"http://127.0.0.1:{self.port}/mcp",
+                "protocol_versions": sorted(SUPPORTED_PROTOCOLS),
+            },
+            "rest": {
+                "base_url": f"http://127.0.0.1:{self.port}/api/v1",
+                "openapi": f"http://127.0.0.1:{self.port}/openapi.json",
+                "events_sse": f"http://127.0.0.1:{self.port}/api/v1/events",
+            },
+            "security": {
+                "loopback_only_default": True,
+                "browser_origin_blocked": True,
+                "agent_mcp_enabled": bool(cfg.get("agent_mcp_enabled", True)),
+                "agent_allow_input_injection": bool(cfg.get("agent_allow_input_injection", False)),
+                "remote_token_configured": bool(resolve_remote_token(cfg)),
+            },
+        }
+
+    def build_openapi_schema(self) -> Dict[str, Any]:
+        return {
+            "openapi": "3.1.0",
+            "info": {"title": "WarpKM Local Agent & MCP API", "version": SERVER_VERSION},
+            "servers": [{"url": f"http://127.0.0.1:{self.port}"}],
+            "paths": {
+                "/mcp": {"post": {"summary": "Streamable HTTP MCP JSON-RPC 2.0"}, "get": {"summary": "MCP info"}},
+                "/.well-known/agent.json": {"get": {"summary": "Agent discovery manifest"}},
+                "/openapi.json": {"get": {"summary": "OpenAPI 3.1.0 schema"}},
+                "/api/v1/status": {"get": {"summary": "Live KVM status"}},
+                "/api/v1/peers": {"get": {"summary": "List peers & routes"}, "post": {"summary": "Configure peers/routes/edges"}},
+                "/api/v1/topology": {"get": {"summary": "Display & edge portal topology"}},
+                "/api/v1/config": {"get": {"summary": "Sanitized config (secrets redacted)"}},
+                "/api/v1/diagnostics": {"get": {"summary": "KVM diagnostics"}},
+                "/api/v1/events": {"get": {"summary": "Real-time SSE state stream"}},
+                "/api/v1/switch": {"post": {"summary": "Switch active keyboard/mouse target"}},
+                "/api/v1/control": {"post": {"summary": "Pause/resume/lock_to_current/unlock_screen_edge/reconnect"}},
+                "/api/v1/clipboard": {"post": {"summary": "Get/push_to_peer/sync_all mesh clipboard"}},
+                "/api/v1/preferences": {"post": {"summary": "Get/set preferences & guardrails"}},
+                "/api/v1/probe": {"post": {"summary": "Probe multi-transport UDP WKM1 RTT"}},
+                "/api/v1/input": {"post": {"summary": "Opt-in synthetic WKM1 input injection"}},
+                "/api/v1/tool/{name}": {"post": {"summary": "Invoke any MCP tool via REST"}},
+            },
+        }
+
+    def execute_tool(self, name: str, args: Dict[str, Any]) -> Tuple[bool, Dict[str, Any]]:
+        cfg = load_config()
+
+        if name == "warp_status":
+            return True, self.build_status()
+
+        if name == "warp_list_peers":
+            return True, self.build_peers(bool(args.get("include_offline", True)))
+
+        if name == "warp_switch_target":
+            target = str(args.get("target", "")).strip().lower()
+            force = bool(args.get("force", False))
+            if not target:
+                return False, {"ok": False, "error": "missing_target"}
+            if target in ("local", "self", "release", str(cfg.get("LocalName", "")).lower()):
+                self.active_target = "local"
+                self.broadcast_status()
+                return True, {"ok": True, "active_target": "local", "controlling_remote": False}
+            if cfg.get("LockToCurrent", False) and not force:
+                return False, {"ok": False, "error": "locked_to_current", "hint": "Unlock screen edge or pass force=true."}
+            ip, port, peer_name = self._resolve_peer_route(cfg, target)
+            if not ip:
+                return False, {"ok": False, "error": "unknown_or_unrouted_peer", "target": target}
+            sid = random.randint(1, 0xFFFFFFFF)
+            pkt = wkm_encode_header(MSG_ENTER, 1, time.monotonic_ns(), sid) + struct.pack("<BBH", EDGE_MAP["right"], 0, 32768)
+            if wkm_send_udp(ip, port, pkt):
+                self.tx_packets += 1
+            self.active_target = peer_name
+            self.broadcast_status()
+            return True, {"ok": True, "active_target": peer_name, "ip": ip, "port": port}
+
+        if name == "warp_control":
+            action = str(args.get("action", "")).strip().lower()
+            if not action:
+                return False, {"ok": False, "error": "missing_action"}
+            applied: Dict[str, Any] = {"action": action}
+            if action == "pause":
+                cfg["Enabled"] = False
+                self.active_target = "local"
+                applied["enabled"] = False
+            elif action == "resume":
+                cfg["Enabled"] = True
+                applied["enabled"] = True
+            elif action == "toggle_pause":
+                cfg["Enabled"] = not bool(cfg.get("Enabled", True))
+                applied["enabled"] = cfg["Enabled"]
+            elif action == "lock_to_current":
+                cfg["LockToCurrent"] = True
+                applied["locked_to_current"] = True
+            elif action == "unlock_screen_edge":
+                cfg["LockToCurrent"] = False
+                applied["locked_to_current"] = False
+            elif action == "reconnect":
+                applied["reprobed"] = True
+            elif action == "start_android_peer":
+                applied["note"] = "Run WarpKM.app or WarpKMWin.exe to auto-bootstrap warpkm-android via ADB."
+            else:
+                return False, {"ok": False, "error": "unknown_action", "action": action}
+            if args.get("role"):
+                r = str(args["role"]).strip().lower()
+                if r in ("dual", "host", "client"):
+                    cfg["Role"] = r.capitalize()
+                    applied["role"] = r
+            if args.get("transport"):
+                t = str(args["transport"]).strip().lower()
+                if t in ("auto", "usb4", "lan", "tailscale", "ts"):
+                    cfg["Transport"] = "Tailscale" if t == "ts" else t.capitalize()
+                    applied["transport"] = t
+            save_config(cfg)
+            self.broadcast_status()
+            return True, {"ok": True, "applied": applied, "status": self.build_status()}
+
+        if name == "warp_clipboard":
+            action = str(args.get("action", "get")).strip().lower()
+            if action == "get":
+                txt = read_local_clipboard()
+                return True, {
+                    "ok": True,
+                    "action": "get",
+                    "clipboard_sync": bool(cfg.get("ClipboardSync", True)),
+                    "text": txt,
+                    "length_chars": len(txt),
+                    "length_bytes_utf8": len(txt.encode("utf-8")),
+                }
+            text = str(args["text"]) if "text" in args and args["text"] is not None else read_local_clipboard()
+            if not text:
+                return False, {"ok": False, "error": "empty_clipboard_text"}
+            set_local = bool(args.get("set_local", False))
+            if set_local:
+                write_local_clipboard(text)
+            clip_bytes = utf8_safe_prefix(text, 1350)
+            sid = random.randint(1, 0xFFFFFFFF)
+            pkt = wkm_encode_header(MSG_CLIPBOARD_TEXT, 1, time.monotonic_ns(), sid) + clip_bytes
+            if action == "push_to_peer":
+                peer_arg = str(args.get("peer", "primary")).strip()
+                ip, port, peer_name = self._resolve_peer_route(cfg, peer_arg)
+                if not ip:
+                    return False, {"ok": False, "error": "unknown_or_unrouted_peer", "peer": peer_arg}
+                if wkm_send_udp(ip, port, pkt):
+                    self.tx_packets += 1
+                return True, {"ok": True, "action": action, "peer": peer_name, "ip": ip, "bytes_utf8": len(clip_bytes), "set_local": set_local}
+            if action == "sync_all":
+                pushed: List[str] = []
+                for key in ("primary", "pixel"):
+                    if key == "pixel" and not cfg.get("PixelEnabled", True):
+                        continue
+                    ip, port, pn = self._resolve_peer_route(cfg, key)
+                    if ip and wkm_send_udp(ip, port, pkt):
+                        self.tx_packets += 1
+                        pushed.append(pn)
+                for ep in cfg.get("ExtraPeers", []):
+                    if not ep.get("Enabled", True):
+                        continue
+                    ip, port, pn = self._resolve_peer_route(cfg, str(ep.get("Id") or ep.get("Name")))
+                    if ip and wkm_send_udp(ip, port, pkt):
+                        self.tx_packets += 1
+                        pushed.append(pn)
+                return True, {"ok": True, "action": "sync_all", "peers_pushed": pushed, "bytes_utf8": len(clip_bytes), "set_local": set_local}
+            return False, {"ok": False, "error": "unknown_action", "action": action}
+
+        if name == "warp_peers_config":
+            return self._execute_peers_config(cfg, args)
+
+        if name == "warp_preferences":
+            action = str(args.get("action", "get")).strip().lower()
+            if action == "get":
+                return True, self.build_preferences(cfg)
+            if action != "set":
+                return False, {"ok": False, "error": "unknown_action", "action": action}
+            updated: Dict[str, Any] = {}
+            if "local_name" in args and str(args["local_name"]).strip():
+                cfg["LocalName"] = str(args["local_name"]).strip()
+                updated["local_name"] = cfg["LocalName"]
+            if "role" in args:
+                r = str(args["role"]).strip().lower()
+                if r in ("dual", "host", "client"):
+                    cfg["Role"] = r.capitalize()
+                    updated["role"] = r
+            if "transport" in args:
+                t = str(args["transport"]).strip().lower()
+                if t in ("auto", "usb4", "lan", "tailscale", "ts"):
+                    cfg["Transport"] = "Tailscale" if t == "ts" else t.capitalize()
+                    updated["transport"] = t
+            if "polling_rate_hz" in args:
+                hz = int(args["polling_rate_hz"])
+                if hz in (0, 250, 500, 1000):
+                    cfg["PollingRateHz"] = hz
+                    updated["polling_rate_hz"] = hz
+            if "sensitivity" in args:
+                s = round(max(0.4, min(2.2, float(args["sensitivity"]))), 2)
+                cfg["Sensitivity"] = s
+                updated["sensitivity"] = s
+            if "barrier_ms" in args:
+                b = max(0, min(500, int(args["barrier_ms"])))
+                cfg["BarrierMs"] = b
+                updated["barrier_ms"] = b
+            for arg_k, cfg_k in (
+                ("swap_cmd_ctrl", "SwapCmdCtrl"),
+                ("clipboard_sync", "ClipboardSync"),
+                ("scroll_natural", "ScrollNatural"),
+                ("agent_mcp_enabled", "agent_mcp_enabled"),
+                ("agent_allow_input_injection", "agent_allow_input_injection"),
+            ):
+                if arg_k in args:
+                    cfg[cfg_k] = bool(args[arg_k])
+                    updated[arg_k] = cfg[cfg_k]
+            for arg_k, cfg_k in (("hotkey_toggle", "HotkeyToggle"), ("hotkey_panic", "HotkeyPanic")):
+                if arg_k in args and str(args[arg_k]).strip():
+                    cfg[cfg_k] = str(args[arg_k]).strip()
+                    updated[arg_k] = cfg[cfg_k]
+            save_config(cfg)
+            self.broadcast_status()
+            return True, {"ok": True, "updated": updated, "preferences": self.build_preferences(cfg)}
+
+        if name == "warp_probe_routes":
+            peer_filter = str(args.get("peer", "all")).strip().lower()
+            samples = max(1, min(10, int(args.get("samples", 3))))
+            timeout_ms = max(100, min(2000, int(args.get("timeout_ms", 400))))
+            return True, self._probe_all_routes(cfg, peer_filter, samples, timeout_ms)
+
+        if name == "warp_send_input":
+            if not bool(cfg.get("agent_allow_input_injection", False)):
+                return False, {
+                    "ok": False,
+                    "error": "input_injection_disabled",
+                    "hint": "Synthetic input injection is disabled by default for zero-hijack safety. Opt in via agent_allow_input_injection=true in config.json AND pass confirm=true.",
+                }
+            if args.get("confirm") is not True:
+                return False, {"ok": False, "error": "confirmation_required", "hint": "warp_send_input requires confirm=true."}
+            return self._execute_send_input(cfg, args)
+
+        if name == "warp_diagnostics":
+            return True, self.build_diagnostics(bool(args.get("include_network_interfaces", True)))
+
+        return False, {"ok": False, "error": "unknown_tool", "tool": name}
+
+    def _execute_peers_config(self, cfg: Dict[str, Any], args: Dict[str, Any]) -> Tuple[bool, Dict[str, Any]]:
+        action = str(args.get("action", "")).strip().lower()
+        peer_key = str(args.get("peer", "primary")).strip().lower() or "primary"
+        if not action:
+            return False, {"ok": False, "error": "missing_action"}
+
+        is_primary = peer_key in ("primary", "mac", "macbook", "legion", str(cfg.get("PrimaryPeerName", "")).lower())
+        is_pixel = peer_key in ("pixel", "android", "secondary", str(cfg.get("PixelPeerName", "")).lower())
+
+        def norm_frac(v: float) -> float:
+            return v / 100.0 if v > 1.0 else v
+
+        if action == "remove_peer":
+            if is_primary:
+                cfg["Usb4PeerIp"] = ""
+                cfg["LanPeerIp"] = ""
+                cfg["TailscalePeerIp"] = ""
+            elif is_pixel:
+                cfg["PixelEnabled"] = False
+                cfg["PixelLanIp"] = ""
+                cfg["PixelTailscaleIp"] = ""
+            else:
+                before = len(cfg.get("ExtraPeers", []))
+                cfg["ExtraPeers"] = [
+                    p for p in cfg.get("ExtraPeers", [])
+                    if str(p.get("Id", "")).lower() != peer_key and str(p.get("Name", "")).lower() != peer_key
+                ]
+                if len(cfg["ExtraPeers"]) == before:
+                    return False, {"ok": False, "error": "peer_not_found", "peer": peer_key}
+            save_config(cfg)
+            self.broadcast_status()
+            return True, {"ok": True, "action": action, "peer": peer_key}
+
+        if action in ("upsert_peer", "set_routes", "set_edge_layout"):
+            if is_primary:
+                if args.get("name"):
+                    cfg["PrimaryPeerName"] = str(args["name"]).strip()
+                if "usb4_ip" in args:
+                    cfg["Usb4PeerIp"] = str(args["usb4_ip"]).strip()
+                if "lan_ip" in args:
+                    cfg["LanPeerIp"] = str(args["lan_ip"]).strip()
+                if "tailscale_ip" in args:
+                    cfg["TailscalePeerIp"] = str(args["tailscale_ip"]).strip()
+                if args.get("edge"):
+                    cfg["CrossingEdge"] = str(args["edge"]).strip().capitalize()
+                portal = dict(cfg.get("MacPortal", {}))
+                if "position" in args:
+                    portal["Position"] = round(max(0.0, min(1.0, norm_frac(float(args["position"])))), 3)
+                if "span" in args:
+                    portal["Span"] = round(max(0.06, min(1.0, norm_frac(float(args["span"])))), 3)
+                if "physical_inches" in args:
+                    portal["PhysicalInches"] = max(0.0, float(args["physical_inches"]))
+                cfg["MacPortal"] = portal
+            elif is_pixel:
+                if args.get("name"):
+                    cfg["PixelPeerName"] = str(args["name"]).strip()
+                if "enabled" in args:
+                    cfg["PixelEnabled"] = bool(args["enabled"])
+                if "lan_ip" in args:
+                    cfg["PixelLanIp"] = str(args["lan_ip"]).strip()
+                if "tailscale_ip" in args:
+                    cfg["PixelTailscaleIp"] = str(args["tailscale_ip"]).strip()
+                if args.get("edge"):
+                    cfg["PixelEdge"] = str(args["edge"]).strip().capitalize()
+                portal = dict(cfg.get("PixelPortal", {}))
+                if "position" in args:
+                    portal["Position"] = round(max(0.0, min(1.0, norm_frac(float(args["position"])))), 3)
+                if "span" in args:
+                    portal["Span"] = round(max(0.06, min(1.0, norm_frac(float(args["span"])))), 3)
+                if "physical_inches" in args:
+                    portal["PhysicalInches"] = max(0.0, float(args["physical_inches"]))
+                cfg["PixelPortal"] = portal
+            else:
+                extras: List[Dict[str, Any]] = list(cfg.get("ExtraPeers", []))
+                found = next((p for p in extras if str(p.get("Id", "")).lower() == peer_key or str(p.get("Name", "")).lower() == peer_key), None)
+                if found is None:
+                    found = {
+                        "Id": peer_key,
+                        "Name": str(args.get("name") or peer_key).strip(),
+                        "Os": str(args.get("os") or "linux").strip(),
+                        "Enabled": True,
+                        "Edge": "off",
+                        "Usb4Ip": "",
+                        "LanIp": "",
+                        "TailscaleIp": "",
+                        "Port": WKM_DEFAULT_PORT,
+                        "Portal": {"Position": 0.5, "Span": 0.5, "PhysicalInches": 0.0},
+                    }
+                    extras.append(found)
+                if args.get("name"):
+                    found["Name"] = str(args["name"]).strip()
+                if args.get("os"):
+                    found["Os"] = str(args["os"]).strip()
+                if "enabled" in args:
+                    found["Enabled"] = bool(args["enabled"])
+                if "usb4_ip" in args:
+                    found["Usb4Ip"] = str(args["usb4_ip"]).strip()
+                if "lan_ip" in args:
+                    found["LanIp"] = str(args["lan_ip"]).strip()
+                if "tailscale_ip" in args:
+                    found["TailscaleIp"] = str(args["tailscale_ip"]).strip()
+                if "port" in args:
+                    found["Port"] = max(1, min(65535, int(args["port"])))
+                if args.get("edge"):
+                    found["Edge"] = str(args["edge"]).strip().lower()
+                portal = dict(found.get("Portal", {}))
+                if "position" in args:
+                    portal["Position"] = round(max(0.0, min(1.0, norm_frac(float(args["position"])))), 3)
+                if "span" in args:
+                    portal["Span"] = round(max(0.06, min(1.0, norm_frac(float(args["span"])))), 3)
+                if "physical_inches" in args:
+                    portal["PhysicalInches"] = max(0.0, float(args["physical_inches"]))
+                found["Portal"] = portal
+                cfg["ExtraPeers"] = extras
+
+            save_config(cfg)
+            self.broadcast_status()
+            return True, {"ok": True, "action": action, "peer": peer_key, "portal_conflict": self._portal_overlaps(cfg), "peers": self.build_peers(True)}
+
+        return False, {"ok": False, "error": "unknown_action", "action": action}
+
+    def _probe_all_routes(self, cfg: Dict[str, Any], peer_filter: str, samples: int, timeout_ms: int) -> Dict[str, Any]:
+        targets: List[Tuple[str, str, int, List[Tuple[str, str]]]] = []
+
+        def add(pid: str, pname: str, port: int, usb4: str, lan: str, ts: str) -> None:
+            if peer_filter and peer_filter != "all" and peer_filter not in (pid.lower(), pname.lower()):
+                return
+            rts: List[Tuple[str, str]] = []
+            if usb4.strip():
+                rts.append(("usb4", usb4.strip()))
+            if lan.strip():
+                rts.append(("lan", lan.strip()))
+            if ts.strip():
+                rts.append(("tailscale", ts.strip()))
+            targets.append((pid, pname, port, rts))
+
+        add("primary", str(cfg.get("PrimaryPeerName", "studio-mac")), WKM_DEFAULT_PORT, str(cfg.get("Usb4PeerIp", "")), str(cfg.get("LanPeerIp", "")), str(cfg.get("TailscalePeerIp", "")))
+        if cfg.get("PixelEnabled", True):
+            add("pixel", str(cfg.get("PixelPeerName", "phone-peer")), WKM_DEFAULT_PORT, "", str(cfg.get("PixelLanIp", "")), str(cfg.get("PixelTailscaleIp", "")))
+        for ep in cfg.get("ExtraPeers", []):
+            if ep.get("Enabled", True):
+                add(str(ep.get("Id", "")), str(ep.get("Name") or ep.get("Id")), int(ep.get("Port") or WKM_DEFAULT_PORT), str(ep.get("Usb4Ip", "")), str(ep.get("LanIp", "")), str(ep.get("TailscaleIp", "")))
+
+        out_peers: List[Dict[str, Any]] = []
+        for pid, pname, port, rts in targets:
+            rows = [wkm_probe_route(label, ip, port, samples, timeout_ms) for label, ip in rts]
+            reachable = [r for r in rows if r["reachable"] and r["p50_ms"] is not None]
+            reachable.sort(key=lambda r: float(r["p50_ms"]))
+            best = reachable[0] if reachable else None
+            out_peers.append({
+                "id": pid,
+                "name": pname,
+                "optimal_route": best["transport"] if best else "none",
+                "optimal_rtt_ms": best["p50_ms"] if best else None,
+                "routes": rows,
+            })
+        return {"ok": True, "samples": samples, "timeout_ms": timeout_ms, "peers": out_peers}
+
+    def _execute_send_input(self, cfg: Dict[str, Any], args: Dict[str, Any]) -> Tuple[bool, Dict[str, Any]]:
+        target = str(args.get("target", "")).strip()
+        action = str(args.get("action", "")).strip().lower()
+        ip, port, peer_name = self._resolve_peer_route(cfg, target)
+        if not ip:
+            return False, {"ok": False, "error": "unknown_or_unrouted_peer", "target": target}
+        sid = random.randint(1, 0xFFFFFFFF)
+
+        if action == "release_all":
+            wkm_send_udp(ip, port, wkm_encode_header(MSG_RELEASE_ALL, 1, time.monotonic_ns(), sid))
+            self.tx_packets += 1
+            return True, {"ok": True, "action": action, "target": peer_name}
+
+        if action == "mouse_move":
+            dx = max(-2000, min(2000, int(args.get("dx", 0))))
+            dy = max(-2000, min(2000, int(args.get("dy", 0))))
+            pkt = wkm_encode_header(MSG_MOUSE_REL, 1, time.monotonic_ns(), sid) + struct.pack("<hhBB", dx, dy, 0, 0)
+            wkm_send_udp(ip, port, pkt)
+            self.tx_packets += 1
+            return True, {"ok": True, "action": action, "target": peer_name, "dx": dx, "dy": dy}
+
+        if action == "mouse_click":
+            btn = BTN_MAP.get(str(args.get("button", "left")).strip().lower(), 0)
+            wkm_send_udp(ip, port, wkm_encode_header(MSG_MOUSE_BTN, 1, time.monotonic_ns(), sid) + struct.pack("<BB", btn, 1))
+            time.sleep(0.015)
+            wkm_send_udp(ip, port, wkm_encode_header(MSG_MOUSE_BTN, 2, time.monotonic_ns(), sid) + struct.pack("<BB", btn, 0))
+            self.tx_packets += 2
+            return True, {"ok": True, "action": action, "target": peer_name, "button": btn}
+
+        if action == "mouse_wheel":
+            dx = max(-1200, min(1200, int(args.get("dx", 0))))
+            dy = max(-1200, min(1200, int(args.get("dy", 0))))
+            pkt = wkm_encode_header(MSG_MOUSE_WHEEL, 1, time.monotonic_ns(), sid) + struct.pack("<hhB", dx, dy, 0)
+            wkm_send_udp(ip, port, pkt)
+            self.tx_packets += 1
+            return True, {"ok": True, "action": action, "target": peer_name, "dx": dx, "dy": dy}
+
+        if action == "key_chord":
+            keys = args.get("keys") or []
+            if not isinstance(keys, list) or not keys:
+                return False, {"ok": False, "error": "missing_keys"}
+            hids: List[int] = []
+            for k in keys:
+                h = resolve_key_hid(str(k))
+                if h is None:
+                    return False, {"ok": False, "error": "unknown_key_name", "key": k}
+                hids.append(h)
+            seq = 0
+            for h in hids:
+                seq += 1
+                wkm_send_udp(ip, port, wkm_encode_header(MSG_KEY, seq, time.monotonic_ns(), sid) + struct.pack("<HBB", h, 1, 0))
+            time.sleep(0.015)
+            for h in reversed(hids):
+                seq += 1
+                wkm_send_udp(ip, port, wkm_encode_header(MSG_KEY, seq, time.monotonic_ns(), sid) + struct.pack("<HBB", h, 0, 0))
+            self.tx_packets += seq
+            return True, {"ok": True, "action": action, "target": peer_name, "hids_sent": [f"0x{h:02X}" for h in hids]}
+
+        if action == "type_text":
+            txt = str(args.get("text", ""))[:256]
+            if not txt:
+                return False, {"ok": False, "error": "missing_text"}
+            seq = 0
+            emitted = 0
+            for ch in txt:
+                mapped = char_to_hid(ch)
+                if not mapped:
+                    continue
+                hid, shift = mapped
+                if shift:
+                    seq += 1
+                    wkm_send_udp(ip, port, wkm_encode_header(MSG_KEY, seq, time.monotonic_ns(), sid) + struct.pack("<HBB", 0xE1, 1, 0))
+                seq += 1
+                wkm_send_udp(ip, port, wkm_encode_header(MSG_KEY, seq, time.monotonic_ns(), sid) + struct.pack("<HBB", hid, 1, 0))
+                time.sleep(0.003)
+                seq += 1
+                wkm_send_udp(ip, port, wkm_encode_header(MSG_KEY, seq, time.monotonic_ns(), sid) + struct.pack("<HBB", hid, 0, 0))
+                if shift:
+                    seq += 1
+                    wkm_send_udp(ip, port, wkm_encode_header(MSG_KEY, seq, time.monotonic_ns(), sid) + struct.pack("<HBB", 0xE1, 0, 0))
+                emitted += 1
+            self.tx_packets += seq
+            return True, {"ok": True, "action": action, "target": peer_name, "chars_sent": emitted}
+
+        return False, {"ok": False, "error": "unknown_input_action", "action": action}
+
+    def handle_jsonrpc(self, req: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        method = str(req.get("method", ""))
+        if "id" not in req or method.startswith("notifications/"):
+            return None
+        rid = req["id"]
+        params = req.get("params") or {}
+
+        if method == "initialize":
+            ver = str(params.get("protocolVersion", "2025-11-25"))
+            return {
+                "jsonrpc": "2.0",
+                "id": rid,
+                "result": {
+                    "protocolVersion": ver if ver in SUPPORTED_PROTOCOLS else "2025-11-25",
+                    "capabilities": {
+                        "tools": {"listChanged": False},
+                        "resources": {"subscribe": False, "listChanged": False},
+                        "prompts": {"listChanged": False},
+                    },
+                    "serverInfo": {
+                        "name": SERVER_NAME,
+                        "title": "WarpKM Ultra-Low-Latency Multi-Peer KVM",
+                        "version": SERVER_VERSION,
+                    },
+                    "instructions": (
+                        "Controls WarpKM ultra-low-latency 26-byte UDP WKM1 KVM across macOS, Windows, Linux, and Android UHID peers. "
+                        "Call warp_status or warp_list_peers first; warp_send_input is strictly gated by agent_allow_input_injection=true and confirm=true."
+                    ),
+                },
+            }
+        if method == "ping":
+            return {"jsonrpc": "2.0", "id": rid, "result": {}}
+        if method == "tools/list":
+            return {"jsonrpc": "2.0", "id": rid, "result": {"tools": TOOLS_SPEC}}
+        if method == "tools/call":
+            ok, payload = self.execute_tool(str(params.get("name", "")), params.get("arguments") or {})
+            return {
+                "jsonrpc": "2.0",
+                "id": rid,
+                "result": {
+                    "content": [{"type": "text", "text": json.dumps(payload, indent=2)}],
+                    "structuredContent": payload,
+                    "isError": not ok,
+                },
+            }
+        if method == "resources/list":
+            return {"jsonrpc": "2.0", "id": rid, "result": {"resources": RESOURCES_SPEC}}
+        if method == "resources/read":
+            uri = str(params.get("uri", ""))
+            if uri == "warpkm://status":
+                data = self.build_status()
+            elif uri == "warpkm://peers":
+                data = self.build_peers(True)
+            elif uri == "warpkm://topology":
+                data = self.build_topology()
+            elif uri == "warpkm://config":
+                data = self.build_sanitized_config()
+            else:
+                return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": f"Unknown resource URI: {uri}"}}
+            return {
+                "jsonrpc": "2.0",
+                "id": rid,
+                "result": {"contents": [{"uri": uri, "mimeType": "application/json", "text": json.dumps(data, indent=2)}]},
+            }
+        if method == "prompts/list":
+            return {"jsonrpc": "2.0", "id": rid, "result": {"prompts": PROMPTS_SPEC}}
+        if method == "prompts/get":
+            pname = str(params.get("name", ""))
+            prompt_res = build_prompt_result(pname)
+            if prompt_res is None:
+                return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": f"Unknown prompt: {pname}"}}
+            return {"jsonrpc": "2.0", "id": rid, "result": prompt_res}
+        return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": f"Method not found: {method}"}}
+
+
+# ---------------------------------------------------------------------------
+# Fast-Path Live HTTP MCP Proxy (Used in Stdio Mode)
+# ---------------------------------------------------------------------------
+
+def proxy_to_live_mcp(raw_line: str) -> Optional[Tuple[int, str]]:
+    port = resolve_mcp_port()
+    base_url = os.environ.get("WARPKM_URL", f"http://127.0.0.1:{port}").rstrip("/")
+    token = resolve_remote_token()
+    headers = {"Content-Type": "application/json", "Accept": "application/json"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    req = urllib.request.Request(
+        f"{base_url}/mcp",
+        data=raw_line.encode("utf-8"),
+        headers=headers,
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=4.0) as resp:
+            return resp.status, resp.read().decode("utf-8", errors="replace")
+    except urllib.error.HTTPError as e:
+        body = e.read().decode("utf-8", errors="replace")
+        if e.code in (400, 403, 503):
+            return e.code, body
+        return None
+    except Exception:
+        return None
+
+
+# ---------------------------------------------------------------------------
+# Embedded Streamable HTTP + REST API v1 + OpenAPI 3.1 + SSE Server (--http)
+# ---------------------------------------------------------------------------
+
+class _ThreadingHTTPServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
+def make_http_handler(engine: WarpKMStandaloneEngine):
+    class WarpKMHTTPHandler(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, fmt: str, *args: Any) -> None:
+            pass
+
+        def _send_json(self, code: int, payload: Any, extra_headers: Optional[Dict[str, str]] = None) -> None:
+            raw = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(raw)))
+            if extra_headers:
+                for k, v in extra_headers.items():
+                    self.send_header(k, v)
+            self.send_header("Connection", "close")
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(raw)
+
+        def _check_security(self) -> Optional[Dict[str, Any]]:
+            if self.headers.get("Origin"):
+                self._send_json(403, {"ok": False, "error": "browser_origin_forbidden"})
+                return None
+            cfg = load_config()
+            remote_ip = self.client_address[0]
+            expected = resolve_remote_token(cfg)
+            provided = ""
+            auth = (self.headers.get("Authorization") or "").strip()
+            if auth.lower().startswith("bearer "):
+                provided = auth[7:].strip()
+            if self.headers.get("X-WarpKM-Token"):
+                provided = self.headers.get("X-WarpKM-Token", "").strip()
+            is_loopback = remote_ip in ("127.0.0.1", "::1", "localhost")
+            if is_loopback:
+                if expected and provided and not constant_time_eq(provided, expected):
+                    self._send_json(403, {"ok": False, "error": "invalid_token"})
+                    return None
+                return cfg
+            if not expected or not constant_time_eq(provided, expected):
+                self._send_json(403, {"ok": False, "error": "loopback_or_token_required"})
+                return None
+            return cfg
+
+        def _route_key(self) -> str:
+            return self.path.split("?", 1)[0].strip("/").lower()
+
+        def do_HEAD(self) -> None:
+            self.do_GET()
+
+        def do_DELETE(self) -> None:
+            cfg = self._check_security()
+            if cfg is None:
+                return
+            if self._route_key() == "mcp":
+                self.send_response(204)
+                self.send_header("Mcp-Session-Id", engine.session_id)
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", "0")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                return
+            self._send_json(404, {"ok": False, "error": "not_found"})
+
+        def do_GET(self) -> None:
+            cfg = self._check_security()
+            if cfg is None:
+                return
+            route = self._route_key()
+            if route == ".well-known/agent.json":
+                self._send_json(200, engine.build_agent_manifest())
+                return
+            if route == "openapi.json":
+                self._send_json(200, engine.build_openapi_schema())
+                return
+            if not bool(cfg.get("agent_mcp_enabled", True)):
+                self._send_json(503, {"ok": False, "error": "agent_mcp_disabled"})
+                return
+            if route == "mcp":
+                self._send_json(200, {
+                    "name": SERVER_NAME,
+                    "version": SERVER_VERSION,
+                    "transport": "streamable-http",
+                    "endpoint": f"http://127.0.0.1:{engine.port}/mcp",
+                    "events_sse": f"http://127.0.0.1:{engine.port}/api/v1/events",
+                    "openapi": f"http://127.0.0.1:{engine.port}/openapi.json",
+                }, {"Mcp-Session-Id": engine.session_id})
+                return
+            if route == "api/v1/status":
+                self._send_json(200, engine.build_status())
+                return
+            if route == "api/v1/peers":
+                self._send_json(200, engine.build_peers(True))
+                return
+            if route == "api/v1/topology":
+                self._send_json(200, engine.build_topology())
+                return
+            if route == "api/v1/config":
+                self._send_json(200, engine.build_sanitized_config())
+                return
+            if route == "api/v1/diagnostics":
+                self._send_json(200, engine.build_diagnostics(True))
+                return
+            if route == "api/v1/events":
+                q = engine.subscribe_sse()
+                if q is None:
+                    self._send_json(503, {"ok": False, "error": "too_many_sse_clients"})
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                self.send_header("Cache-Control", "no-cache, no-transform")
+                self.send_header("Connection", "keep-alive")
+                self.send_header("X-Accel-Buffering", "no")
+                self.end_headers()
+                try:
+                    init_json = json.dumps(engine.build_status(), separators=(",", ":"))
+                    self.wfile.write(f"event: status\ndata: {init_json}\n\n".encode("utf-8"))
+                    self.wfile.flush()
+                    while True:
+                        try:
+                            frame = q.get(timeout=20.0)
+                            self.wfile.write(frame.encode("utf-8"))
+                        except queue.Empty:
+                            self.wfile.write(b": ping\n\n")
+                        self.wfile.flush()
+                except Exception:
+                    pass
+                finally:
+                    engine.unsubscribe_sse(q)
+                return
+            self._send_json(404, {"ok": False, "error": "not_found", "path": self.path})
+
+        def do_POST(self) -> None:
+            cfg = self._check_security()
+            if cfg is None:
+                return
+            if not bool(cfg.get("agent_mcp_enabled", True)):
+                self._send_json(503, {"ok": False, "error": "agent_mcp_disabled"})
+                return
+            cl = max(0, min(262144, int(self.headers.get("Content-Length") or "0")))
+            raw_body = self.rfile.read(cl) if cl > 0 else b""
+            route = self._route_key()
+
+            if route == "mcp":
+                extra = {"Mcp-Session-Id": engine.session_id}
+                try:
+                    req = json.loads(raw_body.decode("utf-8"))
+                except Exception as e:
+                    self._send_json(400, {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": str(e)}}, extra)
+                    return
+                resp = engine.handle_jsonrpc(req)
+                if resp is None:
+                    self.send_response(202)
+                    self.send_header("Mcp-Session-Id", engine.session_id)
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("Content-Length", "0")
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+                    return
+                self._send_json(200, resp, extra)
+                return
+
+            route_to_tool = {
+                "api/v1/switch": "warp_switch_target",
+                "api/v1/control": "warp_control",
+                "api/v1/clipboard": "warp_clipboard",
+                "api/v1/peers": "warp_peers_config",
+                "api/v1/preferences": "warp_preferences",
+                "api/v1/probe": "warp_probe_routes",
+                "api/v1/input": "warp_send_input",
+            }
+            tool_name = route_to_tool.get(route)
+            if tool_name is None and route.startswith("api/v1/tool/"):
+                tool_name = route[len("api/v1/tool/"):]
+            if tool_name:
+                try:
+                    args = json.loads(raw_body.decode("utf-8")) if raw_body.strip() else {}
+                except Exception as e:
+                    self._send_json(400, {"ok": False, "error": "invalid_json", "detail": str(e)})
+                    return
+                ok, payload = engine.execute_tool(tool_name, args if isinstance(args, dict) else {})
+                self._send_json(200 if ok else 400, payload)
+                return
+
+            self._send_json(404, {"ok": False, "error": "not_found", "path": self.path})
+
+    return WarpKMHTTPHandler
+
+
+def serve_http(host: str, port: int) -> int:
+    cfg = load_config()
+    if host not in ("127.0.0.1", "localhost", "::1") and not resolve_remote_token(cfg):
+        sys.stderr.write("Refusing non-loopback bind without WARPKM_MCP_TOKEN / agent_remote_token; using 127.0.0.1\n")
+        host = "127.0.0.1"
+    engine = WarpKMStandaloneEngine(port=port)
+    srv = _ThreadingHTTPServer((host, port), make_http_handler(engine))
+    engine.port = srv.server_address[1]
+    sys.stderr.write(f"[warpkm-mcp] Streamable HTTP MCP + REST + SSE listening on http://{host}:{engine.port}/mcp\n")
+    sys.stderr.flush()
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        srv.server_close()
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# Client Config Generator, Stdio Server & Isolated Self-Test
+# ---------------------------------------------------------------------------
+
+def print_client_config(client: str) -> None:
+    script_path = str(Path(__file__).resolve())
+    port = resolve_mcp_port()
+    c = client.strip().lower()
+    if c == "vscode":
+        out: Any = {"servers": {"warpkm": {"type": "http", "url": f"http://127.0.0.1:{port}/mcp"}}}
+    elif c in ("stdio", "claude"):
+        out = {"mcpServers": {"warpkm": {"command": "python3", "args": [script_path]}}}
+    else:
+        out = {"mcpServers": {"warpkm": {"url": f"http://127.0.0.1:{port}/mcp"}}}
+    print(json.dumps(out, indent=2))
+
+
+def serve_stdio() -> int:
+    engine = WarpKMStandaloneEngine()
+    for raw in sys.stdin:
+        line = raw.strip()
+        if not line:
+            continue
+        proxied = proxy_to_live_mcp(line)
+        if proxied is not None:
+            status, body = proxied
+            if status == 202 or not body.strip():
+                continue
+            sys.stdout.write(body.strip() + "\n")
+            sys.stdout.flush()
+            continue
+
+        try:
+            req = json.loads(line)
+        except Exception as e:
+            sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": str(e)}}) + "\n")
+            sys.stdout.flush()
+            continue
+
+        resp = engine.handle_jsonrpc(req)
+        if resp is not None:
+            sys.stdout.write(json.dumps(resp) + "\n")
+            sys.stdout.flush()
+    return 0
+
+
+def run_self_test() -> int:
+    """Isolated self-test using a temporary config.json (zero mutation to user's real config)."""
+    orig_cfg_env = os.environ.get("WARPKM_CONFIG_PATH")
+    orig_tok_env = os.environ.get("WARPKM_MCP_TOKEN")
+    with tempfile.TemporaryDirectory(prefix="warpkm-mcp-selftest-") as tmpdir:
+        tmp_cfg = Path(tmpdir) / "config.json"
+        os.environ["WARPKM_CONFIG_PATH"] = str(tmp_cfg)
+        os.environ.pop("WARPKM_MCP_TOKEN", None)
+        try:
+            seed = default_config()
+            seed["LanPeerIp"] = "192.168.1.20"
+            seed["TailscalePeerIp"] = "100.64.0.20"
+            seed["agent_remote_token"] = "selftest-secret-token"
+            save_config(seed)
+
+            engine = WarpKMStandaloneEngine(port=0)
+            srv = _ThreadingHTTPServer(("127.0.0.1", 0), make_http_handler(engine))
+            port = srv.server_address[1]
+            engine.port = port
+            t = threading.Thread(target=srv.serve_forever, daemon=True)
+            t.start()
+
+            # Start ephemeral local WKM1 UDP pong responder to test real warp_probe_routes
+            udp_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            udp_sock.bind(("127.0.0.1", 0))
+            udp_port = udp_sock.getsockname()[1]
+            udp_stop = threading.Event()
+
+            def udp_pong_loop() -> None:
+                udp_sock.settimeout(0.2)
+                while not udp_stop.is_set():
+                    try:
+                        data, addr = udp_sock.recvfrom(256)
+                        dec = wkm_decode_header(data)
+                        if dec and dec[0] == MSG_PING and len(data) >= 32:
+                            bench_id, send_ns = struct.unpack_from("<IQ", data, 20)
+                            resp = wkm_encode_header(MSG_PONG, dec[1], time.monotonic_ns(), 42) + struct.pack("<IQI", bench_id, send_ns, 15)
+                            udp_sock.sendto(resp, addr)
+                    except socket.timeout:
+                        continue
+                    except OSError:
+                        break
+
+            ut = threading.Thread(target=udp_pong_loop, daemon=True)
+            ut.start()
+
+            base = f"http://127.0.0.1:{port}"
+
+            def http_call(method: str, path: str, body: Optional[Dict[str, Any]] = None, headers: Optional[Dict[str, str]] = None) -> Tuple[int, Dict[str, str], Any]:
+                hdrs = {"Accept": "application/json"}
+                data = None
+                if body is not None:
+                    data = json.dumps(body).encode("utf-8")
+                    hdrs["Content-Type"] = "application/json"
+                if headers:
+                    hdrs.update(headers)
+                req = urllib.request.Request(base + path, data=data, headers=hdrs, method=method)
+                try:
+                    with urllib.request.urlopen(req, timeout=5.0) as r:
+                        raw = r.read().decode("utf-8", errors="replace")
+                        return r.status, dict(r.headers.items()), json.loads(raw) if raw.strip() else {}
+                except urllib.error.HTTPError as e:
+                    raw = e.read().decode("utf-8", errors="replace")
+                    return e.code, dict(e.headers.items()), json.loads(raw) if raw.strip() else {}
+
+            def check(name: str, cond: bool, detail: Any = "") -> None:
+                print(f"[{'PASS' if cond else 'FAIL'}] {name}")
+                if not cond:
+                    raise AssertionError(f"{name} failed: {detail}")
+
+            # 1. Discovery & Cache-Control
+            st, hdrs, manifest = http_call("GET", "/.well-known/agent.json")
+            check("GET /.well-known/agent.json", st == 200 and manifest.get("name") == "warpkm" and hdrs.get("Cache-Control") == "no-store", (st, hdrs, manifest))
+            st, _, oapi = http_call("GET", "/openapi.json")
+            check("GET /openapi.json (OpenAPI 3.1.0)", st == 200 and oapi.get("openapi") == "3.1.0", oapi)
+
+            # 2. Security guardrails: Origin CSRF 403 + wrong Bearer token 403
+            st, _, err_o = http_call("GET", "/api/v1/status", headers={"Origin": "https://evil.example"})
+            check("Origin CSRF block (403)", st == 403 and err_o.get("error") == "browser_origin_forbidden", (st, err_o))
+            st, _, err_t = http_call("GET", "/api/v1/status", headers={"Authorization": "Bearer wrong-token"})
+            check("Wrong Bearer token rejected (403)", st == 403, (st, err_t))
+
+            # 3. Secret redaction in /api/v1/config
+            st, _, scfg = http_call("GET", "/api/v1/config")
+            check("GET /api/v1/config redacts agent_remote_token", st == 200 and scfg.get("agent_remote_token") == "***REDACTED***", scfg)
+
+            # 4. MCP JSON-RPC handshake, ping, notifications/initialized, tools/resources/prompts
+            st, _, init_r = http_call("POST", "/mcp", {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2026-01-26"}})
+            check("MCP initialize (2026-01-26)", st == 200 and init_r["result"]["protocolVersion"] == "2026-01-26", init_r)
+            st, _, _ = http_call("POST", "/mcp", {"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}})
+            check("MCP notifications/initialized -> 202", st == 202, st)
+            st, _, ping_r = http_call("POST", "/mcp", {"jsonrpc": "2.0", "id": 2, "method": "ping", "params": {}})
+            check("MCP ping", st == 200 and "result" in ping_r, ping_r)
+            st, _, tlist = http_call("POST", "/mcp", {"jsonrpc": "2.0", "id": 3, "method": "tools/list", "params": {}})
+            check("MCP tools/list == 10 tools", st == 200 and len(tlist["result"]["tools"]) == 10, len(tlist["result"]["tools"]))
+            st, _, rlist = http_call("POST", "/mcp", {"jsonrpc": "2.0", "id": 4, "method": "resources/list", "params": {}})
+            check("MCP resources/list == 4 resources", st == 200 and len(rlist["result"]["resources"]) == 4, rlist)
+            st, _, plist = http_call("POST", "/mcp", {"jsonrpc": "2.0", "id": 5, "method": "prompts/list", "params": {}})
+            check("MCP prompts/list == 3 prompts", st == 200 and len(plist["result"]["prompts"]) == 3, plist)
+
+            # 5. Tool calls: status, list_peers, peers_config (add loopback peer), probe_routes (real WKM1 pong!), control, switch, clipboard, diagnostics
+            st, _, r_up = http_call("POST", "/mcp", {
+                "jsonrpc": "2.0", "id": 6, "method": "tools/call",
+                "params": {"name": "warp_peers_config", "arguments": {"action": "upsert_peer", "peer": "loopback-node", "name": "loopback-node", "lan_ip": "127.0.0.1", "port": udp_port, "edge": "left"}},
+            })
+            check("warp_peers_config upsert_peer", st == 200 and not r_up["result"]["isError"], r_up)
+
+            st, _, r_pr = http_call("POST", "/mcp", {
+                "jsonrpc": "2.0", "id": 7, "method": "tools/call",
+                "params": {"name": "warp_probe_routes", "arguments": {"peer": "loopback-node", "samples": 2, "timeout_ms": 400}},
+            })
+            probe_data = r_pr["result"]["structuredContent"]
+            check("warp_probe_routes real WKM1 UDP ping/pong", st == 200 and probe_data["peers"][0]["optimal_route"] == "lan" and probe_data["peers"][0]["optimal_rtt_ms"] is not None, probe_data)
+
+            st, _, r_ctl = http_call("POST", "/mcp", {
+                "jsonrpc": "2.0", "id": 8, "method": "tools/call",
+                "params": {"name": "warp_control", "arguments": {"action": "lock_to_current"}},
+            })
+            check("warp_control lock_to_current", st == 200 and r_ctl["result"]["structuredContent"]["status"]["locked_to_current"] is True, r_ctl)
+
+            st, _, r_sw_blk = http_call("POST", "/mcp", {
+                "jsonrpc": "2.0", "id": 9, "method": "tools/call",
+                "params": {"name": "warp_switch_target", "arguments": {"target": "loopback-node"}},
+            })
+            check("warp_switch_target blocked while locked_to_current", st == 200 and r_sw_blk["result"]["isError"] is True, r_sw_blk)
+
+            st, _, r_unlk = http_call("POST", "/mcp", {
+                "jsonrpc": "2.0", "id": 10, "method": "tools/call",
+                "params": {"name": "warp_control", "arguments": {"action": "unlock_screen_edge"}},
+            })
+            check("warp_control unlock_screen_edge", st == 200 and r_unlk["result"]["structuredContent"]["status"]["locked_to_current"] is False, r_unlk)
+
+            st, _, r_sw = http_call("POST", "/mcp", {
+                "jsonrpc": "2.0", "id": 11, "method": "tools/call",
+                "params": {"name": "warp_switch_target", "arguments": {"target": "loopback-node"}},
+            })
+            check("warp_switch_target -> loopback-node", st == 200 and not r_sw["result"]["isError"], r_sw)
+
+            st, _, r_clip = http_call("POST", "/mcp", {
+                "jsonrpc": "2.0", "id": 12, "method": "tools/call",
+                "params": {"name": "warp_clipboard", "arguments": {"action": "push_to_peer", "peer": "loopback-node", "text": "hello-warpkm"}},
+            })
+            check("warp_clipboard push_to_peer", st == 200 and not r_clip["result"]["isError"], r_clip)
+
+            # 6. Zero-Hijack Input Injection Gate: blocked by default, blocked without confirm, allowed when opted in + confirmed
+            st, _, r_inj1 = http_call("POST", "/mcp", {
+                "jsonrpc": "2.0", "id": 13, "method": "tools/call",
+                "params": {"name": "warp_send_input", "arguments": {"target": "loopback-node", "action": "key_chord", "keys": ["ctrl", "c"], "confirm": True}},
+            })
+            check("warp_send_input blocked by default (agent_allow_input_injection=false)", st == 200 and r_inj1["result"]["isError"] is True and r_inj1["result"]["structuredContent"]["error"] == "input_injection_disabled", r_inj1)
+
+            http_call("POST", "/mcp", {
+                "jsonrpc": "2.0", "id": 14, "method": "tools/call",
+                "params": {"name": "warp_preferences", "arguments": {"action": "set", "agent_allow_input_injection": True}},
+            })
+            st, _, r_inj2 = http_call("POST", "/mcp", {
+                "jsonrpc": "2.0", "id": 15, "method": "tools/call",
+                "params": {"name": "warp_send_input", "arguments": {"target": "loopback-node", "action": "key_chord", "keys": ["ctrl", "c"], "confirm": False}},
+            })
+            check("warp_send_input blocked without confirm=true", st == 200 and r_inj2["result"]["isError"] is True and r_inj2["result"]["structuredContent"]["error"] == "confirmation_required", r_inj2)
+
+            st, _, r_inj3 = http_call("POST", "/mcp", {
+                "jsonrpc": "2.0", "id": 16, "method": "tools/call",
+                "params": {"name": "warp_send_input", "arguments": {"target": "loopback-node", "action": "key_chord", "keys": ["ctrl", "c"], "confirm": True}},
+            })
+            check("warp_send_input succeeds when opted in + confirm=true", st == 200 and r_inj3["result"]["isError"] is False, r_inj3)
+
+            # 7. Resources & Prompts read
+            st, _, r_cfg = http_call("POST", "/mcp", {"jsonrpc": "2.0", "id": 17, "method": "resources/read", "params": {"uri": "warpkm://config"}})
+            check("resources/read warpkm://config redacted", st == 200 and "***REDACTED***" in r_cfg["result"]["contents"][0]["text"], r_cfg)
+            st, _, p_get = http_call("POST", "/mcp", {"jsonrpc": "2.0", "id": 18, "method": "prompts/get", "params": {"name": "optimize-kvm-routing"}})
+            check("prompts/get optimize-kvm-routing", st == 200 and len(p_get["result"]["messages"]) == 1, p_get)
+
+            # 8. Kill switch agent_mcp_enabled=false -> 503
+            http_call("POST", "/mcp", {
+                "jsonrpc": "2.0", "id": 19, "method": "tools/call",
+                "params": {"name": "warp_preferences", "arguments": {"action": "set", "agent_mcp_enabled": False}},
+            })
+            st, _, err_off = http_call("GET", "/api/v1/status")
+            check("agent_mcp_enabled=false kill switch -> 503", st == 503 and err_off.get("error") == "agent_mcp_disabled", (st, err_off))
+
+            udp_stop.set()
+            udp_sock.close()
+            srv.shutdown()
+            srv.server_close()
+            print("ALL SELF-TESTS PASSED (isolated temp config, zero mutation to user config).")
+            return 0
+        finally:
+            if orig_cfg_env is None:
+                os.environ.pop("WARPKM_CONFIG_PATH", None)
+            else:
+                os.environ["WARPKM_CONFIG_PATH"] = orig_cfg_env
+            if orig_tok_env is None:
+                os.environ.pop("WARPKM_MCP_TOKEN", None)
+            else:
+                os.environ["WARPKM_MCP_TOKEN"] = orig_tok_env
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="WarpKM Universal Zero-Dependency MCP Server (Stdio & Streamable HTTP)")
+    parser.add_argument("--http", action="store_true", help="Run Streamable HTTP MCP + REST v1 + OpenAPI 3.1 + SSE server")
+    parser.add_argument("--host", default=os.environ.get("WARPKM_MCP_HOST", "127.0.0.1"), help="HTTP bind host (default: 127.0.0.1)")
+    parser.add_argument("--port", type=int, default=resolve_mcp_port(), help="HTTP bind port (default: 18433 / WARPKM_MCP_PORT)")
+    parser.add_argument("--print-config", choices=["http", "stdio", "claude", "cursor", "antigravity", "codex", "vscode"])
+    parser.add_argument("--self-test", action="store_true", help="Run isolated end-to-end self-test suite")
+    args = parser.parse_args()
+
+    if args.print_config:
+        print_client_config(args.print_config)
+        return
+    if args.self_test:
+        sys.exit(run_self_test())
+    if args.http:
+        sys.exit(serve_http(args.host, args.port))
+    sys.exit(serve_stdio())
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,43 @@
+# WarpKM — Ultra-Low-Latency 3-Node KVM & AI-Native MCP Server (v0.5.0)
+
+> Ultra-low-latency 26-byte binary UDP WKM1 KVM across macOS (WarpKM.app), Windows 11 (WarpKMWin), Linux, and Android (/dev/uhid Go peer), with embedded Streamable HTTP MCP, stdio MCP, REST API v1, OpenAPI 3.1, and real-time SSE.
+
+## Quick AI Agent Connection
+
+- **Streamable HTTP MCP (embedded in WarpKM.app, WarpKMWin, Go peer, or Python --http):** `http://127.0.0.1:18433/mcp`
+- **Stdio MCP (cross-platform Python 3.9+ stdlib, zero deps):** `python3 mcp/warpkm_mcp.py`
+- **Stdio MCP (Windows native, zero Python):** `WarpKMWin.exe --mcp`
+- **Stdio MCP (Linux / Android Termux native Go peer):** `warpkm-peer -mcp-stdio`
+- **OpenAPI 3.1 Schema:** `http://127.0.0.1:18433/openapi.json`
+- **Live SSE State Stream:** `http://127.0.0.1:18433/api/v1/events`
+- **Agent Discovery Manifest:** `http://127.0.0.1:18433/.well-known/agent.json`
+
+## MCP Tools (10)
+- `warp_status` (read-only): Active target node, local role, active transport route (USB4/LAN/Tailscale), live RTT ms, packet stats, paused/locked state, safety flags
+- `warp_list_peers` (read-only): All configured peers, USB4/LAN/Tailscale routes, edge assignments, portal geometry, reachability & RTT
+- `warp_switch_target`: Switch active keyboard/mouse target to `local` or any configured peer by name/ID
+- `warp_control`: `pause`, `resume`, `toggle_pause`, `lock_to_current`, `unlock_screen_edge`, `reconnect`, `start_android_peer`
+- `warp_clipboard`: `get`, `push_to_peer`, `sync_all` bidirectional UTF-8 clipboard transfer across mesh peers
+- `warp_peers_config`: `upsert_peer`, `remove_peer`, `set_routes`, `set_edge_layout` in `~/.config/warpkm/config.json`
+- `warp_preferences`: `get` (secrets redacted) or `set` role, transport, polling rate, sensitivity, barrier ms, hotkeys, scroll direction, safety flags
+- `warp_probe_routes` (read-only): Real `WKM1 MsgPing`/`MsgPong` UDP latency measurement across USB4, LAN, and Tailscale routes
+- `warp_send_input` (destructive, opt-in): Strictly gated by `agent_allow_input_injection: true` (default `false`) AND `confirm: true` — emits synthetic `WKM1` key chords/text/mouse
+- `warp_diagnostics` (read-only): UDP `:48890` socket bind, USB4 P2P interface, Accessibility/UIPI/UHID permissions, portal overlaps, config validity
+
+## MCP Resources (4)
+- `warpkm://status`
+- `warpkm://peers`
+- `warpkm://topology`
+- `warpkm://config` (secrets redacted)
+
+## MCP Prompts (3)
+- `optimize-kvm-routing`
+- `configure-three-node-desk`
+- `diagnose-kvm-latency`
+
+## Key Documentation
+- [README.md](README.md): Overview, quickstart, architecture, configuration, and security model
+- [mcp/README.md](mcp/README.md): Client setup snippets, REST/SSE API, schemas, and safety guardrails
+- [skills/warpkm/SKILL.md](skills/warpkm/SKILL.md): Portable cross-agent skill instructions
+- [config/config.example.json](config/config.example.json): Shared `~/.config/warpkm/config.json` schema
+- [SECURITY.md](SECURITY.md): Security architecture and zero-hijack guardrails

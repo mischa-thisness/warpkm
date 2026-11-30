@@ -1,0 +1,163 @@
+package main
+
+import (
+	"bytes"
+	"encoding/binary"
+	"encoding/json"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+func TestMCPHandshakeToolsResourcesPromptsAndGuardrails(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "config.json")
+	cfg := defaultWarpPeerConfig()
+	cfg.AgentRemoteToken = "super-secret-token"
+	if err := saveWarpPeerConfig(cfgPath, cfg); err != nil {
+		t.Fatalf("saveWarpPeerConfig: %v", err)
+	}
+
+	srv := newMCPServer(nil, cfgPath)
+	ts := httptest.NewServer(srv.handler())
+	defer ts.Close()
+
+	// 1. Browser Origin CSRF block (403)
+	req, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/status", nil)
+	req.Header.Set("Origin", "https://evil.example")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("origin request: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("Origin header expected 403, got %d", resp.StatusCode)
+	}
+
+	// 2. Wrong Bearer token rejected on loopback when token configured (403)
+	reqBadTok, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/status", nil)
+	reqBadTok.Header.Set("Authorization", "Bearer wrong-token")
+	respBadTok, err := http.DefaultClient.Do(reqBadTok)
+	if err != nil {
+		t.Fatalf("bad token request: %v", err)
+	}
+	respBadTok.Body.Close()
+	if respBadTok.StatusCode != http.StatusForbidden {
+		t.Fatalf("wrong Bearer token expected 403, got %d", respBadTok.StatusCode)
+	}
+
+	// 3. Discovery endpoints + Cache-Control: no-store
+	for _, p := range []string{"/openapi.json", "/.well-known/agent.json", "/api/v1/status", "/api/v1/config"} {
+		r, err := http.Get(ts.URL + p)
+		if err != nil {
+			t.Fatalf("GET %s: %v", p, err)
+		}
+		if r.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s status = %d", p, r.StatusCode)
+		}
+		if cc := r.Header.Get("Cache-Control"); cc != "no-store" {
+			t.Fatalf("GET %s Cache-Control = %q, want no-store", p, cc)
+		}
+		if p == "/api/v1/config" {
+			var c map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&c)
+			if c["agent_remote_token"] != "***REDACTED***" {
+				t.Fatalf("expected agent_remote_token redacted, got %v", c["agent_remote_token"])
+			}
+		}
+		r.Body.Close()
+	}
+
+	postRPC := func(payload map[string]any) map[string]any {
+		raw, _ := json.Marshal(payload)
+		r, err := http.Post(ts.URL+"/mcp", "application/json", bytes.NewReader(raw))
+		if err != nil {
+			t.Fatalf("POST /mcp: %v", err)
+		}
+		defer r.Body.Close()
+		var out map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&out)
+		return out
+	}
+
+	// 4. MCP initialize, tools/list (10), resources/list (4), prompts/list (3)
+	initResp := postRPC(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": map[string]any{"protocolVersion": "2026-01-26"}})
+	res := initResp["result"].(map[string]any)
+	if res["protocolVersion"] != "2026-01-26" {
+		t.Fatalf("protocolVersion = %v", res["protocolVersion"])
+	}
+
+	toolsResp := postRPC(map[string]any{"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": map[string]any{}})
+	tools := toolsResp["result"].(map[string]any)["tools"].([]any)
+	if len(tools) != 10 {
+		t.Fatalf("tools count = %d, want 10", len(tools))
+	}
+
+	resList := postRPC(map[string]any{"jsonrpc": "2.0", "id": 3, "method": "resources/list", "params": map[string]any{}})
+	if len(resList["result"].(map[string]any)["resources"].([]any)) != 4 {
+		t.Fatalf("expected 4 resources")
+	}
+
+	prmList := postRPC(map[string]any{"jsonrpc": "2.0", "id": 4, "method": "prompts/list", "params": map[string]any{}})
+	if len(prmList["result"].(map[string]any)["prompts"].([]any)) != 3 {
+		t.Fatalf("expected 3 prompts")
+	}
+
+	// 5. warp_send_input blocked by default even with confirm=true
+	injBlocked := postRPC(map[string]any{
+		"jsonrpc": "2.0", "id": 5, "method": "tools/call",
+		"params": map[string]any{
+			"name":      "warp_send_input",
+			"arguments": map[string]any{"target": "primary", "action": "key_chord", "keys": []string{"a"}, "confirm": true},
+		},
+	})
+	if injBlocked["result"].(map[string]any)["isError"] != true {
+		t.Fatalf("expected warp_send_input blocked when agent_allow_input_injection=false")
+	}
+
+	// 6. Real WKM1 UDP ping/pong probe test against local ephemeral loopback socket
+	udpConn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
+	if err != nil {
+		t.Fatalf("ListenUDP: %v", err)
+	}
+	defer udpConn.Close()
+	udpPort := udpConn.LocalAddr().(*net.UDPAddr).Port
+	go func() {
+		var rx [64]byte
+		var tx [36]byte
+		for {
+			_ = udpConn.SetReadDeadline(time.Now().Add(2 * time.Second))
+			n, src, err := udpConn.ReadFromUDP(rx[:])
+			if err != nil {
+				return
+			}
+			if h, err := decodeHeader(rx[:n]); err == nil && h.MsgType == MsgPing && n >= 32 {
+				benchID := binary.LittleEndian.Uint32(rx[20:24])
+				sendNs := binary.LittleEndian.Uint64(rx[24:32])
+				pn := encodePong(tx[:], Header{MsgType: MsgPong, Seq: h.Seq, TimestampNs: uint64(time.Now().UnixNano()), SessionID: 7}, benchID, sendNs, 12)
+				_, _ = udpConn.WriteToUDP(tx[:pn], src)
+			}
+		}
+	}()
+
+	probe := probeUDPRoute("lan", "127.0.0.1", udpPort, 2, 400)
+	if !probe.Reachable || probe.Received != 2 || probe.P50Ms == nil {
+		t.Fatalf("expected reachable loopback WKM1 pong, got %+v", probe)
+	}
+
+	// 7. Kill switch (agent_mcp_enabled=false -> 503 on /mcp)
+	postRPC(map[string]any{
+		"jsonrpc": "2.0", "id": 6, "method": "tools/call",
+		"params": map[string]any{"name": "warp_preferences", "arguments": map[string]any{"action": "set", "agent_mcp_enabled": false}},
+	})
+	r503, err := http.Get(ts.URL + "/api/v1/status")
+	if err != nil {
+		t.Fatalf("kill switch check: %v", err)
+	}
+	r503.Body.Close()
+	if r503.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 when agent_mcp_enabled=false, got %d", r503.StatusCode)
+	}
+}
