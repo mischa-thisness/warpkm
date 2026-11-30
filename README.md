@@ -1,6 +1,7 @@
 # WarpKM — Ultra-Low-Latency 3-Node KVM & AI-Native MCP Server (v0.5.0)
 
-[![CI](https://img.shields.io/github/actions/workflow/status/mischa-thisness/warpkm/ci.yml?style=flat-square&label=CI)](https://github.com/mischa-thisness/warpkm/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/mischa-thisness/warpkm?style=flat-square)](https://github.com/mischa-thisness/warpkm/releases)
+[![CI](https://github.com/mischa-thisness/warpkm/actions/workflows/ci.yml/badge.svg)](https://github.com/mischa-thisness/warpkm/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg?style=flat-square)](LICENSE)
 [![Platforms](https://img.shields.io/badge/Platforms-macOS%20%7C%20Windows%2011%20%7C%20Linux%20%7C%20Android%20UHID-222222?style=flat-square)](#quick-start)
 [![MCP](https://img.shields.io/badge/MCP-Streamable%20HTTP%20%26%20Stdio-6E56CF?style=flat-square)](#ai-agent--mcp-integration)
@@ -98,6 +99,14 @@ For **VS Code** (`.vscode/mcp.json`), use:
 
 - **4 Live Resources (`resources/read`):** `warpkm://status`, `warpkm://peers`, `warpkm://topology`, `warpkm://config` *(secret tokens automatically redacted)*.
 - **3 Built-In Prompts (`prompts/get`):** `optimize-kvm-routing`, `configure-three-node-desk`, `diagnose-kvm-latency`.
+
+### What Your AI Agent Can Do (Example Prompts)
+
+- **Diagnose KVM latency & rank multi-transport routes (Read):** *"Probe live `WKM1` UDP latency across USB4, LAN, and Tailscale to every peer and check if my USB4 bridge or Accessibility/UIPI hooks have any issues."* → calls `warp_probe_routes(peer="all", samples=3)` and `warp_diagnostics`.
+- **Switch active target or lock screen edges (Write):** *"Lock my cursor to my current monitor while I play a fullscreen game"* or *"Switch keyboard and mouse focus to `studio-mac` and bootstrap the Android `/dev/uhid` peer."* → calls `warp_control(action="lock_to_current")`, `warp_switch_target`, or `warp_control(action="start_android_peer")`.
+- **Sync UTF-8 clipboard across all 3 nodes (Read + Write):** *"Push this command snippet from my clipboard to both my Mac and Android phone."* → calls `warp_clipboard(action="sync_all")`.
+- **Configure 3-node desk topology & edge portals (Write):** *"Add my new phone LAN/Tailscale routes and align its portal along the bottom-right edge of my primary display with a 120 ms edge barrier."* → calls `warp_peers_config` and `warp_preferences`.
+- **Zero-hijack synthetic input gate (Guardrail):** *"Type or send a hotkey to a remote peer."* → `warp_send_input` is blocked by default (`agent_allow_input_injection: false`) and requires BOTH explicit config opt-in AND `confirm: true` on every call.
 
 ### Local REST API v1, OpenAPI 3.1 & Real-Time SSE
 
@@ -260,8 +269,10 @@ See [SECURITY.md](SECURITY.md) for the complete threat model and disclosure proc
 ## Documentation
 
 - [mcp/README.md](mcp/README.md) — Streamable HTTP & stdio MCP setup, 10 tools, 4 resources, 3 prompts, REST/SSE, and guardrails.
-- [skills/warpkm/SKILL.md](skills/warpkm/SKILL.md) — Drop-in portable AI agent skill.
 - [llms.txt](llms.txt) — Concise machine-readable index for LLMs and autonomous coding agents.
 - [AGENTS.md](AGENTS.md) — Quick architecture & codebase orientation for coding agents.
+- [skills/warpkm/SKILL.md](skills/warpkm/SKILL.md) — Drop-in portable AI agent skill.
+- [config/config.example.json](config/config.example.json) — Shared `~/.config/warpkm/config.json` schema.
 - [SECURITY.md](SECURITY.md) — Security posture and vulnerability reporting.
 - [CONTRIBUTING.md](CONTRIBUTING.md) — Development workflow and test checklist.
+- [LICENSE](LICENSE) — MIT License.
