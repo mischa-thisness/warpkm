@@ -216,9 +216,9 @@ warpkm/
 
 | Platform | Required | Optional |
 |---|---|---|
-| **macOS** | macOS 14+ (Apple Silicon), Xcode Command Line Tools (`swiftc`), Go 1.24+ | `adb` (Android UHID daemon bootstrap), USB4/TB4 cable |
+| **macOS** | macOS 14+ (Apple Silicon), Xcode Command Line Tools (`swiftc`), Go 1.26+ (only for `--with-peers`) | `adb` (Android UHID daemon bootstrap), USB4/TB4 cable |
 | **Windows 11** | Windows 11 (x64), [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0) to run (not needed for a `build.ps1 -SelfContained` build), .NET 10 SDK to build | Android Platform-Tools (`adb`), USB4/TB4 cable |
-| **Linux / Android** | Go 1.24+ (to cross-compile `warpkm-linux` / `warpkm-android`) | `/dev/uhid` access on Android (via ADB shell) |
+| **Linux / Android** | Go 1.26+ (to cross-compile `warpkm-linux` / `warpkm-android`) | `/dev/uhid` access on Android (via ADB shell) |
 | **Python MCP Bridge** | Python 3.9+ (stdlib only — zero `pip install`) | — |
 
 ### 2. Build & Run
@@ -266,6 +266,7 @@ cd peer
 go build -o warpkm-peer .
 ./warpkm-peer -listen :48890 -peers "usb4:10.99.99.1:48890,lan:192.168.1.20:48890,ts:100.64.0.20:48890" -mcp-http 127.0.0.1:18433
 ```
+Without cloning: `go install github.com/mischa-thisness/warpkm/peer@latest` builds the same program into `$(go env GOPATH)/bin`, where Go names the binary `peer` after the module's last path element.
 
 ---
 

@@ -30,7 +30,8 @@ jobs:
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         id: setup-go
         with:
-          go-version: '1.24'
+          # The minimum Go release declared in go.mod (newest patch of that minor).
+          go-version-file: peer/go.mod
           # The module has no dependencies and no go.sum, so setup-go's built-in
           # cache key (a hash of go.mod) never changes and its cache goes stale.
           cache: false
