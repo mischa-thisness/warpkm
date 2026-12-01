@@ -176,7 +176,7 @@ warpkm/
 │   ├── build.sh              # `build` (dist/ only) or `install` WarpKM.app + CLI; `--with-peers` adds the Go peers
 │   └── launchagents/         # dev.warpkm.app.plist LaunchAgent template
 ├── windows/
-│   ├── WarpKMWin/            # Native .NET 8 WPF Fluent 2 KVM host/client + embedded MCP (:18433) & --mcp stdio
+│   ├── WarpKMWin/            # Native .NET 10 WPF Fluent 2 KVM host/client + embedded MCP (:18433) & --mcp stdio
 │   ├── scripts/              # warpkm-usb4-autoip.ps1 (configurable USB4/TB4 P2P auto-IP)
 │   ├── WarpKM.sln            # Solution for `dotnet build` / `dotnet test` (app + future test projects)
 │   └── build.ps1             # Single-command publish & optional \WarpKM-Peer tray restart
@@ -200,7 +200,7 @@ warpkm/
 │   └── config.example.json   # Shared ~/.config/warpkm/config.json schema (RFC 5737/6598 examples)
 ├── tools/
 │   └── dev.py                # One-command check / test / build (`python3 tools/dev.py all`), also what CI runs
-├── .github/workflows/ci.yml  # Automated Go (vet + tests), .NET 8, macOS Swift build/tests, Python self-test & PII hygiene CI
+├── .github/workflows/ci.yml  # Automated Go (vet + tests), .NET 10, macOS Swift build/tests, Python self-test & PII hygiene CI
 ├── llms.txt                  # Machine-readable AI discovery index
 ├── AGENTS.md                 # Developer / coding-agent quick context
 ├── SECURITY.md               # Security model & vulnerability reporting
@@ -217,7 +217,7 @@ warpkm/
 | Platform | Required | Optional |
 |---|---|---|
 | **macOS** | macOS 14+ (Apple Silicon), Xcode Command Line Tools (`swiftc`), Go 1.24+ | `adb` (Android UHID daemon bootstrap), USB4/TB4 cable |
-| **Windows 11** | Windows 11 (x64), [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/8.0) (or .NET 8 SDK to build) | Android Platform-Tools (`adb`), USB4/TB4 cable |
+| **Windows 11** | Windows 11 (x64), [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0) to run (not needed for a `build.ps1 -SelfContained` build), .NET 10 SDK to build | Android Platform-Tools (`adb`), USB4/TB4 cable |
 | **Linux / Android** | Go 1.24+ (to cross-compile `warpkm-linux` / `warpkm-android`) | `/dev/uhid` access on Android (via ADB shell) |
 | **Python MCP Bridge** | Python 3.9+ (stdlib only — zero `pip install`) | — |
 
@@ -232,6 +232,8 @@ cd warpkm\windows
 .\build.ps1
 .\WarpKMWin\publish\WarpKMWin.exe --tray
 ```
+`build.ps1` makes a framework-dependent single file that runs on the .NET 10 Desktop Runtime (LTS, patched through Windows Update / Microsoft Update). `.uild.ps1 -SelfContained` bundles the runtime instead, so the target PC needs no .NET install; rebuild it after each .NET servicing release to pick up runtime security fixes.
+
 *(Allow `UDP 48890` inbound on your Private network in Windows Defender Firewall for peer heartbeats and input handoff.)*
 
 #### macOS (`WarpKM.app`) + Cross-Compiled Go Peers

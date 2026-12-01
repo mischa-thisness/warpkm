@@ -1,11 +1,19 @@
 #!/usr/bin/env pwsh
 <#
 .SYNOPSIS
-    Build and publish WarpKMWin (.NET 8 WPF single-file) into windows/WarpKMWin/publish.
+    Build and publish WarpKMWin (.NET 10 WPF single-file) into windows/WarpKMWin/publish.
     Supports live hot-redeploy via publish_stage when -RestartTray is passed.
+.PARAMETER RestartTray
+    Stop the \WarpKM-Peer scheduled task before copying and start it again afterwards.
+.PARAMETER SelfContained
+    Bundle the .NET runtime into WarpKMWin.exe so the target machine needs no .NET Desktop
+    Runtime. The file is much larger, and runtime security fixes then arrive only by
+    rebuilding with an updated SDK instead of through Windows Update. Without this switch
+    the build is framework-dependent and needs the .NET 10 Desktop Runtime installed.
 #>
 param(
-    [switch]$RestartTray
+    [switch]$RestartTray,
+    [switch]$SelfContained
 )
 
 $ErrorActionPreference = 'Stop'
@@ -13,9 +21,12 @@ $projectDir = Join-Path $PSScriptRoot 'WarpKMWin'
 $publishDir = Join-Path $projectDir 'publish'
 $stageDir   = Join-Path $projectDir 'publish_stage'
 
-Write-Host "==> Publishing WarpKMWin to $stageDir ..."
+$selfContainedArg = if ($SelfContained) { 'true' } else { 'false' }
+$kind = if ($SelfContained) { 'self-contained' } else { 'framework-dependent' }
+
+Write-Host "==> Publishing WarpKMWin ($kind) to $stageDir ..."
 & dotnet publish (Join-Path $projectDir 'WarpKMWin.csproj') `
-    -c Release -r win-x64 --self-contained false `
+    -c Release -r win-x64 --self-contained $selfContainedArg `
     -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true `
     -o $stageDir
 if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed with exit code $LASTEXITCODE" }
