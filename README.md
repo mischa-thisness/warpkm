@@ -35,7 +35,7 @@ Licensed under the [MIT License](LICENSE).
 
 - **AI-Native / Full Embedded MCP Control (Zero Dependencies):**
   - **Embedded Streamable HTTP MCP (`http://127.0.0.1:18433/mcp`):** Built directly into `WarpKM.app` (Swift), `WarpKMWin.exe` (C#), and `warpkm-peer` (Go `-mcp-http 127.0.0.1:18433`) — connect Claude Code, Cursor, Antigravity, Codex, VS Code, Windsurf, or OpenAI Agents with zero runtime installs.
-  - **Universal Stdio MCP:** Zero-dependency Python 3.9+ stdlib server (`mcp/warpkm_mcp.py`, macOS/Windows/Linux/Termux, with real standalone `WKM1` UDP probing, clipboard sync, and config management when the GUI app is closed), native zero-Python `WarpKMWin.exe --mcp` on Windows, and native `warpkm-peer -mcp-stdio` in Go.
+  - **Universal Stdio MCP:** Zero-dependency Python 3.11+ stdlib server (`mcp/warpkm_mcp.py`, macOS/Windows/Linux/Termux, with real standalone `WKM1` UDP probing, clipboard sync, and config management when the GUI app is closed), native zero-Python `WarpKMWin.exe --mcp` on Windows, and native `warpkm-peer -mcp-stdio` in Go.
   - **10 Full Read & Write Tools + 4 Live Resources + 3 Prompts:** Inspect live status/RTT/packet telemetry, list and configure peers & edge portals, switch active targets, pause/resume/lock screen edges, sync UTF-8 clipboard across peers, probe live multi-transport UDP latency, run diagnostics, and emit opt-in synthetic `WKM1` input.
   - **Local REST API v1 + OpenAPI 3.1 + Live SSE Events:** `/api/v1/*`, `/openapi.json`, `/.well-known/agent.json`, and `/api/v1/events` real-time Server-Sent Events stream, plus repo-root [llms.txt](llms.txt) and portable [skills/warpkm/SKILL.md](skills/warpkm/SKILL.md).
   - **Zero-Hijack Safety Guardrails:** Loopback-only (`127.0.0.1:18433`) default, browser `Origin:` CSRF rejection (`403`), `Cache-Control: no-store`, optional constant-time Bearer token auth (`agent_remote_token`), master kill switch (`agent_mcp_enabled`), automatic secret redaction, and strict double-gated synthetic input injection (`agent_allow_input_injection: false` default + explicit `confirm: true`).
@@ -84,7 +84,7 @@ For **VS Code** (`.vscode/mcp.json`), use:
 ```
 
 **Option B — Stdio MCP (Claude Desktop / Offline Fallback / Zero-Python Windows / Headless Go Peer):**
-- **Cross-platform Python 3.9+ stdlib** (proxies live `:18433/mcp`, falls back to standalone `WKM1` UDP + config when GUI is closed):
+- **Cross-platform Python 3.11+ stdlib** (proxies live `:18433/mcp`, falls back to standalone `WKM1` UDP + config when GUI is closed):
   ```json
   { "mcpServers": { "warpkm": { "command": "python3", "args": ["/path/to/warpkm/mcp/warpkm_mcp.py"] } } }
   ```
@@ -191,7 +191,7 @@ warpkm/
 │   ├── stub_other.go         # Linux/other platform hooks
 │   └── go.mod
 ├── mcp/
-│   ├── warpkm_mcp.py         # Universal zero-dependency Python 3.9+ stdio & --http MCP server
+│   ├── warpkm_mcp.py         # Universal zero-dependency Python 3.11+ stdio & --http MCP server
 │   └── README.md             # Client setup, tool schemas, REST/SSE & guardrails
 ├── skills/
 │   └── warpkm/SKILL.md       # Portable cross-agent skill definition
@@ -219,7 +219,9 @@ warpkm/
 | **macOS** | macOS 14+ (Apple Silicon), Xcode Command Line Tools (`swiftc`), Go 1.26+ (only for `--with-peers`) | `adb` (Android UHID daemon bootstrap), USB4/TB4 cable |
 | **Windows 11** | Windows 11 (x64), [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0) to run (not needed for a `build.ps1 -SelfContained` build), .NET 10 SDK to build | Android Platform-Tools (`adb`), USB4/TB4 cable |
 | **Linux / Android** | Go 1.26+ (to cross-compile `warpkm-linux` / `warpkm-android`) | `/dev/uhid` access on Android (via ADB shell) |
-| **Python MCP Bridge** | Python 3.9+ (stdlib only — zero `pip install`) | — |
+| **Python MCP Bridge** | Python 3.11+ (stdlib only — zero `pip install`). On macOS the Xcode Command Line Tools `python3` is 3.9: install a current one from python.org or Homebrew | — |
+
+These are the oldest versions CI builds and tests; all were still receiving security fixes when the floor was last raised (.NET 10 LTS, Go 1.26, Python 3.11). Older toolchains may work but are unsupported.
 
 ### 2. Build & Run
 

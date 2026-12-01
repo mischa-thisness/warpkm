@@ -4,7 +4,7 @@
 
 - **Embedded Streamable HTTP MCP:** `POST http://127.0.0.1:18433/mcp` (zero runtime dependencies; protocols `2024-11-05` through `2026-01-26`)
 - **Universal Stdio MCP:**
-  - Cross-platform Python 3.9+ stdlib: `python3 mcp/warpkm_mcp.py` (proxies `:18433/mcp` with full standalone `WKM1` UDP & config fallback)
+  - Cross-platform Python 3.11+ stdlib: `python3 mcp/warpkm_mcp.py` (proxies `:18433/mcp` with full standalone `WKM1` UDP & config fallback)
   - Windows native (zero Python): `WarpKMWin.exe --mcp`
   - Go peer native (Linux / Android Termux / macOS / Windows): `warpkm-peer -mcp-stdio`
 - **Local REST API v1 + OpenAPI 3.1:** `GET http://127.0.0.1:18433/openapi.json` & `/api/v1/*`
@@ -39,7 +39,7 @@ Works with **Antigravity, Cursor, Claude Code, Codex, Windsurf, OpenAI Agents SD
 ```
 
 ### Option B — Stdio MCP (Claude Desktop / Headless / Offline Fallback)
-Cross-platform Python 3.9+ stdlib (zero pip installs):
+Cross-platform Python 3.11+ stdlib (zero pip installs; on macOS the `python3` that ships with the Xcode Command Line Tools is 3.9, so point `command` at a python.org or Homebrew `python3`):
 ```json
 {
   "mcpServers": {

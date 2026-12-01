@@ -1,5 +1,8 @@
-# Keeps the SHA-pinned GitHub Actions in .github/workflows current.
-# Dependabot rewrites both the commit SHA and the trailing version comment.
+# Keeps the SHA-pinned GitHub Actions in .github/workflows and the package manifests current.
+# For actions, Dependabot rewrites both the commit SHA and the trailing version comment.
+# The toolchain floors themselves (TargetFramework in WarpKMWin.csproj, the `go` line in
+# peer/go.mod, MIN_PYTHON in mcp/warpkm_mcp.py and the CI Python matrix) are raised by hand
+# when a release reaches end of life.
 version: 2
 updates:
   # Pinned lint tools (ruff, mypy) in tools/requirements-dev.txt.
@@ -7,6 +10,16 @@ updates:
     directory: /tools
     schedule:
       interval: monthly
+  # The Go peer and the Windows app have no third-party dependencies today; these entries
+  # start working as soon as a require directive or PackageReference is added.
+  - package-ecosystem: gomod
+    directory: /peer
+    schedule:
+      interval: weekly
+  - package-ecosystem: nuget
+    directory: /windows
+    schedule:
+      interval: weekly
   - package-ecosystem: github-actions
     directory: /
     schedule:

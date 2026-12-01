@@ -1,5 +1,5 @@
 # Linter settings for the Python sources (mcp/, tools/). Run: python3 tools/dev.py lint --only python
-target-version = "py39"
+target-version = "py311"
 line-length = 160
 
 [lint]

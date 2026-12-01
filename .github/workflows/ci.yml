@@ -98,16 +98,25 @@ jobs:
         run: python3 tools/dev.py lint --only swift
 
   python-mcp-and-hygiene:
-    name: Python MCP Self-Test & Hygiene Audit
+    name: Python ${{ matrix.python-version }} MCP Self-Test & Hygiene Audit
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # From the documented minimum (MIN_PYTHON in mcp/warpkm_mcp.py) to the newest release.
+        # Drop a version when it reaches end of life and raise MIN_PYTHON, ruff.toml and mypy.ini with it.
+        python-version: ['3.11', '3.12', '3.13', '3.14']
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
-          python-version: '3.12'
+          python-version: ${{ matrix.python-version }}
       - name: Syntax check
         run: python3 tools/dev.py check --only python
+      # Lint results do not depend on the interpreter (ruff.toml and mypy.ini pin the target
+      # version), so one matrix entry is enough.
       - name: ruff & mypy
+        if: matrix.python-version == '3.11'
         run: |
           python3 -m pip install --disable-pip-version-check -r tools/requirements-dev.txt
           python3 tools/dev.py lint --only python

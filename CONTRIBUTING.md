@@ -13,7 +13,7 @@ Before submitting a pull request, please verify:
    - All changes to `WKM1` binary packets must keep macOS (`Protocol.swift` / `UDPEngine.swift`), Windows (`WkmProtocol.cs` / `UdpEngine.cs`), Go (`peer/protocol.go` / `peer/main.go`), and Python (`mcp/warpkm_mcp.py`) byte-for-byte compatible.
 3. **Preserve MCP / REST / Guardrail Parity:**
    - Any new MCP tool, resource, or guardrail must enforce loopback-only defaults, browser `Origin:` rejection (`403`), `Cache-Control: no-store`, secret redaction, and opt-in safety gates across all servers.
-4. **Run Local Build & Tests** with the same entry point CI uses (`python` instead of `python3` on Windows):
+4. **Run Local Build & Tests** with the same entry point CI uses (`python` instead of `python3` on Windows). Toolchains: .NET 10 SDK (Windows app), Go 1.26+ (peer), Python 3.11+ (MCP bridge), Xcode Command Line Tools (macOS app):
    ```bash
    python3 tools/dev.py all        # check + test + build for every toolchain installed on this machine
    ```

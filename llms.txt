@@ -5,7 +5,7 @@
 ## Quick AI Agent Connection
 
 - **Streamable HTTP MCP (embedded in WarpKM.app, WarpKMWin, Go peer, or Python --http):** `http://127.0.0.1:18433/mcp`
-- **Stdio MCP (cross-platform Python 3.9+ stdlib, zero deps):** `python3 mcp/warpkm_mcp.py`
+- **Stdio MCP (cross-platform Python 3.11+ stdlib, zero deps):** `python3 mcp/warpkm_mcp.py`
 - **Stdio MCP (Windows native, zero Python):** `WarpKMWin.exe --mcp`
 - **Stdio MCP (Linux / Android Termux native Go peer):** `warpkm-peer -mcp-stdio`
 - **OpenAPI 3.1 Schema:** `http://127.0.0.1:18433/openapi.json`

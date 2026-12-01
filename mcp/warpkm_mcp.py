@@ -2,7 +2,7 @@
 """
 warpkm_mcp.py — Universal Zero-Dependency Stdio & Streamable HTTP MCP Server for WarpKM (v0.5.0).
 
-Pure Python 3.9+ stdlib (zero pip packages required). Works on macOS, Windows 11, Linux, and Android Termux:
+Pure Python 3.11+ stdlib (zero pip packages required). Works on macOS, Windows 11, Linux, and Android Termux:
   1. Fast Path (Live Desktop App / Go Peer): Proxies MCP JSON-RPC 2.0 to the embedded Streamable HTTP MCP
      endpoint inside WarpKM.app (macOS), WarpKMWin.exe (Windows), or warpkm-peer (Go) at
      http://127.0.0.1:18433/mcp (override via WARPKM_URL, WARPKM_MCP_PORT, and optional WARPKM_MCP_TOKEN).
@@ -46,6 +46,9 @@ from typing import Any, Dict, List, Optional, Tuple
 
 SERVER_NAME = "warpkm"
 SERVER_VERSION = "0.5.0"
+# Oldest Python release this server supports. CI runs the self-test on this release and on
+# every newer one; older interpreters no longer get security fixes and are untested.
+MIN_PYTHON = (3, 11)
 DEFAULT_MCP_PORT = 18433
 WKM_MAGIC = 0x574B  # "WK"
 WKM_VERSION = 1
@@ -1791,6 +1794,14 @@ def run_self_test() -> int:
                 if not cond:
                     raise AssertionError(f"{name} failed: {detail}")
 
+            # 0. Supported-interpreter floor
+            check(
+                "Python floor warning (below MIN_PYTHON only)",
+                unsupported_python_warning((MIN_PYTHON[0], MIN_PYTHON[1] - 1)) is not None
+                and unsupported_python_warning(MIN_PYTHON) is None
+                and unsupported_python_warning((MIN_PYTHON[0], MIN_PYTHON[1] + 3)) is None,
+            )
+
             # 1. Discovery & Cache-Control
             st, hdrs, manifest = http_call("GET", "/.well-known/agent.json")
             check("GET /.well-known/agent.json", st == 200 and manifest.get("name") == "warpkm" and hdrs.get("Cache-Control") == "no-store", (st, hdrs, manifest))
@@ -1919,7 +1930,23 @@ def run_self_test() -> int:
                 os.environ["WARPKM_MCP_TOKEN"] = orig_tok_env
 
 
+def unsupported_python_warning(version: Optional[Tuple[int, int]] = None) -> Optional[str]:
+    """Warning text when the interpreter is older than MIN_PYTHON, else None."""
+    major, minor = version if version is not None else (sys.version_info[0], sys.version_info[1])
+    if (major, minor) >= MIN_PYTHON:
+        return None
+    return (
+        f"[warpkm-mcp] warning: Python {major}.{minor} is end-of-life and untested with this server; "
+        f"use Python {MIN_PYTHON[0]}.{MIN_PYTHON[1]} or newer."
+    )
+
+
 def main() -> None:
+    # Warn rather than refuse: stderr is never part of the stdio MCP stream or --print-config output.
+    warning = unsupported_python_warning()
+    if warning:
+        sys.stderr.write(warning + "\n")
+        sys.stderr.flush()
     parser = argparse.ArgumentParser(description="WarpKM Universal Zero-Dependency MCP Server (Stdio & Streamable HTTP)")
     parser.add_argument("--http", action="store_true", help="Run Streamable HTTP MCP + REST v1 + OpenAPI 3.1 + SSE server")
     parser.add_argument("--host", default=os.environ.get("WARPKM_MCP_HOST", "127.0.0.1"), help="HTTP bind host (default: 127.0.0.1)")
