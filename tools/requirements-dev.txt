@@ -1,0 +1,4 @@
+# Lint tools used by `python3 tools/dev.py lint --only python` and CI. The MCP server itself
+# stays standard-library only; nothing here is needed to run it.
+ruff==0.17.6
+mypy==1.20.2

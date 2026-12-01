@@ -1,0 +1,29 @@
+# https://editorconfig.org - whitespace conventions for every language in this repository.
+# Line endings are deliberately not set here; git decides them per platform.
+root = true
+
+[*]
+charset = utf-8
+insert_final_newline = true
+trim_trailing_whitespace = true
+indent_style = space
+indent_size = 4
+
+[*.go]
+indent_style = tab
+
+[go.mod]
+indent_style = tab
+
+[*.{yml,yaml,json,sh}]
+indent_size = 2
+
+[*.{csproj,props,targets,sln}]
+indent_size = 2
+
+[*.sln]
+indent_style = tab
+charset = utf-8-bom
+
+[*.md]
+trim_trailing_whitespace = false

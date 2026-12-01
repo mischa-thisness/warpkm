@@ -15,4 +15,5 @@ Read `README.md` and `mcp/README.md` for architecture, wire protocol, and MCP/RE
 - **Verification Commands** (identical to CI, which calls the same script once per component):
   - `python3 tools/dev.py all` runs check + test + build for every installed toolchain and lists what it skipped; nothing is installed.
   - Subsets: `python3 tools/dev.py check|test|build --only go,dotnet,swift,python,repo` (a component named in `--only` must be runnable).
+  - Lint: `python3 tools/dev.py lint` (`gofmt`/`staticcheck`/`errcheck`, `ruff`/`mypy` via `tools/requirements-dev.txt`, `swift format lint`); .NET analyzers run in the build (`windows/Directory.Build.props`, new warnings are errors). Format Go with `gofmt`, never by hand.
   - What they wrap: `go vet` (4 build configurations) + `go test -race ./...` + cross-compiles in `peer/`; `dotnet build windows/WarpKM.sln -c Release -warnaserror`; `macos/build.sh build` + `swift build` + `swift test` (macOS only); `python3 -m py_compile` + `mcp/warpkm_mcp.py --self-test`; the example-config and personal-path/secret scan.

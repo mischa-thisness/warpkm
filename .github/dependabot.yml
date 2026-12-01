@@ -2,6 +2,11 @@
 # Dependabot rewrites both the commit SHA and the trailing version comment.
 version: 2
 updates:
+  # Pinned lint tools (ruff, mypy) in tools/requirements-dev.txt.
+  - package-ecosystem: pip
+    directory: /tools
+    schedule:
+      interval: monthly
   - package-ecosystem: github-actions
     directory: /
     schedule:

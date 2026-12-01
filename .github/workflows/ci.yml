@@ -49,6 +49,19 @@ jobs:
         run: python3 tools/dev.py test --only go
       - name: Cross-compile Linux, Windows, Android UHID & macOS targets
         run: python3 tools/dev.py build --only go
+      # Report-only for now: the Go sources have never been run through gofmt, staticcheck or
+      # errcheck, so findings are expected. Run `gofmt -w peer/`, triage the rest, then delete
+      # both `continue-on-error` lines to make this blocking.
+      - name: Install staticcheck and errcheck
+        continue-on-error: true
+        env:
+          GOTOOLCHAIN: auto
+        run: |
+          go install honnef.co/go/tools/cmd/staticcheck@v0.8.2
+          go install github.com/kisielk/errcheck@v1.30.0
+      - name: gofmt, staticcheck, errcheck (report-only)
+        continue-on-error: true
+        run: python3 tools/dev.py lint --only go
 
   windows-wpf:
     name: Windows .NET 8 WarpKMWin Build
@@ -78,6 +91,10 @@ jobs:
         run: codesign --verify --deep --strict "$RUNNER_TEMP/warpkm-dist/WarpKM.app"
       - name: SwiftPM unit tests
         run: python3 tools/dev.py test --only swift
+      # Report-only until the Swift sources have been formatted once with `swift format`.
+      - name: swift-format lint (report-only)
+        continue-on-error: true
+        run: python3 tools/dev.py lint --only swift
 
   python-mcp-and-hygiene:
     name: Python MCP Self-Test & Hygiene Audit
@@ -89,6 +106,10 @@ jobs:
           python-version: '3.12'
       - name: Syntax check
         run: python3 tools/dev.py check --only python
+      - name: ruff & mypy
+        run: |
+          python3 -m pip install --disable-pip-version-check -r tools/requirements-dev.txt
+          python3 tools/dev.py lint --only python
       - name: Isolated MCP self-test & client config printers
         run: python3 tools/dev.py test --only python
       - name: Validate the example config, shell syntax and zero hardcoded personal paths, tailnets, or secrets

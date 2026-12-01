@@ -5,6 +5,7 @@
     python3 tools/dev.py test     # go test -race, Python MCP self-test, swift test, dotnet test
     python3 tools/dev.py build    # every artifact, into dist/ and bin/ only (nothing is installed)
     python3 tools/dev.py all      # check + test + build
+    python3 tools/dev.py lint     # formatters and linters: gofmt, staticcheck, errcheck, ruff, mypy, swift-format
 
 Limit a run to some components with --only (comma separated):
 
@@ -12,6 +13,12 @@ Limit a run to some components with --only (comma separated):
 
 Components: go (peer/), dotnet (windows/), swift (macos/), python (mcp/, tools/), repo
 (example config, shell syntax, personal-path and secret scan).
+
+`lint` needs extra tools and is not part of `all`:
+    go:     go install honnef.co/go/tools/cmd/staticcheck@v0.8.2 github.com/kisielk/errcheck@v1.30.0
+    python: python3 -m pip install -r tools/requirements-dev.txt
+    swift:  Xcode 16 or newer (ships `swift format`)
+The .NET analyzers need no lint step: windows/Directory.Build.props runs them in every build.
 
 Without --only, components whose toolchain is not installed on this machine are skipped
 and listed in the summary. A component named in --only must be runnable, which is how CI
@@ -24,6 +31,7 @@ Standard library only; runs on Windows, macOS and Linux.
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
 import re
@@ -43,7 +51,7 @@ MCP = ROOT / "mcp" / "warpkm_mcp.py"
 DIST = ROOT / "dist"
 
 COMPONENTS = ("go", "dotnet", "swift", "python", "repo")
-COMMANDS = ("check", "test", "build", "all")
+COMMANDS = ("check", "test", "build", "all", "lint")
 
 
 class Skip(Exception):
@@ -179,6 +187,42 @@ def go_build() -> None:
     run_parallel(jobs, cwd=PEER)
 
 
+def go_tool(go: str, name: str, install: str) -> str:
+    """Find a `go install`ed tool on PATH or in GOPATH/bin."""
+    found = shutil.which(name)
+    if found:
+        return found
+    gopath = subprocess.run([go, "env", "GOPATH"], capture_output=True, text=True).stdout.strip()
+    for candidate in (Path(gopath) / "bin" / name, Path(gopath) / "bin" / (name + ".exe")):
+        if gopath and candidate.is_file():
+            return str(candidate)
+    raise Skip(f"'{name}' is not installed (go install {install})")
+
+
+def go_lint() -> None:
+    go = need("go", "https://go.dev/dl/")
+    gofmt = need("gofmt", "ships with Go")
+    staticcheck = go_tool(go, "staticcheck", "honnef.co/go/tools/cmd/staticcheck@v0.8.2")
+    errcheck = go_tool(go, "errcheck", "github.com/kisielk/errcheck@v1.30.0")
+    problems: List[str] = []
+
+    print("  $ gofmt -l .")
+    listed = subprocess.run([gofmt, "-l", "."], cwd=str(PEER), capture_output=True, text=True)
+    unformatted = [line for line in listed.stdout.splitlines() if line.strip()]
+    if listed.returncode != 0 or unformatted:
+        print("\n".join("    not gofmt-formatted: peer/" + name for name in unformatted) or listed.stderr)
+        problems.append(f"gofmt: {len(unformatted)} file(s) need `gofmt -w peer/`")
+
+    for label, env, _vet_flags, tags in GO_CONFIGS:
+        for tool, cmd in (("staticcheck", [staticcheck, *tags, "./..."]), ("errcheck", [errcheck, *tags, "./..."])):
+            try:
+                run(cmd, cwd=PEER, env=env)
+            except Failed:
+                problems.append(f"{tool} ({label})")
+    if problems:
+        raise Failed("; ".join(problems))
+
+
 # --------------------------------------------------------------------------- dotnet (windows/)
 
 
@@ -212,6 +256,13 @@ def swift_test() -> None:
     run(["swift", "test"], cwd=MACOS)
 
 
+def swift_lint() -> None:
+    need_macos()
+    swift = need("swift", "xcode-select --install")
+    # Configuration: .swift-format at the repository root.
+    run([swift, "format", "lint", "--strict", "--recursive", "Sources", "Tests", "Package.swift"], cwd=MACOS)
+
+
 # --------------------------------------------------------------------------- python (mcp/, tools/)
 
 
@@ -225,6 +276,17 @@ def python_test() -> None:
     run([sys.executable, str(MCP), "--self-test"])
     for client in ("http", "vscode", "claude"):
         run([sys.executable, str(MCP), "--print-config", client], quiet=True)
+
+
+def python_lint() -> None:
+    for module in ("ruff", "mypy"):
+        if importlib.util.find_spec(module) is None:
+            raise Skip(f"'{module}' is not installed (python3 -m pip install -r tools/requirements-dev.txt)")
+    this = Path(__file__).resolve()
+    # Configuration: ruff.toml and mypy.ini at the repository root.
+    run([sys.executable, "-m", "ruff", "check", "mcp", "tools"])
+    run([sys.executable, "-m", "mypy", str(MCP), str(this)])
+    run([sys.executable, "-m", "mypy", "--strict", str(this)])
 
 
 # --------------------------------------------------------------------------- repo hygiene
@@ -297,7 +359,7 @@ def repo_check() -> None:
         with open(ROOT / "config" / "config.example.json", encoding="utf-8") as fh:
             json.load(fh)
     except (OSError, ValueError) as exc:
-        raise Failed(f"config/config.example.json: {exc}")
+        raise Failed(f"config/config.example.json: {exc}") from exc
 
     bash = shutil.which("bash")
     if bash:
@@ -323,6 +385,7 @@ STEPS: Dict[str, Dict[str, Callable[[], None]]] = {
     "check": {"go": go_check, "python": python_check, "repo": repo_check},
     "test": {"go": go_test, "dotnet": dotnet_test, "swift": swift_test, "python": python_test},
     "build": {"go": go_build, "dotnet": dotnet_build, "swift": swift_build},
+    "lint": {"go": go_lint, "swift": swift_lint, "python": python_lint},
 }
 
 
@@ -380,7 +443,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if failed:
         print(f"  FAILED : {', '.join(failed)}")
         return 1
-    if not passed:
+    if not passed and not skipped:
         print("  nothing ran: no selected component has a step for this command")
         return 1
     return 0

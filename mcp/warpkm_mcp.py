@@ -837,7 +837,7 @@ class WarpKMStandaloneEngine:
         if include_interfaces:
             try:
                 host_ips = socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET)
-                ifaces = sorted({x[4][0] for x in host_ips if x[4][0] != "127.0.0.1"})
+                ifaces = sorted({str(x[4][0]) for x in host_ips if x[4][0] != "127.0.0.1"})
             except Exception:
                 pass
 

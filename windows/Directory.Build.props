@@ -1,0 +1,15 @@
+<Project>
+  <!-- Shared by every project under windows/ (the app and future test projects). -->
+  <PropertyGroup>
+    <!-- .NET code-quality analyzers, recommended rule set. Pinned to the 8.0 rules so an SDK
+         upgrade cannot fail the build with brand-new rules; raise it deliberately. -->
+    <AnalysisLevel>8.0-recommended</AnalysisLevel>
+    <!-- Run IDE code-style rules (configured through .editorconfig) during the build too. -->
+    <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <!-- Findings that already existed when the analyzers were switched on. They stay visible
+         as warnings but do not fail the build. Fix a rule's findings, then delete it here so
+         it becomes an error for new code. Every other warning is an error. -->
+    <WarningsNotAsErrors>$(WarningsNotAsErrors);CA1001;CA1305;CA1310;CA1725;CA1805;CA1806;CA1822;CA1835;CA1838;CA1859;CA1861;CA1869</WarningsNotAsErrors>
+  </PropertyGroup>
+</Project>

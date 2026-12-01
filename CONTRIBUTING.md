@@ -25,6 +25,7 @@ Before submitting a pull request, please verify:
 
    - Add `--only go,python` (components: `go`, `dotnet`, `swift`, `python`, `repo`) to run a subset. Without `--only`, toolchains you do not have are skipped and listed in the summary; with `--only`, a missing toolchain is an error. CI runs one `--only` component per job, so between them the jobs run everything.
    - Nothing above installs anything: build output stays in `dist/` and `bin/`, and your installed app and its macOS Accessibility grant are untouched. To install, use `macos/build.sh install` (replaces `/Applications/WarpKM.app`) or `windows/build.ps1` (publishes to `windows/WarpKMWin/publish`).
+   - **Formatters and linters:** `python3 tools/dev.py lint` runs `gofmt -l`, `staticcheck` and `errcheck` (Go), `ruff` and `mypy` (Python, install with `python3 -m pip install -r tools/requirements-dev.txt`) and `swift format lint` (macOS). The .NET analyzers run inside every build via `windows/Directory.Build.props`, where new warnings are errors. Whitespace conventions live in `.editorconfig`. In CI the Python lint is blocking; the Go and Swift lint steps are report-only until the existing sources have been formatted once.
    - The underlying commands still work on their own, e.g. `cd peer && go test -race ./...` or `cd macos && ./build.sh && swift test`.
 
 ## Submitting Changes

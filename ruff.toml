@@ -1,0 +1,9 @@
+# Linter settings for the Python sources (mcp/, tools/). Run: python3 tools/dev.py lint --only python
+target-version = "py39"
+line-length = 160
+
+[lint]
+# pycodestyle, pyflakes, flake8-bugbear, import order.
+select = ["E", "F", "W", "B", "I"]
+# Long lines are tolerated (embedded JSON schemas and help text).
+ignore = ["E501"]
