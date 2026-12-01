@@ -127,8 +127,18 @@ def need_windows() -> None:
 
 
 def dotnet_extra_args() -> List[str]:
-    """Extra MSBuild arguments, e.g. WARPKM_DOTNET_ARGS=-p:TargetFramework=net8.0-windows."""
+    """Extra MSBuild arguments from WARPKM_DOTNET_ARGS, applied to restore, build and test.
+
+    The app targets .NET 10. WARPKM_DOTNET_ARGS=-p:TargetFramework=net8.0-windows compile-checks
+    it on a machine that only has an older SDK; CI and releases never set it.
+    """
     return shlex.split(os.environ.get("WARPKM_DOTNET_ARGS", ""))
+
+
+def dotnet_restore(dotnet: str) -> None:
+    # Restored explicitly, then built with --no-restore: the restore that `dotnet build` and
+    # `dotnet test` run implicitly drops a TargetFramework given on the command line.
+    run([dotnet, "restore", str(WINDOWS_SLN), *dotnet_extra_args()])
 
 
 # --------------------------------------------------------------------------- go (peer/)
@@ -229,14 +239,16 @@ def go_lint() -> None:
 def dotnet_build() -> None:
     need_windows()
     dotnet = need("dotnet", "https://dotnet.microsoft.com/download")
-    run([dotnet, "build", str(WINDOWS_SLN), "-c", "Release", "-warnaserror", *dotnet_extra_args()])
+    dotnet_restore(dotnet)
+    run([dotnet, "build", str(WINDOWS_SLN), "--no-restore", "-c", "Release", "-warnaserror", *dotnet_extra_args()])
 
 
 def dotnet_test() -> None:
     need_windows()
     dotnet = need("dotnet", "https://dotnet.microsoft.com/download")
     # Runs every test project in the solution. Until one exists this only builds.
-    run([dotnet, "test", str(WINDOWS_SLN), "-c", "Release", *dotnet_extra_args()])
+    dotnet_restore(dotnet)
+    run([dotnet, "test", str(WINDOWS_SLN), "--no-restore", "-c", "Release", *dotnet_extra_args()])
 
 
 # --------------------------------------------------------------------------- swift (macos/)

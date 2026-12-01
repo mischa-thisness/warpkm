@@ -232,7 +232,7 @@ cd warpkm\windows
 .\build.ps1
 .\WarpKMWin\publish\WarpKMWin.exe --tray
 ```
-`build.ps1` makes a framework-dependent single file that runs on the .NET 10 Desktop Runtime (LTS, patched through Windows Update / Microsoft Update). `.uild.ps1 -SelfContained` bundles the runtime instead, so the target PC needs no .NET install; rebuild it after each .NET servicing release to pick up runtime security fixes.
+`build.ps1` makes a framework-dependent single file that runs on the .NET 10 Desktop Runtime (LTS, patched through Windows Update / Microsoft Update). `.\build.ps1 -SelfContained` bundles the runtime instead, so the target PC needs no .NET install; rebuild it after each .NET servicing release to pick up runtime security fixes.
 
 *(Allow `UDP 48890` inbound on your Private network in Windows Defender Firewall for peer heartbeats and input handoff.)*
 
