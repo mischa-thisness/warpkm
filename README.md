@@ -243,6 +243,7 @@ open /Applications/WarpKM.app
 | `./build.sh` (same as `./build.sh build`) | Compiles the app and CLI and assembles a signed `dist/WarpKM.app`. Touches nothing outside `dist/`, so it is safe as a compile check. |
 | `./build.sh install` | Runs `build`, then replaces `/Applications/WarpKM.app` and copies the CLI to `~/.local/bin/warpkm`. |
 | `--with-peers` | Also cross-compiles the Windows, Linux and Android UHID Go peers into `dist/` (requires Go). |
+| `--force` | Rebuilds everything. Without it, binaries newer than their sources and the cached `AppIcon.icns` are reused, and the independent steps run in parallel. |
 
 For day-to-day development, `cd macos && swift build` and `swift test` use `macos/Package.swift` and never install anything; opening `macos/` in Xcode gives indexing and a test target.
 
