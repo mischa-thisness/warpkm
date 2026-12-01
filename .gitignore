@@ -10,6 +10,8 @@ __pycache__/
 
 # macOS & Go build outputs
 dist/
+macos/.build/
+.swiftpm/
 *.dSYM/
 *.app/
 *.icns

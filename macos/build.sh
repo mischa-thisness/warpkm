@@ -1,25 +1,88 @@
 #!/usr/bin/env bash
+# WarpKM macOS build script.
+#
+#   ./build.sh [build] [options]   Compile the app + CLI and assemble a signed bundle under dist/.
+#                                  Never touches /Applications or ~/.local/bin. (default)
+#   ./build.sh install [options]   Build, then install the bundle and the CLI.
+#
+# See `./build.sh --help` for options and environment variables.
 set -euo pipefail
+
+usage() {
+  cat <<'USAGE'
+Usage: macos/build.sh [build|install] [--with-peers]
+
+Commands:
+  build         Compile WarpKM + the warpkm CLI and assemble a signed
+                WarpKM.app inside the build directory (default: <repo>/dist).
+                Nothing outside the build directory is modified. (default)
+  install       Run `build`, then replace /Applications/WarpKM.app and copy
+                the CLI to ~/.local/bin/warpkm.
+
+Options:
+  --with-peers  Also cross-compile the Go peer agents (Windows amd64,
+                Linux amd64, Android arm64 UHID). Requires Go.
+  -h, --help    Show this help.
+
+Environment:
+  SIGN_ID            codesign identity. Default "-" (ad hoc): every rebuild
+                     changes the CDHash, so macOS asks you to re-grant
+                     Accessibility after each install. Set it to a stable
+                     identity (for example a self-signed "WarpKM Dev"
+                     code-signing certificate) to keep the grant.
+  WARPKM_BUILD_DIR   Build output directory (default: <repo>/dist).
+  WARPKM_INSTALL_DIR Directory that receives WarpKM.app on `install`
+                     (default: /Applications).
+  WARPKM_CLI_DEST    CLI destination on `install`
+                     (default: ~/.local/bin/warpkm).
+USAGE
+}
+
+COMMAND="build"
+WITH_PEERS=0
+for arg in "$@"; do
+  case "$arg" in
+    build|install) COMMAND="$arg" ;;
+    --with-peers)  WITH_PEERS=1 ;;
+    -h|--help)     usage; exit 0 ;;
+    *)
+      echo "build.sh: unknown argument: ${arg}" >&2
+      usage >&2
+      exit 2
+      ;;
+  esac
+done
 
 MAC_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_DIR="$(cd "${MAC_DIR}/.." && pwd)"
 APP_NAME="WarpKM"
-APP_BUNDLE="/Applications/${APP_NAME}.app"
-CLI_DEST="$HOME/.local/bin/warpkm"
-BUILD_OUT="${PROJECT_DIR}/dist"
+BUNDLE_ID="dev.warpkm.app"
+BUILD_OUT="${WARPKM_BUILD_DIR:-${PROJECT_DIR}/dist}"
+STAGED_APP="${BUILD_OUT}/${APP_NAME}.app"
+INSTALL_APP="${WARPKM_INSTALL_DIR:-/Applications}/${APP_NAME}.app"
+CLI_DEST="${WARPKM_CLI_DEST:-$HOME/.local/bin/warpkm}"
+SIGN_ID="${SIGN_ID:--}"
 SDK_PATH="$(xcrun --show-sdk-path)"
 
 mkdir -p "$BUILD_OUT"
+BUILD_OUT="$(cd "$BUILD_OUT" && pwd)"
+STAGED_APP="${BUILD_OUT}/${APP_NAME}.app"
 
-echo "==> 1. Building cross-platform Go peer agents (Windows amd64, Linux amd64 & Android arm64 UHID)..."
-(
-  cd "${PROJECT_DIR}/peer"
-  GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -ldflags "-s -w -H=windowsgui" -o "${BUILD_OUT}/warpkm-win.exe" .
-  GOOS=linux   GOARCH=amd64 CGO_ENABLED=0 go build -ldflags "-s -w" -o "${BUILD_OUT}/warpkm-linux" .
-  GOOS=linux   GOARCH=arm64 CGO_ENABLED=0 go build -tags android_uhid -ldflags "-s -w" -o "${BUILD_OUT}/warpkm-android" .
-)
+if [ "$WITH_PEERS" -eq 1 ]; then
+  if ! command -v go >/dev/null 2>&1; then
+    echo "build.sh: --with-peers needs the Go toolchain, but 'go' is not on PATH." >&2
+    exit 1
+  fi
+  echo "==> Building cross-platform Go peer agents (Windows amd64, Linux amd64 & Android arm64 UHID)..."
+  (
+    cd "${PROJECT_DIR}/peer"
+    GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -ldflags "-s -w -H=windowsgui" -o "${BUILD_OUT}/warpkm-win.exe" .
+    GOOS=linux   GOARCH=amd64 CGO_ENABLED=0 go build -ldflags "-s -w" -o "${BUILD_OUT}/warpkm-linux" .
+    GOOS=linux   GOARCH=arm64 CGO_ENABLED=0 go build -tags android_uhid -ldflags "-s -w" -o "${BUILD_OUT}/warpkm-android" .
+  )
+fi
 
-echo "==> 2. Building macOS native Swift app (${APP_NAME}) + CLI..."
+echo "==> Building macOS native Swift app (${APP_NAME}) + CLI..."
 APP_BIN="${BUILD_OUT}/WarpKM"
 CLI_BIN="${BUILD_OUT}/warpkm-cli"
 
@@ -38,7 +101,7 @@ swiftc -O \
   "${MAC_DIR}/Sources/WarpKMCLI/main.swift" \
   -o "$CLI_BIN"
 
-echo "==> 3. Generating vector AppIcon.icns..."
+echo "==> Generating vector AppIcon.icns..."
 ICON_TMP="$(mktemp -d)"
 ICONSET="${ICON_TMP}/AppIcon.iconset"
 mkdir -p "$ICONSET"
@@ -92,19 +155,40 @@ SWIFT
 iconutil -c icns "$ICONSET" -o "${BUILD_OUT}/AppIcon.icns"
 rm -rf "$ICON_TMP"
 
-echo "==> 4. Assembling & signing ${APP_BUNDLE}..."
-rm -rf "$APP_BUNDLE"
-mkdir -p "${APP_BUNDLE}/Contents/MacOS" "${APP_BUNDLE}/Contents/Resources"
-cp "$APP_BIN" "${APP_BUNDLE}/Contents/MacOS/WarpKM"
-cp "${MAC_DIR}/Info.plist" "${APP_BUNDLE}/Contents/Info.plist"
-cp "${BUILD_OUT}/AppIcon.icns" "${APP_BUNDLE}/Contents/Resources/AppIcon.icns"
-chmod +x "${APP_BUNDLE}/Contents/MacOS/WarpKM"
+echo "==> Assembling & signing ${STAGED_APP} (identity: ${SIGN_ID})..."
+rm -rf "$STAGED_APP"
+mkdir -p "${STAGED_APP}/Contents/MacOS" "${STAGED_APP}/Contents/Resources"
+cp "$APP_BIN" "${STAGED_APP}/Contents/MacOS/WarpKM"
+cp "${MAC_DIR}/Info.plist" "${STAGED_APP}/Contents/Info.plist"
+cp "${BUILD_OUT}/AppIcon.icns" "${STAGED_APP}/Contents/Resources/AppIcon.icns"
+chmod +x "${STAGED_APP}/Contents/MacOS/WarpKM"
 
-codesign --force --deep --sign - --identifier "dev.warpkm.app" "$APP_BUNDLE"
+codesign --force --deep --sign "$SIGN_ID" --identifier "$BUNDLE_ID" "$STAGED_APP"
 
-mkdir -p "$(dirname "$CLI_DEST")"
-cp "$CLI_BIN" "$CLI_DEST"
-chmod +x "$CLI_DEST"
+BUILT=("${STAGED_APP}/Contents/MacOS/WarpKM" "$CLI_BIN")
+if [ "$WITH_PEERS" -eq 1 ]; then
+  BUILT+=("${BUILD_OUT}/warpkm-win.exe" "${BUILD_OUT}/warpkm-linux" "${BUILD_OUT}/warpkm-android")
+fi
+
+if [ "$COMMAND" = "install" ]; then
+  echo "==> Installing ${INSTALL_APP} and ${CLI_DEST}..."
+  mkdir -p "$(dirname "$INSTALL_APP")"
+  rm -rf "$INSTALL_APP"
+  ditto "$STAGED_APP" "$INSTALL_APP"
+
+  mkdir -p "$(dirname "$CLI_DEST")"
+  cp "$CLI_BIN" "$CLI_DEST"
+  chmod +x "$CLI_DEST"
+  BUILT+=("${INSTALL_APP}/Contents/MacOS/WarpKM" "$CLI_DEST")
+
+  if [ "$SIGN_ID" = "-" ]; then
+    echo "note: ad-hoc signature. Re-enable WarpKM in System Settings > Privacy & Security > Accessibility,"
+    echo "      or set SIGN_ID to a stable code-signing identity so the grant survives rebuilds."
+  fi
+fi
 
 echo "==> Done! Built:"
-ls -lh "${APP_BUNDLE}/Contents/MacOS/WarpKM" "$CLI_DEST" "${BUILD_OUT}/warpkm-win.exe" "${BUILD_OUT}/warpkm-linux" "${BUILD_OUT}/warpkm-android"
+ls -lh "${BUILT[@]}"
+if [ "$COMMAND" = "build" ]; then
+  echo "Nothing was installed. Run '$0 install' to install to ${INSTALL_APP}."
+fi

@@ -16,7 +16,7 @@ Before submitting a pull request, please verify:
 4. **Run Local Build & Tests:**
    - **Go Peer:** `cd peer && go test -v ./... && go build ./...`
    - **Windows (`WarpKMWin`):** `dotnet build windows/WarpKMWin/WarpKMWin.csproj -c Release`
-   - **macOS (`WarpKM.app`):** `cd macos && ./build.sh`
+   - **macOS (`WarpKM.app`):** `cd macos && ./build.sh && swift test` (build-only: output stays in `dist/`, your installed app and its Accessibility grant are untouched; use `./build.sh install` only when you want to replace `/Applications/WarpKM.app`)
    - **Python MCP Server:** `python3 -m py_compile mcp/warpkm_mcp.py && python3 mcp/warpkm_mcp.py --self-test`
 
 ## Submitting Changes

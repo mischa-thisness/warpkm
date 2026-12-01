@@ -170,8 +170,10 @@ warpkm/
 │   ├── Sources/
 │   │   ├── WarpKM/           # Native SwiftUI/AppKit macOS menu bar app + embedded MCP (:18433)
 │   │   └── WarpKMCLI/        # Local Unix socket CLI (~/.local/bin/warpkm)
+│   ├── Tests/WarpKMTests/    # XCTest unit tests (`swift test`)
+│   ├── Package.swift         # SwiftPM manifest for `swift build` / `swift test` / IDE indexing
 │   ├── Info.plist            # Bundle ID: dev.warpkm.app
-│   ├── build.sh              # Builds Go peers (Android UHID / Linux / Win) + WarpKM.app + CLI
+│   ├── build.sh              # `build` (dist/ only) or `install` WarpKM.app + CLI; `--with-peers` adds the Go peers
 │   └── launchagents/         # dev.warpkm.app.plist LaunchAgent template
 ├── windows/
 │   ├── WarpKMWin/            # Native .NET 8 WPF Fluent 2 KVM host/client + embedded MCP (:18433) & --mcp stdio
@@ -231,14 +233,24 @@ cd warpkm\windows
 ```bash
 git clone https://github.com/mischa-thisness/warpkm.git
 cd warpkm/macos
-./build.sh
+./build.sh install --with-peers   # WarpKM.app -> /Applications, CLI -> ~/.local/bin/warpkm, Go peers -> dist/
 open /Applications/WarpKM.app
 ```
-> **macOS Accessibility TCC Note:** Rebuilding ad-hoc signed `/Applications/WarpKM.app` changes its CDHash and requires re-enabling `WarpKM.app` in **System Settings → Privacy & Security → Accessibility**. To rebuild only the Android UHID Go binary without touching `WarpKM.app`:
-> ```bash
-> cd peer
-> GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -tags android_uhid -ldflags "-s -w" -o ../dist/warpkm-android .
-> ```
+`build.sh` has two commands. Neither needs Go unless you pass `--with-peers`:
+
+| Command | What it does |
+| --- | --- |
+| `./build.sh` (same as `./build.sh build`) | Compiles the app and CLI and assembles a signed `dist/WarpKM.app`. Touches nothing outside `dist/`, so it is safe as a compile check. |
+| `./build.sh install` | Runs `build`, then replaces `/Applications/WarpKM.app` and copies the CLI to `~/.local/bin/warpkm`. |
+| `--with-peers` | Also cross-compiles the Windows, Linux and Android UHID Go peers into `dist/` (requires Go). |
+
+For day-to-day development, `cd macos && swift build` and `swift test` use `macos/Package.swift` and never install anything; opening `macos/` in Xcode gives indexing and a test target.
+
+> **macOS Accessibility TCC Note:** By default the bundle is signed ad hoc, so every rebuild changes its CDHash and each `./build.sh install` requires re-enabling `WarpKM.app` in **System Settings → Privacy & Security → Accessibility**. To keep the grant across rebuilds, sign with a stable identity:
+> 1. Open **Keychain Access → Certificate Assistant → Create a Certificate…**, name it e.g. `WarpKM Dev`, Identity Type **Self-Signed Root**, Certificate Type **Code Signing**.
+> 2. Build with it: `SIGN_ID="WarpKM Dev" ./build.sh install` (grant Accessibility once more after the first install with the new identity).
+>
+> Run `./build.sh --help` for all options (`WARPKM_BUILD_DIR`, `WARPKM_INSTALL_DIR`, `WARPKM_CLI_DEST`).
 
 #### Headless Go Peer (Linux / Android / Windows) with Embedded MCP
 ```bash
