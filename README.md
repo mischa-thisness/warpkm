@@ -178,6 +178,7 @@ warpkm/
 ├── windows/
 │   ├── WarpKMWin/            # Native .NET 8 WPF Fluent 2 KVM host/client + embedded MCP (:18433) & --mcp stdio
 │   ├── scripts/              # warpkm-usb4-autoip.ps1 (configurable USB4/TB4 P2P auto-IP)
+│   ├── WarpKM.sln            # Solution for `dotnet build` / `dotnet test` (app + future test projects)
 │   └── build.ps1             # Single-command publish & optional \WarpKM-Peer tray restart
 ├── peer/                     # Zero-dependency Go peer agent (Android UHID / Linux / headless Windows)
 │   ├── android_uhid.go       # Android /dev/uhid virtual HID keyboard+mouse daemon
@@ -197,6 +198,8 @@ warpkm/
 ├── shared_icons/             # Cross-OS tray icons + SharedSymbolAssets.cs
 ├── config/
 │   └── config.example.json   # Shared ~/.config/warpkm/config.json schema (RFC 5737/6598 examples)
+├── tools/
+│   └── dev.py                # One-command check / test / build (`python3 tools/dev.py all`), also what CI runs
 ├── .github/workflows/ci.yml  # Automated Go (vet + tests), .NET 8, macOS Swift build/tests, Python self-test & PII hygiene CI
 ├── llms.txt                  # Machine-readable AI discovery index
 ├── AGENTS.md                 # Developer / coding-agent quick context
@@ -219,6 +222,8 @@ warpkm/
 | **Python MCP Bridge** | Python 3.9+ (stdlib only — zero `pip install`) | — |
 
 ### 2. Build & Run
+
+Contributors: `python3 tools/dev.py all` runs every check, test and build that CI runs, without installing anything (see [CONTRIBUTING.md](CONTRIBUTING.md)).
 
 #### Windows 11 (`WarpKMWin`)
 ```powershell

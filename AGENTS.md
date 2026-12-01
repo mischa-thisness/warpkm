@@ -12,7 +12,7 @@ Read `README.md` and `mcp/README.md` for architecture, wire protocol, and MCP/RE
   - **AI Discovery:** `llms.txt`, `mcp/README.md`, `skills/warpkm/SKILL.md`, `/.well-known/agent.json`, `/openapi.json`.
 - **Configuration & Zero-PII Rule:** All user peer IPs, hostnames, and optional remote tokens live strictly outside the repo in `~/.config/warpkm/config.json` (fallback `~/.warpkm/config.json`, override `WARPKM_CONFIG_PATH`; clean RFC 5737/6598 example in `config/config.example.json`). Never commit personal hostnames, LAN/Tailscale IPs, serial numbers, or tokens.
 - **Wire & Agent Ports:** `UDP :48890` (`WKM1` 20-byte header + compact binary payload, magic `0x574B`, version `1`, DSCP EF `0xB8`), `HTTP 127.0.0.1:18433` (`/mcp`, `/api/v1/*`, `/api/v1/events` SSE, `/openapi.json`, `/.well-known/agent.json`; override via `WARPKM_MCP_PORT`).
-- **Verification Commands:**
-  - `dotnet build windows/WarpKMWin/WarpKMWin.csproj -c Release`
-  - `cd peer && go test -v ./... && go build ./...`
-  - `python3 -m py_compile mcp/warpkm_mcp.py && python3 mcp/warpkm_mcp.py --self-test`
+- **Verification Commands** (identical to CI, which calls the same script once per component):
+  - `python3 tools/dev.py all` runs check + test + build for every installed toolchain and lists what it skipped; nothing is installed.
+  - Subsets: `python3 tools/dev.py check|test|build --only go,dotnet,swift,python,repo` (a component named in `--only` must be runnable).
+  - What they wrap: `go vet` (4 build configurations) + `go test -race ./...` + cross-compiles in `peer/`; `dotnet build windows/WarpKM.sln -c Release -warnaserror`; `macos/build.sh build` + `swift build` + `swift test` (macOS only); `python3 -m py_compile` + `mcp/warpkm_mcp.py --self-test`; the example-config and personal-path/secret scan.

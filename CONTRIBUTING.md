@@ -13,11 +13,19 @@ Before submitting a pull request, please verify:
    - All changes to `WKM1` binary packets must keep macOS (`Protocol.swift` / `UDPEngine.swift`), Windows (`WkmProtocol.cs` / `UdpEngine.cs`), Go (`peer/protocol.go` / `peer/main.go`), and Python (`mcp/warpkm_mcp.py`) byte-for-byte compatible.
 3. **Preserve MCP / REST / Guardrail Parity:**
    - Any new MCP tool, resource, or guardrail must enforce loopback-only defaults, browser `Origin:` rejection (`403`), `Cache-Control: no-store`, secret redaction, and opt-in safety gates across all servers.
-4. **Run Local Build & Tests:**
-   - **Go Peer:** `cd peer && go test -v ./... && go build ./...`
-   - **Windows (`WarpKMWin`):** `dotnet build windows/WarpKMWin/WarpKMWin.csproj -c Release`
-   - **macOS (`WarpKM.app`):** `cd macos && ./build.sh && swift test` (build-only: output stays in `dist/`, your installed app and its Accessibility grant are untouched; use `./build.sh install` only when you want to replace `/Applications/WarpKM.app`)
-   - **Python MCP Server:** `python3 -m py_compile mcp/warpkm_mcp.py && python3 mcp/warpkm_mcp.py --self-test`
+4. **Run Local Build & Tests** with the same entry point CI uses (`python` instead of `python3` on Windows):
+   ```bash
+   python3 tools/dev.py all        # check + test + build for every toolchain installed on this machine
+   ```
+   | Command | What it runs |
+   | --- | --- |
+   | `python3 tools/dev.py check` | `go vet` for the Linux, Windows, Android UHID and macOS build configurations, Python syntax, the example config, `bash -n macos/build.sh`, and the personal-path / secret scan |
+   | `python3 tools/dev.py test` | `go test -race ./...`, the Python MCP `--self-test` and `--print-config` printers, `swift test` (macOS), `dotnet test windows/WarpKM.sln` (Windows) |
+   | `python3 tools/dev.py build` | Go cross-compiles into `dist/`, `dotnet build windows/WarpKM.sln -c Release -warnaserror` (Windows), `macos/build.sh build` + `swift build` (macOS) |
+
+   - Add `--only go,python` (components: `go`, `dotnet`, `swift`, `python`, `repo`) to run a subset. Without `--only`, toolchains you do not have are skipped and listed in the summary; with `--only`, a missing toolchain is an error. CI runs one `--only` component per job, so between them the jobs run everything.
+   - Nothing above installs anything: build output stays in `dist/` and `bin/`, and your installed app and its macOS Accessibility grant are untouched. To install, use `macos/build.sh install` (replaces `/Applications/WarpKM.app`) or `windows/build.ps1` (publishes to `windows/WarpKMWin/publish`).
+   - The underlying commands still work on their own, e.g. `cd peer && go test -race ./...` or `cd macos && ./build.sh && swift test`.
 
 ## Submitting Changes
 
