@@ -197,7 +197,7 @@ warpkm/
 ├── shared_icons/             # Cross-OS tray icons + SharedSymbolAssets.cs
 ├── config/
 │   └── config.example.json   # Shared ~/.config/warpkm/config.json schema (RFC 5737/6598 examples)
-├── .github/workflows/ci.yml  # Automated Go, .NET 8, Python self-test & PII hygiene CI
+├── .github/workflows/ci.yml  # Automated Go (vet + tests), .NET 8, macOS Swift build/tests, Python self-test & PII hygiene CI
 ├── llms.txt                  # Machine-readable AI discovery index
 ├── AGENTS.md                 # Developer / coding-agent quick context
 ├── SECURITY.md               # Security model & vulnerability reporting

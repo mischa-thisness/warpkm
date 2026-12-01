@@ -3,8 +3,8 @@ name: CI
 on:
   push:
     branches: [main]
+  # No base-branch filter: stacked pull requests (base = another feature branch) get CI too.
   pull_request:
-    branches: [main]
 
 jobs:
   go-peer:
@@ -16,15 +16,26 @@ jobs:
         with:
           go-version: '1.24'
           cache-dependency-path: peer/go.mod
+      - name: go vet (Linux, Windows, Android UHID and macOS build configurations)
+        working-directory: peer
+        run: |
+          go vet ./...
+          # unsafeptr is off for the Windows build only: win32_windows.go converts
+          # OS-owned pointers (hook lParam, GlobalLock memory) that the check cannot
+          # tell apart from Go-heap pointers. Every other analyzer stays on.
+          GOOS=windows GOARCH=amd64 go vet -unsafeptr=false ./...
+          GOOS=linux   GOARCH=arm64 go vet -tags android_uhid ./...
+          GOOS=darwin  GOARCH=arm64 go vet ./...
       - name: Run Go unit tests
         working-directory: peer
         run: go test -v -race ./...
-      - name: Cross-compile Linux, Windows & Android UHID targets
+      - name: Cross-compile Linux, Windows, Android UHID & macOS targets
         working-directory: peer
         run: |
           GOOS=linux   GOARCH=amd64 CGO_ENABLED=0 go build -o /tmp/warpkm-linux .
           GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -o /tmp/warpkm-win.exe .
           GOOS=linux   GOARCH=arm64 CGO_ENABLED=0 go build -tags android_uhid -o /tmp/warpkm-android .
+          GOOS=darwin  GOARCH=arm64 CGO_ENABLED=0 go build -o /tmp/warpkm-darwin .
 
   windows-wpf:
     name: Windows .NET 8 WarpKMWin Build
@@ -35,7 +46,25 @@ jobs:
         with:
           dotnet-version: '8.0.x'
       - name: Build WarpKMWin (Release)
-        run: dotnet build windows/WarpKMWin/WarpKMWin.csproj -c Release
+        run: dotnet build windows/WarpKMWin/WarpKMWin.csproj -c Release -warnaserror
+
+  macos-swift:
+    name: macOS Swift App, CLI & Unit Tests
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Show toolchain
+        run: swift --version
+      - name: Build WarpKM.app + CLI with build.sh (build-only, nothing is installed)
+        run: WARPKM_BUILD_DIR="$RUNNER_TEMP/warpkm-dist" ./macos/build.sh build --force
+      - name: Verify the bundle signature
+        run: codesign --verify --deep --strict "$RUNNER_TEMP/warpkm-dist/WarpKM.app"
+      - name: SwiftPM build
+        working-directory: macos
+        run: swift build
+      - name: SwiftPM unit tests
+        working-directory: macos
+        run: swift test
 
   python-mcp-and-hygiene:
     name: Python MCP Self-Test & Hygiene Audit
