@@ -6,13 +6,19 @@ on:
   # No base-branch filter: stacked pull requests (base = another feature branch) get CI too.
   pull_request:
 
+# Least privilege: every job only reads the repository. No job uses secrets.
+# Actions are pinned to commit SHAs (the trailing comment names the release);
+# .github/dependabot.yml proposes updates.
+permissions:
+  contents: read
+
 jobs:
   go-peer:
     name: Go Peer Tests & Cross-Compile
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version: '1.24'
           cache-dependency-path: peer/go.mod
@@ -41,8 +47,8 @@ jobs:
     name: Windows .NET 8 WarpKMWin Build
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
         with:
           dotnet-version: '8.0.x'
       - name: Build WarpKMWin (Release)
@@ -52,7 +58,7 @@ jobs:
     name: macOS Swift App, CLI & Unit Tests
     runs-on: macos-15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Show toolchain
         run: swift --version
       - name: Build WarpKM.app + CLI with build.sh (build-only, nothing is installed)
@@ -70,8 +76,8 @@ jobs:
     name: Python MCP Self-Test & Hygiene Audit
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.12'
       - name: Syntax check & isolated MCP self-test
@@ -87,10 +93,25 @@ jobs:
         run: |
           python3 - <<'PY'
           import os, re, sys
-          pat = re.compile(r'(C:\\Users\\[A-Za-z0-9_.-]+|/Users/[A-Za-z0-9_.-]+|[a-z0-9-]+\.ts\.net|AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{20,})', re.I)
+          pat = re.compile('|'.join([
+              # Per-user home directories (Windows with either slash, macOS) and tailnet hostnames.
+              r'[A-Za-z]:[\\/]Users[\\/][A-Za-z0-9_.-]+',
+              r'/Users/[A-Za-z0-9_.-]+',
+              r'[a-z0-9-]+\.ts\.net',
+              # Private keys and common credential formats.
+              r'-----BEGIN [A-Z0-9 ]*PRIVATE KEY',
+              r'AKIA[0-9A-Z]{16}',
+              r'gh[opusr]_[A-Za-z0-9]{20,}',
+              r'github_pat_[A-Za-z0-9_]{22,}',
+              r'glpat-[A-Za-z0-9_-]{20,}',
+              r'xox[abprs]-[A-Za-z0-9-]{10,}',
+              r'\bsk-(?:ant-|proj-)[A-Za-z0-9_-]{20,}',
+              r'AIza[0-9A-Za-z_-]{35}',
+              r'tskey-[a-z]+-[A-Za-z0-9-]{8,}',
+          ]), re.I)
           hits = []
           for dp, dn, fn in os.walk('.'):
-              dn[:] = [d for d in dn if d not in ('.git', 'bin', 'obj', 'publish', 'dist', '__pycache__')]
+              dn[:] = [d for d in dn if d not in ('.git', 'bin', 'obj', 'publish', 'dist', '.build', '__pycache__')]
               for f in fn:
                   if f.endswith(('.png', '.ico', '.icns')) or f == 'ci.yml':
                       continue
@@ -100,7 +121,7 @@ jobs:
                           if pat.search(line):
                               hits.append(f'{p}:{i}: {line.strip()}')
           if hits:
-              print('PII / personal path leaks detected:\n' + '\n'.join(hits))
+              print('Personal path, tailnet or credential leaks detected:\n' + '\n'.join(hits))
               sys.exit(1)
           print('Hygiene check passed: 0 leaks.')
           PY
