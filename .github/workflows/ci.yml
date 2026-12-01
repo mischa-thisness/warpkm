@@ -12,6 +12,12 @@ on:
 permissions:
   contents: read
 
+# A newer push to the same pull request cancels the runs it supersedes.
+# Runs on main are never cancelled, so every merged commit keeps its result.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   go-peer:
     name: Go Peer Tests & Cross-Compile
@@ -19,9 +25,21 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        id: setup-go
         with:
           go-version: '1.24'
-          cache-dependency-path: peer/go.mod
+          # The module has no dependencies and no go.sum, so setup-go's built-in
+          # cache key (a hash of go.mod) never changes and its cache goes stale.
+          cache: false
+      # Build cache (speeds up vet, -race tests and the cross-compiles): keyed on the
+      # sources, falling back to the most recent cache so only changed packages rebuild.
+      - name: Restore Go build cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/go-build
+          key: go-build-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('peer/**') }}
+          restore-keys: |
+            go-build-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-
       - name: go vet (Linux, Windows, Android UHID and macOS build configurations)
         working-directory: peer
         run: |
@@ -38,10 +56,13 @@ jobs:
       - name: Cross-compile Linux, Windows, Android UHID & macOS targets
         working-directory: peer
         run: |
-          GOOS=linux   GOARCH=amd64 CGO_ENABLED=0 go build -o /tmp/warpkm-linux .
-          GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -o /tmp/warpkm-win.exe .
-          GOOS=linux   GOARCH=arm64 CGO_ENABLED=0 go build -tags android_uhid -o /tmp/warpkm-android .
-          GOOS=darwin  GOARCH=arm64 CGO_ENABLED=0 go build -o /tmp/warpkm-darwin .
+          # The four targets are independent: build them concurrently and fail if any fails.
+          pids=()
+          GOOS=linux   GOARCH=amd64 CGO_ENABLED=0 go build -o /tmp/warpkm-linux . & pids+=($!)
+          GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -o /tmp/warpkm-win.exe . & pids+=($!)
+          GOOS=linux   GOARCH=arm64 CGO_ENABLED=0 go build -tags android_uhid -o /tmp/warpkm-android . & pids+=($!)
+          GOOS=darwin  GOARCH=arm64 CGO_ENABLED=0 go build -o /tmp/warpkm-darwin . & pids+=($!)
+          for pid in "${pids[@]}"; do wait "$pid"; done
 
   windows-wpf:
     name: Windows .NET 8 WarpKMWin Build
