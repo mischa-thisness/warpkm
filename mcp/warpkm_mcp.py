@@ -25,6 +25,7 @@ Standalone WKM1 packets are encrypted and authenticated with the PairingSecret f
 from __future__ import annotations
 
 import argparse
+import contextlib
 import copy
 import hmac
 import http.server
@@ -46,7 +47,7 @@ import urllib.error
 import urllib.request
 import uuid
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 SERVER_NAME = "warpkm"
 SERVER_VERSION = "0.5.0"
@@ -163,16 +164,119 @@ def default_config() -> Dict[str, Any]:
     }
 
 
+# Shared config.json rules (config/schema.json, docs/config.md): an unreadable file is never
+# overwritten, keys this server does not know survive a save, unknown enum values fall back per
+# key, and writers hold config.json.lock and keep config.json.bak.
+CONFIG_VERSION = 1
+CONFIG_LOCK_WAIT_S = 2.0
+CONFIG_LOCK_STALE_S = 10.0
+CFG_ROLES = ("Dual", "Host", "Client")
+CFG_TRANSPORTS = ("Auto", "Usb4", "Lan", "Tailscale", "UsbHid")
+CFG_EDGES = ("Left", "Right", "Top", "Bottom")
+CFG_OPTIONAL_EDGES = ("Off",) + CFG_EDGES
+
+_config_last_log = ""
+
+
+class ConfigSaveError(Exception):
+    """A config.json save that did not happen; ``code`` is config_unreadable or config_save_failed."""
+
+    def __init__(self, code: str, detail: str) -> None:
+        super().__init__(detail)
+        self.code = code
+        self.detail = detail
+
+    def payload(self) -> Dict[str, Any]:
+        return {
+            "ok": False,
+            "error": self.code,
+            "detail": self.detail,
+            "hint": "Fix the JSON error in config.json (or restore config.json.bak); nothing was written.",
+        }
+
+
+def _log_config_once(msg: str) -> None:
+    """Log a config problem once, not on every tool call that reloads the file."""
+    global _config_last_log
+    if msg == _config_last_log:
+        return
+    _config_last_log = msg
+    if msg:
+        print(f"[warpkm-mcp] config: {msg}", file=sys.stderr)
+
+
+def canonical_enum(value: Any, allowed: Tuple[str, ...]) -> Optional[str]:
+    """The allowed spelling matching value case-insensitively, else None."""
+    if not isinstance(value, str):
+        return None
+    v = value.strip().lower()
+    return next((a for a in allowed if a.lower() == v), None)
+
+
+def canonical_transport_arg(value: Any) -> Optional[str]:
+    """Like canonical_enum for Transport, plus the "ts" shorthand the tools have always taken."""
+    if isinstance(value, str) and value.strip().lower() == "ts":
+        return "Tailscale"
+    return canonical_enum(value, CFG_TRANSPORTS)
+
+
+def read_config_file(path: Path) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+    """(object, None) for a readable file, (None, None) when it is missing, (None, reason) otherwise."""
+    if not path.exists():
+        return None, None
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        return None, str(exc)
+    if not isinstance(raw, dict):
+        return None, "the top level is not a JSON object"
+    return raw, None
+
+
+def _normalize_config_enums(cfg: Dict[str, Any], defaults: Dict[str, Any]) -> List[str]:
+    """Rewrite enum keys to their canonical spelling; unknown values fall back to the default."""
+    warnings: List[str] = []
+
+    def fix(container: Dict[str, Any], key: str, label: str, allowed: Tuple[str, ...], default: str) -> None:
+        value = container.get(key)
+        if value is None or (isinstance(value, str) and not value.strip()):
+            container[key] = default
+            return
+        canon = canonical_enum(value, allowed)
+        if canon is None:
+            warnings.append(f"{label} has unknown value {value!r}; using {default!r}")
+            canon = default
+        container[key] = canon
+
+    fix(cfg, "Role", "Role", CFG_ROLES, defaults["Role"])
+    fix(cfg, "Transport", "Transport", CFG_TRANSPORTS, defaults["Transport"])
+    fix(cfg, "CrossingEdge", "CrossingEdge", CFG_EDGES, defaults["CrossingEdge"])
+    fix(cfg, "PixelEdge", "PixelEdge", CFG_OPTIONAL_EDGES, defaults["PixelEdge"])
+    for i, ep in enumerate(cfg.get("ExtraPeers") or []):
+        if isinstance(ep, dict):
+            fix(ep, "Edge", f"ExtraPeers[{i}].Edge", CFG_OPTIONAL_EDGES, "Off")
+            ep["Edge"] = ep["Edge"].lower()
+    return warnings
+
+
 def load_config() -> Dict[str, Any]:
+    """The config with defaults filled in. An unreadable file yields defaults (and is logged);
+    save_config then refuses to write over it."""
     cfg = default_config()
     path = resolve_config_path()
-    try:
-        if path.exists():
-            raw = json.loads(path.read_text(encoding="utf-8"))
-            if isinstance(raw, dict):
-                cfg.update(raw)
-    except Exception:
-        pass
+    raw, err = read_config_file(path)
+    if err is not None:
+        _log_config_once(f"{path} could not be read ({err}); running on defaults, nothing is saved until it is fixed")
+    elif raw is not None:
+        # Known keys keep their canonical spelling even if the file used another case.
+        canon = {k.lower(): k for k in cfg}
+        for k, v in raw.items():
+            cfg[canon.get(k.lower(), k)] = v
+        warnings = _normalize_config_enums(cfg, default_config())
+        version = raw.get("config_version")
+        if isinstance(version, int) and version > CONFIG_VERSION:
+            warnings.append(f"config_version {version} is newer than this server ({CONFIG_VERSION}); unknown keys are kept as they are")
+        _log_config_once(f"{path}: " + "; ".join(warnings) if warnings else "")
     if not isinstance(cfg.get("ExtraPeers"), list):
         cfg["ExtraPeers"] = []
     if not isinstance(cfg.get("MacPortal"), dict):
@@ -182,12 +286,73 @@ def load_config() -> Dict[str, Any]:
     return cfg
 
 
+@contextlib.contextmanager
+def _config_lock(path: Path) -> Iterator[None]:
+    """Hold config.json.lock, shared with the other WarpKM writers."""
+    lock = path.with_name(path.name + ".lock")
+    deadline = time.monotonic() + CONFIG_LOCK_WAIT_S
+    while True:
+        try:
+            fd = os.open(str(lock), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        except (FileExistsError, PermissionError):
+            try:
+                if time.time() - lock.stat().st_mtime > CONFIG_LOCK_STALE_S:
+                    lock.unlink()
+                    continue
+            except OSError:
+                pass
+            if time.monotonic() > deadline:
+                raise ConfigSaveError("config_save_failed", f"{lock} is held by another writer") from None
+            time.sleep(0.05)
+            continue
+        try:
+            os.write(fd, f"{os.getpid()}\n".encode("ascii"))
+        finally:
+            os.close(fd)
+        break
+    try:
+        yield
+    finally:
+        try:
+            lock.unlink()
+        except OSError:
+            pass
+
+
 def save_config(cfg: Dict[str, Any]) -> None:
+    """Write cfg into config.json. The file is re-read under the lock and only cfg's keys are
+    replaced, so keys written by other components survive. Raises ConfigSaveError, leaving the file
+    unchanged, when it cannot be read or written."""
     path = resolve_config_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
-    tmp.replace(path)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with _config_lock(path):
+            raw, err = read_config_file(path)
+            if err is not None:
+                detail = f"{path} could not be read ({err}); it was left unchanged and this change was not saved"
+                _log_config_once(detail)
+                raise ConfigSaveError("config_unreadable", detail)
+            previous = path.read_text(encoding="utf-8") if raw is not None else None
+            merged: Dict[str, Any] = dict(raw or {})
+            for key, value in cfg.items():
+                for stale in [k for k in merged if k != key and k.lower() == key.lower()]:
+                    del merged[stale]
+                merged[key] = value
+            merged.setdefault("config_version", CONFIG_VERSION)
+            if previous is not None:
+                path.with_name(path.name + ".bak").write_text(previous, encoding="utf-8")
+            tmp = path.with_name(path.name + ".tmp")
+            tmp.write_text(json.dumps(merged, indent=2) + "\n", encoding="utf-8")
+            tmp.replace(path)
+    except OSError as exc:
+        raise ConfigSaveError("config_save_failed", f"{path}: {exc}") from exc
+
+
+def config_problem() -> Optional[str]:
+    """Why config.json cannot be read right now, or None."""
+    path = resolve_config_path()
+    _, err = read_config_file(path)
+    return None if err is None else f"{path} could not be read ({err}); nothing is saved until it is fixed"
 
 
 def resolve_mcp_port(cfg: Optional[Dict[str, Any]] = None) -> int:
@@ -946,6 +1111,9 @@ class WarpKMStandaloneEngine:
             s.close()
 
         issues: List[str] = []
+        cfg_problem = config_problem()
+        if cfg_problem:
+            issues.append(cfg_problem)
         if self._portal_overlaps(cfg):
             issues.append("Primary peer and Android peer portals overlap on the same edge.")
         if not any(str(cfg.get(k, "")).strip() for k in ("Usb4PeerIp", "LanPeerIp", "TailscalePeerIp")):
@@ -984,6 +1152,7 @@ class WarpKMStandaloneEngine:
             "config": {
                 "path": str(cfg_path),
                 "exists": cfg_path.exists(),
+                "readable": cfg_problem is None,
                 "portal_conflict": self._portal_overlaps(cfg),
             },
             "issues": issues,
@@ -1042,6 +1211,26 @@ class WarpKMStandaloneEngine:
         }
 
     def execute_tool(self, name: str, args: Dict[str, Any]) -> Tuple[bool, Dict[str, Any]]:
+        try:
+            return self._execute_tool(name, args)
+        except ConfigSaveError as exc:
+            return False, exc.payload()
+
+    @staticmethod
+    def _role_transport_args(args: Dict[str, Any]) -> Tuple[Optional[str], Optional[str], Optional[Dict[str, Any]]]:
+        """Canonical role and transport from the tool arguments (None when absent), or an error result."""
+        role = transport = None
+        if args.get("role"):
+            role = canonical_enum(str(args["role"]), CFG_ROLES)
+            if role is None:
+                return None, None, {"ok": False, "error": "invalid_role", "role": args["role"], "allowed": [r.lower() for r in CFG_ROLES]}
+        if args.get("transport"):
+            transport = canonical_transport_arg(str(args["transport"]))
+            if transport is None:
+                return None, None, {"ok": False, "error": "invalid_transport", "transport": args["transport"], "allowed": [t.lower() for t in CFG_TRANSPORTS]}
+        return role, transport, None
+
+    def _execute_tool(self, name: str, args: Dict[str, Any]) -> Tuple[bool, Dict[str, Any]]:
         cfg = load_config()
 
         if name == "warp_status":
@@ -1076,6 +1265,9 @@ class WarpKMStandaloneEngine:
             action = str(args.get("action", "")).strip().lower()
             if not action:
                 return False, {"ok": False, "error": "missing_action"}
+            role, transport, bad = self._role_transport_args(args)
+            if bad is not None:
+                return False, bad
             applied: Dict[str, Any] = {"action": action}
             if action == "pause":
                 cfg["Enabled"] = False
@@ -1099,16 +1291,12 @@ class WarpKMStandaloneEngine:
                 applied["note"] = "Run WarpKM.app or WarpKMWin.exe to auto-bootstrap warpkm-android via ADB."
             else:
                 return False, {"ok": False, "error": "unknown_action", "action": action}
-            if args.get("role"):
-                r = str(args["role"]).strip().lower()
-                if r in ("dual", "host", "client"):
-                    cfg["Role"] = r.capitalize()
-                    applied["role"] = r
-            if args.get("transport"):
-                t = str(args["transport"]).strip().lower()
-                if t in ("auto", "usb4", "lan", "tailscale", "ts"):
-                    cfg["Transport"] = "Tailscale" if t == "ts" else t.capitalize()
-                    applied["transport"] = t
+            if role:
+                cfg["Role"] = role
+                applied["role"] = role.lower()
+            if transport:
+                cfg["Transport"] = transport
+                applied["transport"] = transport.lower()
             save_config(cfg)
             self.broadcast_status()
             return True, {"ok": True, "applied": applied, "status": self.build_status()}
@@ -1170,20 +1358,19 @@ class WarpKMStandaloneEngine:
                 return True, self.build_preferences(cfg)
             if action != "set":
                 return False, {"ok": False, "error": "unknown_action", "action": action}
+            role, transport, bad = self._role_transport_args(args)
+            if bad is not None:
+                return False, bad
             updated: Dict[str, Any] = {}
             if "local_name" in args and str(args["local_name"]).strip():
                 cfg["LocalName"] = str(args["local_name"]).strip()
                 updated["local_name"] = cfg["LocalName"]
-            if "role" in args:
-                r = str(args["role"]).strip().lower()
-                if r in ("dual", "host", "client"):
-                    cfg["Role"] = r.capitalize()
-                    updated["role"] = r
-            if "transport" in args:
-                t = str(args["transport"]).strip().lower()
-                if t in ("auto", "usb4", "lan", "tailscale", "ts"):
-                    cfg["Transport"] = "Tailscale" if t == "ts" else t.capitalize()
-                    updated["transport"] = t
+            if role:
+                cfg["Role"] = role
+                updated["role"] = role.lower()
+            if transport:
+                cfg["Transport"] = transport
+                updated["transport"] = transport.lower()
             if "polling_rate_hz" in args:
                 hz = int(args["polling_rate_hz"])
                 if hz in (0, 250, 500, 1000):
@@ -1249,6 +1436,13 @@ class WarpKMStandaloneEngine:
         def norm_frac(v: float) -> float:
             return v / 100.0 if v > 1.0 else v
 
+        edge: Optional[str] = None
+        if args.get("edge"):
+            allowed = CFG_EDGES if is_primary else CFG_OPTIONAL_EDGES
+            edge = canonical_enum(str(args["edge"]), allowed)
+            if edge is None:
+                return False, {"ok": False, "error": "invalid_edge", "edge": args["edge"], "allowed": [e.lower() for e in allowed]}
+
         if action == "remove_peer":
             if is_primary:
                 cfg["Usb4PeerIp"] = ""
@@ -1280,8 +1474,8 @@ class WarpKMStandaloneEngine:
                     cfg["LanPeerIp"] = str(args["lan_ip"]).strip()
                 if "tailscale_ip" in args:
                     cfg["TailscalePeerIp"] = str(args["tailscale_ip"]).strip()
-                if args.get("edge"):
-                    cfg["CrossingEdge"] = str(args["edge"]).strip().capitalize()
+                if edge:
+                    cfg["CrossingEdge"] = edge
                 portal = dict(cfg.get("MacPortal", {}))
                 if "position" in args:
                     portal["Position"] = round(max(0.0, min(1.0, norm_frac(float(args["position"])))), 3)
@@ -1299,8 +1493,8 @@ class WarpKMStandaloneEngine:
                     cfg["PixelLanIp"] = str(args["lan_ip"]).strip()
                 if "tailscale_ip" in args:
                     cfg["PixelTailscaleIp"] = str(args["tailscale_ip"]).strip()
-                if args.get("edge"):
-                    cfg["PixelEdge"] = str(args["edge"]).strip().capitalize()
+                if edge:
+                    cfg["PixelEdge"] = edge
                 portal = dict(cfg.get("PixelPortal", {}))
                 if "position" in args:
                     portal["Position"] = round(max(0.0, min(1.0, norm_frac(float(args["position"])))), 3)
@@ -1340,8 +1534,8 @@ class WarpKMStandaloneEngine:
                     found["TailscaleIp"] = str(args["tailscale_ip"]).strip()
                 if "port" in args:
                     found["Port"] = max(1, min(65535, int(args["port"])))
-                if args.get("edge"):
-                    found["Edge"] = str(args["edge"]).strip().lower()
+                if edge:
+                    found["Edge"] = edge.lower()
                 portal = dict(found.get("Portal", {}))
                 if "position" in args:
                     portal["Position"] = round(max(0.0, min(1.0, norm_frac(float(args["position"])))), 3)
@@ -2128,6 +2322,67 @@ def run_self_test() -> int:
             check("resources/read warpkm://config redacted", st == 200 and "***REDACTED***" in r_cfg["result"]["contents"][0]["text"], r_cfg)
             st, _, p_get = http_call("POST", "/mcp", {"jsonrpc": "2.0", "id": 18, "method": "prompts/get", "params": {"name": "optimize-kvm-routing"}})
             check("prompts/get optimize-kvm-routing", st == 200 and len(p_get["result"]["messages"]) == 1, p_get)
+
+            # 7b. Shared config.json rules (docs/config.md): unknown keys survive, enums are validated,
+            # an unreadable file is never overwritten, config.json.bak keeps the previous version.
+            good_cfg = json.loads(tmp_cfg.read_text(encoding="utf-8"))
+            good_cfg["Bindings"] = {"LeftCtrl": "LeftCmd"}
+            good_cfg["FutureKey"] = {"nested": [1, 2]}
+            tmp_cfg.write_text(json.dumps(good_cfg, indent=2), encoding="utf-8")
+            ok_pref, _ = engine.execute_tool("warp_preferences", {"action": "set", "barrier_ms": 55})
+            saved = json.loads(tmp_cfg.read_text(encoding="utf-8"))
+            bak = tmp_cfg.with_name(tmp_cfg.name + ".bak")
+            check(
+                "config save keeps unknown keys, adds config_version and writes config.json.bak",
+                ok_pref and saved.get("Bindings") == {"LeftCtrl": "LeftCmd"} and saved.get("FutureKey") == {"nested": [1, 2]}
+                and saved.get("BarrierMs") == 55 and saved.get("config_version") == CONFIG_VERSION
+                and bak.exists() and json.loads(bak.read_text(encoding="utf-8")).get("FutureKey") == {"nested": [1, 2]}
+                and not tmp_cfg.with_name(tmp_cfg.name + ".lock").exists(),
+                saved,
+            )
+            before = tmp_cfg.read_text(encoding="utf-8")
+            rejected = [
+                engine.execute_tool("warp_peers_config", {"action": "set_edge_layout", "peer": "primary", "edge": "off"}),
+                engine.execute_tool("warp_peers_config", {"action": "set_edge_layout", "peer": "pixel", "edge": "diagonal"}),
+                engine.execute_tool("warp_preferences", {"action": "set", "transport": "wifi"}),
+                engine.execute_tool("warp_control", {"action": "reconnect", "role": "boss"}),
+            ]
+            check(
+                "config tools reject edge/transport/role values outside the schema without writing",
+                [r[1].get("error") for r in rejected] == ["invalid_edge", "invalid_edge", "invalid_transport", "invalid_role"]
+                and not any(r[0] for r in rejected) and tmp_cfg.read_text(encoding="utf-8") == before,
+                rejected,
+            )
+            engine.execute_tool("warp_peers_config", {"action": "set_edge_layout", "peer": "pixel", "edge": "OFF"})
+            engine.execute_tool("warp_preferences", {"action": "set", "transport": "ts", "role": "HOST"})
+            saved = json.loads(tmp_cfg.read_text(encoding="utf-8"))
+            check(
+                "config tools store canonical enum spellings",
+                saved.get("PixelEdge") == "Off" and saved.get("Transport") == "Tailscale" and saved.get("Role") == "Host",
+                saved,
+            )
+            odd = dict(saved, Transport="carrier-pigeon", CrossingEdge="Off", Role="client")
+            tmp_cfg.write_text(json.dumps(odd), encoding="utf-8")
+            lenient = load_config()
+            check(
+                "unknown enum values in config.json fall back per key; the rest still loads",
+                lenient["Transport"] == "Auto" and lenient["CrossingEdge"] == default_config()["CrossingEdge"]
+                and lenient["Role"] == "Client" and lenient.get("LanPeerIp") == saved.get("LanPeerIp"),
+                lenient,
+            )
+            tmp_cfg.write_text(json.dumps(saved, indent=2), encoding="utf-8")
+            broken_text = before.rstrip().rstrip("}").rstrip() + ',\n  "Trailing": 1,\n}\n'
+            tmp_cfg.write_text(broken_text, encoding="utf-8")
+            ok_broken, r_broken = engine.execute_tool("warp_peers_config", {"action": "set_routes", "peer": "primary", "lan_ip": "192.0.2.99"})
+            diag_broken = engine.build_diagnostics(False)
+            check(
+                "unreadable config.json is never overwritten and is reported",
+                not ok_broken and r_broken.get("error") == "config_unreadable"
+                and tmp_cfg.read_text(encoding="utf-8") == broken_text
+                and diag_broken["config"]["readable"] is False and not diag_broken["ok"],
+                (r_broken, diag_broken.get("config")),
+            )
+            tmp_cfg.write_text(json.dumps(saved, indent=2), encoding="utf-8")
 
             # 8. Kill switch agent_mcp_enabled=false -> 503
             http_call("POST", "/mcp", {
