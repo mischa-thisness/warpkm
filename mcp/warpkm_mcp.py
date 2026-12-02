@@ -19,7 +19,7 @@ Usage:
   python3 mcp/warpkm_mcp.py --self-test                    # Run isolated zero-mutation end-to-end test suite
   python3 mcp/warpkm_mcp.py --generate-pairing-secret      # Print a new PairingSecret for config.json on every peer
 
-Standalone WKM1 packets are authenticated with the PairingSecret from config.json when one is set
+Standalone WKM1 packets are encrypted and authenticated with the PairingSecret from config.json when one is set
 (see wkm_seal / wkm_open and SECURITY.md).
 """
 from __future__ import annotations
@@ -58,12 +58,16 @@ WKM_MAGIC = 0x574B  # "WK"
 WKM_VERSION = 1
 WKM_HEADER_SIZE = 20
 WKM_DEFAULT_PORT = 48890
-# Authenticated WKM1 framing (used whenever PairingSecret is configured): header version byte 2,
-# then the unchanged version-1 payload, then a 24-byte trailer = sender wall clock (u64 LE, Unix ms)
-# + the first 16 bytes of HMAC-SHA256(pairing secret, every preceding byte).
-WKM_VERSION_AUTH = 2
+# Sealed WKM1 framing (used whenever PairingSecret is configured): header version byte 3, the
+# version-1 payload encrypted with an HMAC-SHA256 keystream, then a 32-byte trailer = 8 random
+# nonce bytes + sender wall clock (u64 LE, Unix ms) + the first 16 bytes of HMAC-SHA256(pairing
+# secret, every preceding byte). Keystream block i = HMAC-SHA256(secret, "WKM1-ENC" || nonce ||
+# wall clock || u32 LE i); the "WKM1-ENC" prefix keeps it apart from tag inputs, which start "KW".
+WKM_VERSION_AUTH = 3
+WKM_AUTH_NONCE_SIZE = 8
 WKM_AUTH_TAG_SIZE = 16
-WKM_AUTH_TRAILER_SIZE = 8 + WKM_AUTH_TAG_SIZE
+WKM_AUTH_TRAILER_SIZE = WKM_AUTH_NONCE_SIZE + 8 + WKM_AUTH_TAG_SIZE
+WKM_AUTH_KEYSTREAM_LABEL = b"WKM1-ENC"
 WKM_AUTH_MAX_SKEW_MS = 30_000
 WKM_PAIRING_SECRET_KEY = "PairingSecret"
 
@@ -261,19 +265,40 @@ def resolve_pairing_secret(cfg: Optional[Dict[str, Any]] = None) -> Optional[byt
         return os.urandom(32)
 
 
-def wkm_seal(pkt: bytes, key: Optional[bytes], now_ms: Optional[int] = None) -> bytes:
-    """Frame a version-1 WKM1 datagram for the wire: unchanged without a key, authenticated with one."""
+def _wkm_keystream_xor(key: bytes, nonce_and_clock: bytes, data: bytes) -> bytes:
+    """XOR data with the HMAC-SHA256 keystream for (nonce, wall clock); encrypts and decrypts."""
+    out = bytearray(data)
+    for block in range((len(out) + 31) // 32):
+        stream = hmac.new(key, WKM_AUTH_KEYSTREAM_LABEL + nonce_and_clock + struct.pack("<I", block), "sha256").digest()
+        base = block * 32
+        for i in range(min(32, len(out) - base)):
+            out[base + i] ^= stream[i]
+    return bytes(out)
+
+
+def wkm_seal(pkt: bytes, key: Optional[bytes], now_ms: Optional[int] = None, nonce: Optional[bytes] = None) -> bytes:
+    """Frame a version-1 WKM1 datagram for the wire: unchanged without a key, encrypted and authenticated with one."""
     if not key or len(pkt) < WKM_HEADER_SIZE:
         return pkt
     wall_ms = int(time.time() * 1000) if now_ms is None else int(now_ms)
-    body = pkt[:2] + bytes([WKM_VERSION_AUTH]) + pkt[3:] + struct.pack("<Q", wall_ms & 0xFFFFFFFFFFFFFFFF)
+    nonce = os.urandom(WKM_AUTH_NONCE_SIZE) if nonce is None else bytes(nonce)
+    if len(nonce) != WKM_AUTH_NONCE_SIZE:
+        raise ValueError("WKM1 nonce must be 8 bytes")
+    nonce_and_clock = nonce + struct.pack("<Q", wall_ms & 0xFFFFFFFFFFFFFFFF)
+    body = (
+        pkt[:2]
+        + bytes([WKM_VERSION_AUTH])
+        + pkt[3:WKM_HEADER_SIZE]
+        + _wkm_keystream_xor(key, nonce_and_clock, pkt[WKM_HEADER_SIZE:])
+        + nonce_and_clock
+    )
     return body + hmac.new(key, body, "sha256").digest()[:WKM_AUTH_TAG_SIZE]
 
 
 def wkm_open(data: bytes, key: Optional[bytes], now_ms: Optional[int] = None) -> Optional[bytes]:
-    """Verify a received datagram and return it as a version-1 datagram, or None when it must be dropped.
+    """Verify and decrypt a received datagram and return it as a version-1 datagram, or None when it must be dropped.
 
-    With a key only authenticated (version 2) datagrams with a valid tag and a sender clock within
+    With a key only sealed (version 3) datagrams with a valid tag and a sender clock within
     WKM_AUTH_MAX_SKEW_MS are accepted; without a key only version-1 datagrams are accepted.
     """
     if len(data) < WKM_HEADER_SIZE or struct.unpack_from("<H", data, 0)[0] != WKM_MAGIC:
@@ -289,14 +314,16 @@ def wkm_open(data: bytes, key: Optional[bytes], now_ms: Optional[int] = None) ->
     now = int(time.time() * 1000) if now_ms is None else int(now_ms)
     if abs(now - wall_ms) > WKM_AUTH_MAX_SKEW_MS:
         return None
-    return data[:2] + bytes([WKM_VERSION]) + data[3:len(body) - 8]
+    nonce_and_clock = body[len(body) - 8 - WKM_AUTH_NONCE_SIZE:]
+    payload = _wkm_keystream_xor(key, nonce_and_clock, body[WKM_HEADER_SIZE:len(body) - 8 - WKM_AUTH_NONCE_SIZE])
+    return data[:2] + bytes([WKM_VERSION]) + data[3:WKM_HEADER_SIZE] + payload
 
 
 _KEY_FROM_CONFIG: Any = object()
 
 
 def wkm_send_udp(ip: str, port: int, payload: bytes, key: Any = _KEY_FROM_CONFIG) -> bool:
-    """Send one WKM1 datagram, authenticated with `key` (default: the configured PairingSecret)."""
+    """Send one WKM1 datagram, sealed with `key` (default: the configured PairingSecret)."""
     ip = (ip or "").strip()
     if not ip:
         return False
@@ -1894,20 +1921,41 @@ def run_self_test() -> int:
                 and unsupported_python_warning((MIN_PYTHON[0], MIN_PYTHON[1] + 3)) is None,
             )
 
-            # 0b. Authenticated WKM1 framing: shared cross-language vector, tamper, skew and key checks
+            # 0b. Sealed WKM1 framing: shared cross-language vectors, tamper, skew and key checks
             vec_key = bytes(range(32))
+            vec_nonce = bytes(range(0xA0, 0xA8))
             vec_plain = wkm_encode_header(MSG_ENTER, 7, 0x0102030405060708, 0xCAFEBABE) + struct.pack("<BBH", 1, 0, 0x8000)
-            vec_sealed = wkm_seal(vec_plain, vec_key, 1767225600000)
+            vec_sealed = wkm_seal(vec_plain, vec_key, 1767225600000, vec_nonce)
             check(
-                "WKM1 auth vector matches the Go/Swift/C# test vector",
-                vec_sealed.hex() == "4b570203070000000807060504030201bebafeca0100008000a8da769b01000005b20fcd9172eda01f6b34faf33e89aa",
+                "WKM1 sealed vector matches the Go/Swift/C# test vector",
+                vec_sealed.hex() == "4b570303070000000807060504030201bebafecabc7bdac7a0a1a2a3a4a5a6a700a8da769b010000132fa2adc99a9938d8e1f2605c5d0ed3",
                 vec_sealed.hex(),
             )
-            check("WKM1 auth open round-trips within the skew window", wkm_open(vec_sealed, vec_key, 1767225600000 + WKM_AUTH_MAX_SKEW_MS) == vec_plain)
+            vec_clip = wkm_encode_header(MSG_CLIPBOARD_TEXT, 9, 1, 0xCAFEBABE) + b"x" * 70
+            vec_clip_sealed = wkm_seal(vec_clip, vec_key, 1767225600000, vec_nonce)
+            check(
+                "WKM1 sealed multi-block vector matches the Go/Swift test vector",
+                vec_clip_sealed.hex()
+                == "4b57030c090000000100000000000000bebafecac503a23f7038e7094c5cd782205b50c785c0c6199d7c82478a7288897729a003e018873f38fadf5175165fec4953f85fb141d28da96885f69bb8a58d1d9b2d8a066faac19a54a0a1a2a3a4a5a6a700a8da769b010000780b4bcfb223a642d02cb20a6773e6ed",
+                vec_clip_sealed.hex(),
+            )
+            check(
+                "WKM1 sealed payload is not readable on the wire",
+                b"x" * 8 not in vec_clip_sealed and vec_plain[WKM_HEADER_SIZE:] not in vec_sealed[WKM_HEADER_SIZE:],
+            )
+            check(
+                "WKM1 sealing uses a fresh random nonce per datagram",
+                wkm_seal(vec_clip, vec_key, 1767225600000) != wkm_seal(vec_clip, vec_key, 1767225600000),
+            )
+            check(
+                "WKM1 sealed open round-trips within the skew window",
+                wkm_open(vec_sealed, vec_key, 1767225600000 + WKM_AUTH_MAX_SKEW_MS) == vec_plain
+                and wkm_open(vec_clip_sealed, vec_key, 1767225600000) == vec_clip,
+            )
             tampered = bytearray(vec_sealed)
             tampered[22] ^= 0x01
             check(
-                "WKM1 auth rejects tampering, stale clocks, wrong keys and plain packets",
+                "WKM1 sealed open rejects tampering, stale clocks, wrong keys and plain packets",
                 wkm_open(bytes(tampered), vec_key, 1767225600000) is None
                 and wkm_open(vec_sealed, vec_key, 1767225600000 + WKM_AUTH_MAX_SKEW_MS + 1) is None
                 and wkm_open(vec_sealed, bytes(32), 1767225600000) is None

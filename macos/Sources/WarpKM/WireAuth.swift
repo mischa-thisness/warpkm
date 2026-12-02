@@ -1,15 +1,20 @@
 import Foundation
 import CryptoKit
 
-/// Authenticated WKM1 framing, byte-for-byte identical to peer/wireauth.go, WireAuth.cs on Windows
-/// and mcp/warpkm_mcp.py. With a PairingSecret configured every datagram is sent as the WKM1 header
-/// with version byte 2, the unchanged version-1 payload, the sender wall clock (u64 LE, Unix ms) and
-/// the first 16 bytes of HMAC-SHA256(secret, every preceding byte). Receivers with a secret drop
-/// anything else, including stale clocks and replays; receivers without one accept version 1 only.
+/// Sealed (encrypted and authenticated) WKM1 framing, byte-for-byte identical to peer/wireauth.go,
+/// WireAuth.cs on Windows and mcp/warpkm_mcp.py. With a PairingSecret configured every datagram is
+/// sent as the WKM1 header with version byte 3, the version-1 payload XORed with an HMAC-SHA256
+/// keystream, 8 random nonce bytes, the sender wall clock (u64 LE, Unix ms) and the first 16 bytes of
+/// HMAC-SHA256(secret, every preceding byte). Keystream block i is HMAC-SHA256(secret, "WKM1-ENC" ||
+/// nonce || wall clock || u32 LE i). Receivers with a secret drop anything else, including stale
+/// clocks and replays, before decrypting; receivers without one accept version 1 only. The header
+/// and the datagram length stay visible.
 enum WireAuth {
-    static let versionAuth: UInt8 = 2
+    static let versionAuth: UInt8 = 3
+    static let nonceSize = 8
     static let tagSize = 16
-    static let trailerSize = 8 + tagSize
+    static let trailerSize = nonceSize + 8 + tagSize
+    private static let keystreamLabel: [UInt8] = Array("WKM1-ENC".utf8)
     static let maxSkewMs: Int64 = 30_000
     static let configKey = "PairingSecret"
 
@@ -59,33 +64,71 @@ enum WireAuth {
         return Array(Array(mac).prefix(tagSize))
     }
 
-    /// Returns the authenticated form of the `count` bytes at `base`.
-    static func seal(_ base: UnsafeRawPointer, count: Int, key: [UInt8], nowMs: Int64) -> [UInt8] {
+    /// XORs the `count` bytes at `data` with the keystream for `nonceAndClock` (the 16 trailer
+    /// bytes before the tag). The same call encrypts and decrypts.
+    private static func xorKeystream(key: [UInt8], nonceAndClock: [UInt8], data: UnsafeMutablePointer<UInt8>, count: Int) {
+        let symmetricKey = SymmetricKey(data: key)
+        var input = keystreamLabel + nonceAndClock + [0, 0, 0, 0]
+        var block = 0
+        while block * 32 < count {
+            let b = UInt32(truncatingIfNeeded: block)
+            input[input.count - 4] = UInt8(truncatingIfNeeded: b)
+            input[input.count - 3] = UInt8(truncatingIfNeeded: b >> 8)
+            input[input.count - 2] = UInt8(truncatingIfNeeded: b >> 16)
+            input[input.count - 1] = UInt8(truncatingIfNeeded: b >> 24)
+            let stream = Array(HMAC<SHA256>.authenticationCode(for: input, using: symmetricKey))
+            let base = block * 32
+            for i in 0..<min(32, count - base) {
+                data[base + i] ^= stream[i]
+            }
+            block += 1
+        }
+    }
+
+    private static func randomNonce() -> [UInt8] {
+        (0..<nonceSize).map { _ in UInt8.random(in: 0...UInt8.max) }
+    }
+
+    /// Returns the sealed form of the `count` bytes at `base`. `nonce` defaults to fresh random
+    /// bytes; pass one only for test vectors (reusing a nonce with the same clock for different
+    /// payloads reveals their XOR).
+    static func seal(_ base: UnsafeRawPointer, count: Int, key: [UInt8], nowMs: Int64, nonce: [UInt8]? = nil) -> [UInt8] {
         var out = [UInt8](repeating: 0, count: count + trailerSize)
         out.withUnsafeMutableBytes { dst in
             dst.baseAddress?.copyMemory(from: base, byteCount: count)
         }
         out[2] = versionAuth
-        writeU64LE(&out, count, UInt64(bitPattern: nowMs))
+        let n = nonce ?? randomNonce()
+        for i in 0..<nonceSize {
+            out[count + i] = n[i]
+        }
+        writeU64LE(&out, count + nonceSize, UInt64(bitPattern: nowMs))
+        let nonceAndClock = Array(out[count..<(count + nonceSize + 8)])
+        out.withUnsafeMutableBufferPointer { bp in
+            xorKeystream(key: key, nonceAndClock: nonceAndClock,
+                         data: bp.baseAddress! + WKMProto.headerSize, count: count - WKMProto.headerSize)
+        }
+        let bodyLen = count + nonceSize + 8
         let mac = out.withUnsafeBytes { raw in
-            tag(UnsafeRawBufferPointer(rebasing: raw[0..<(count + 8)]), key: key)
+            tag(UnsafeRawBufferPointer(rebasing: raw[0..<bodyLen]), key: key)
         }
         for i in 0..<tagSize {
-            out[count + 8 + i] = mac[i]
+            out[bodyLen + i] = mac[i]
         }
         return out
     }
 
     /// Returns the datagram to put on the wire: `pkt` itself without a key.
-    static func seal(_ pkt: [UInt8], key: [UInt8]?, nowMs: Int64 = WireAuth.nowMs()) -> [UInt8] {
+    static func seal(_ pkt: [UInt8], key: [UInt8]?, nowMs: Int64 = WireAuth.nowMs(), nonce: [UInt8]? = nil) -> [UInt8] {
         guard let key = key, pkt.count >= WKMProto.headerSize else { return pkt }
         return pkt.withUnsafeBytes { raw in
-            seal(raw.baseAddress!, count: pkt.count, key: key, nowMs: nowMs)
+            seal(raw.baseAddress!, count: pkt.count, key: key, nowMs: nowMs, nonce: nonce)
         }
     }
 
-    /// Verifies the `count` received bytes at `ptr`. On success the version byte is rewritten to 1
-    /// in place and the result carries the length of the version-1 datagram (trailer removed).
+    /// Verifies and decrypts the `count` received bytes at `ptr`. On success the version byte and
+    /// payload are rewritten in place and the result carries the length of the version-1 datagram
+    /// (trailer removed).
     static func open(_ ptr: UnsafeMutablePointer<UInt8>, count: Int, key: [UInt8]?, nowMs: Int64) -> OpenResult {
         if count < WKMProto.headerSize { return .truncated }
         if readU16LE(UnsafePointer(ptr), 0) != WKMProto.magic { return .badMagic }
@@ -107,8 +150,12 @@ enum WireAuth {
         let skew = nowMs &- wallMs
         if skew > maxSkewMs || skew < -maxSkewMs { return .clockSkew }
 
+        let plainLen = bodyLen - 8 - nonceSize
+        let nonceAndClock = Array(UnsafeBufferPointer(start: UnsafePointer(ptr + plainLen), count: nonceSize + 8))
+        xorKeystream(key: key, nonceAndClock: nonceAndClock,
+                     data: ptr + WKMProto.headerSize, count: plainLen - WKMProto.headerSize)
         ptr[2] = WKMProto.version
-        return .ok(plainLength: bodyLen - 8)
+        return .ok(plainLength: plainLen)
     }
 
     static func describe(_ result: OpenResult) -> String {

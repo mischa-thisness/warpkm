@@ -296,7 +296,7 @@ All components (`WarpKMWin`, `WarpKM.app`, `warpkm-peer`, and `mcp/warpkm_mcp.py
 }
 ```
 
-`PairingSecret` authenticates every `WKM1` packet between your machines. Generate one with `python3 mcp/warpkm_mcp.py --generate-pairing-secret` and put the same value in `config.json` on every peer; the apps push it to the Android daemon themselves. Packets from addresses that are not configured peers are always dropped. See [SECURITY.md](SECURITY.md#security-model--built-in-guardrails).
+`PairingSecret` encrypts and authenticates every `WKM1` packet between your machines, so keystrokes and clipboard text are not readable on the network. Generate one with `python3 mcp/warpkm_mcp.py --generate-pairing-secret` and put the same value in `config.json` on every peer; the apps push it to the Android daemon themselves. Packets from addresses that are not configured peers are always dropped. See [SECURITY.md](SECURITY.md#security-model--built-in-guardrails).
 
 ### Environment Variables
 - `WARPKM_CONFIG_PATH`: Override config file path (used for custom installs and isolated tests).
@@ -313,7 +313,7 @@ All components (`WarpKMWin`, `WarpKM.app`, `warpkm-peer`, and `mcp/warpkm_mcp.py
 ## Security Model
 
 - **Zero Cloud:** All `WKM1` UDP `:48890` input packets and `:18433` MCP/REST/SSE control traffic stay strictly on your local network, USB4 P2P cable, or private Tailscale mesh.
-- **Authenticated Peers:** `WKM1` is accepted only from the configured peer addresses and, once a `PairingSecret` is set on every machine, only with a valid HMAC-SHA256 tag, a fresh sender clock and an unseen sequence number. Packets are authenticated, not encrypted.
+- **Authenticated Peers:** `WKM1` is accepted only from the configured peer addresses and, once a `PairingSecret` is set on every machine, only with a valid HMAC-SHA256 tag, a fresh sender clock and an unseen sequence number. With the secret the payload (keystrokes, mouse events, clipboard text) is also encrypted; without it everything travels in cleartext.
 - **Loopback-Only Default & Browser CSRF Defense:** The embedded HTTP server binds to `127.0.0.1:18433` by default, rejects any request carrying a browser `Origin:` header (`403 browser_origin_forbidden`), and sets `Cache-Control: no-store`.
 - **Constant-Time Remote Auth & Secret Redaction:** Optional remote agent access requires a constant-time `Authorization: Bearer <token>` match (`agent_remote_token` / `WARPKM_MCP_TOKEN`). `warpkm://config`, `GET /api/v1/config`, and `warp_preferences(action="get")` automatically redact tokens.
 - **Zero-Hijack Input Injection Gate & Kill Switch:** `warp_send_input` is disabled by default (`agent_allow_input_injection: false`) and requires both explicit opt-in config AND `confirm: true` per call. Setting `agent_mcp_enabled: false` immediately returns `503` on all MCP/REST endpoints.

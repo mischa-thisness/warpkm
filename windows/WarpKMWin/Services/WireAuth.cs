@@ -4,17 +4,21 @@ using System.Security.Cryptography;
 namespace WarpKMWin.Services;
 
 /// <summary>
-/// Authenticated WKM1 framing, byte-for-byte identical to peer/wireauth.go, macos WireAuth.swift
-/// and mcp/warpkm_mcp.py. With a PairingSecret configured every datagram is sent as the WKM1 header
-/// with version byte 2, the unchanged version-1 payload, the sender wall clock (u64 LE, Unix ms) and
-/// the first 16 bytes of HMAC-SHA256(secret, every preceding byte). Receivers with a secret drop
-/// anything else, including stale clocks and replays; receivers without one accept version 1 only.
+/// Sealed (encrypted and authenticated) WKM1 framing, byte-for-byte identical to peer/wireauth.go,
+/// macos WireAuth.swift and mcp/warpkm_mcp.py. With a PairingSecret configured every datagram is sent
+/// as the WKM1 header with version byte 3, the version-1 payload XORed with an HMAC-SHA256 keystream,
+/// 8 random nonce bytes, the sender wall clock (u64 LE, Unix ms) and the first 16 bytes of
+/// HMAC-SHA256(secret, every preceding byte). Keystream block i is HMAC-SHA256(secret, "WKM1-ENC" ||
+/// nonce || wall clock || u32 LE i). Receivers with a secret drop anything else, including stale
+/// clocks and replays, before decrypting; receivers without one accept version 1 only. The header and
+/// the datagram length stay visible.
 /// </summary>
 public static class WireAuth
 {
-    public const byte VersionAuth = 2;
+    public const byte VersionAuth = 3;
+    public const int NonceSize = 8;
     public const int TagSize = 16;
-    public const int TrailerSize = 8 + TagSize;
+    public const int TrailerSize = NonceSize + 8 + TagSize;
     public const long MaxSkewMs = 30_000;
 
     public enum OpenResult
@@ -57,13 +61,49 @@ public static class WireAuth
 
     public static long NowMs() => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
 
-    /// <summary>Writes the authenticated form of <paramref name="pkt"/> to <paramref name="dest"/>; returns its length.</summary>
+    private static ReadOnlySpan<byte> KeystreamLabel => "WKM1-ENC"u8;
+
+    /// <summary>
+    /// XORs <paramref name="data"/> in place with the keystream for <paramref name="nonceAndClock"/>
+    /// (the 16 trailer bytes before the tag). The same call encrypts and decrypts.
+    /// </summary>
+    private static void XorKeystream(ReadOnlySpan<byte> key, ReadOnlySpan<byte> nonceAndClock, Span<byte> data)
+    {
+        Span<byte> input = stackalloc byte[8 + NonceSize + 8 + 4];
+        KeystreamLabel.CopyTo(input);
+        nonceAndClock.CopyTo(input.Slice(8, NonceSize + 8));
+        Span<byte> stream = stackalloc byte[32];
+        for (int block = 0; block * 32 < data.Length; block++)
+        {
+            BinaryPrimitives.WriteUInt32LittleEndian(input[^4..], (uint)block);
+            HMACSHA256.HashData(key, input, stream);
+            var chunk = data[(block * 32)..];
+            if (chunk.Length > 32) chunk = chunk[..32];
+            for (int i = 0; i < chunk.Length; i++) chunk[i] ^= stream[i];
+        }
+    }
+
+    /// <summary>Writes the sealed form of <paramref name="pkt"/> with a fresh random nonce to <paramref name="dest"/>; returns its length.</summary>
     public static int Seal(ReadOnlySpan<byte> pkt, ReadOnlySpan<byte> key, long nowMs, Span<byte> dest)
     {
-        int bodyLen = pkt.Length + 8;
+        Span<byte> nonce = stackalloc byte[NonceSize];
+        RandomNumberGenerator.Fill(nonce);
+        return Seal(pkt, key, nowMs, nonce, dest);
+    }
+
+    /// <summary>
+    /// <see cref="Seal(ReadOnlySpan{byte}, ReadOnlySpan{byte}, long, Span{byte})"/> with a caller-chosen
+    /// nonce. Test vectors only: reusing a nonce with the same clock for different payloads reveals their XOR.
+    /// </summary>
+    public static int Seal(ReadOnlySpan<byte> pkt, ReadOnlySpan<byte> key, long nowMs, ReadOnlySpan<byte> nonce, Span<byte> dest)
+    {
+        int n = pkt.Length;
+        int bodyLen = n + NonceSize + 8;
         pkt.CopyTo(dest);
         dest[2] = VersionAuth;
-        BinaryPrimitives.WriteInt64LittleEndian(dest.Slice(pkt.Length, 8), nowMs);
+        nonce[..NonceSize].CopyTo(dest.Slice(n, NonceSize));
+        BinaryPrimitives.WriteInt64LittleEndian(dest.Slice(n + NonceSize, 8), nowMs);
+        XorKeystream(key, dest.Slice(n, NonceSize + 8), dest[WkmProto.HeaderSize..n]);
         Span<byte> mac = stackalloc byte[32];
         HMACSHA256.HashData(key, dest[..bodyLen], mac);
         mac[..TagSize].CopyTo(dest.Slice(bodyLen, TagSize));
@@ -80,8 +120,8 @@ public static class WireAuth
     }
 
     /// <summary>
-    /// Verifies a received datagram. On success the version byte is rewritten to 1 in place and
-    /// <paramref name="plainLength"/> is the length of the version-1 datagram (trailer removed).
+    /// Verifies and decrypts a received datagram. On success the version byte and payload are rewritten
+    /// in place and <paramref name="plainLength"/> is the length of the version-1 datagram (trailer removed).
     /// </summary>
     public static OpenResult Open(Span<byte> buf, byte[]? key, long nowMs, out int plainLength)
     {
@@ -106,8 +146,10 @@ public static class WireAuth
         long skew = nowMs - wallMs;
         if (skew > MaxSkewMs || skew < -MaxSkewMs) return OpenResult.ClockSkew;
 
+        int plainLen = bodyLen - 8 - NonceSize;
+        XorKeystream(key, buf[plainLen..bodyLen], buf[WkmProto.HeaderSize..plainLen]);
         buf[2] = WkmProto.Version;
-        plainLength = bodyLen - 8;
+        plainLength = plainLen;
         return OpenResult.Ok;
     }
 

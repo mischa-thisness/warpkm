@@ -1,12 +1,16 @@
 import XCTest
 @testable import WarpKM
 
-/// Authenticated WKM1 framing. The vector is shared with peer/wireauth_test.go and
+/// Sealed WKM1 framing. The vectors are shared with peer/wireauth_test.go and
 /// `python3 mcp/warpkm_mcp.py --self-test`, so the four implementations stay wire compatible.
 final class WireAuthTests: XCTestCase {
     private let wallMs: Int64 = 1_767_225_600_000
-    private let sealedHex = "4b570203070000000807060504030201bebafeca0100008000a8da769b01000005b20fcd9172eda01f6b34faf33e89aa"
+    private let nonce: [UInt8] = [0xa0, 0xa1, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7]
+    private let sealedHex = "4b570303070000000807060504030201bebafecabc7bdac7a0a1a2a3a4a5a6a700a8da769b010000132fa2adc99a9938d8e1f2605c5d0ed3"
     private let plainHex = "4b570103070000000807060504030201bebafeca01000080"
+    // CLIPBOARD_TEXT with 70 x characters: three keystream blocks.
+    private let clipPlainHex = "4b57010c090000000100000000000000bebafeca" + String(repeating: "78", count: 70)
+    private let clipSealedHex = "4b57030c090000000100000000000000bebafecac503a23f7038e7094c5cd782205b50c785c0c6199d7c82478a7288897729a003e018873f38fadf5175165fec4953f85fb141d28da96885f69bb8a58d1d9b2d8a066faac19a54a0a1a2a3a4a5a6a700a8da769b010000780b4bcfb223a642d02cb20a6773e6ed"
 
     private var key: [UInt8] { (0..<32).map { UInt8($0) } }
 
@@ -36,24 +40,45 @@ final class WireAuthTests: XCTestCase {
 
     func testSealMatchesSharedVector() {
         let plain = bytes(plainHex)
-        XCTAssertEqual(hex(WireAuth.seal(plain, key: key, nowMs: wallMs)), sealedHex)
+        XCTAssertEqual(hex(WireAuth.seal(plain, key: key, nowMs: wallMs, nonce: nonce)), sealedHex)
         XCTAssertEqual(WireAuth.seal(plain, key: nil, nowMs: wallMs), plain)
 
         let (res, opened) = open(bytes(sealedHex), key: key, now: wallMs + WireAuth.maxSkewMs)
         XCTAssertEqual(res, .ok(plainLength: plain.count))
         XCTAssertEqual(opened, plain)
+
+        let clip = bytes(clipPlainHex)
+        let sealedClip = WireAuth.seal(clip, key: key, nowMs: wallMs, nonce: nonce)
+        XCTAssertEqual(hex(sealedClip), clipSealedHex)
+        XCTAssertFalse(hex(sealedClip).contains("7878787878787878"), "clipboard text readable on the wire")
+        XCTAssertEqual(open(sealedClip, key: key, now: wallMs).1, clip)
+    }
+
+    func testSealUsesFreshNonce() {
+        let plain = bytes(plainHex)
+        let a = WireAuth.seal(plain, key: key, nowMs: wallMs)
+        let b = WireAuth.seal(plain, key: key, nowMs: wallMs)
+        XCTAssertNotEqual(a, b)
+        XCTAssertEqual(open(a, key: key, now: wallMs).1, plain)
+        XCTAssertEqual(open(b, key: key, now: wallMs).1, plain)
     }
 
     func testOpenRejectsTamperingClockSkewAndModeMismatch() {
         var tampered = bytes(sealedHex)
         tampered[22] ^= 1
         XCTAssertEqual(open(tampered, key: key, now: wallMs).0, .badTag)
+        var tamperedNonce = bytes(sealedHex)
+        tamperedNonce[24] ^= 1
+        XCTAssertEqual(open(tamperedNonce, key: key, now: wallMs).0, .badTag)
+        var oldVersion = bytes(sealedHex)
+        oldVersion[2] = 2
+        XCTAssertEqual(open(oldVersion, key: key, now: wallMs).0, .wrongVersion)
         XCTAssertEqual(open(bytes(sealedHex), key: key, now: wallMs + WireAuth.maxSkewMs + 1).0, .clockSkew)
         XCTAssertEqual(open(bytes(sealedHex), key: key, now: wallMs - WireAuth.maxSkewMs - 1).0, .clockSkew)
         XCTAssertEqual(open(bytes(sealedHex), key: [UInt8](repeating: 0, count: 32), now: wallMs).0, .badTag)
         XCTAssertEqual(open(bytes(plainHex), key: key, now: wallMs).0, .wrongVersion)
         XCTAssertEqual(open(bytes(sealedHex), key: nil, now: wallMs).0, .wrongVersion)
-        XCTAssertEqual(open(Array(bytes(sealedHex).prefix(43)), key: key, now: wallMs).0, .truncated)
+        XCTAssertEqual(open(Array(bytes(sealedHex).prefix(WKMProto.headerSize + WireAuth.trailerSize - 1)), key: key, now: wallMs).0, .truncated)
         XCTAssertEqual(open(bytes(plainHex), key: nil, now: 0).1, bytes(plainHex))
     }
 

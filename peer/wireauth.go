@@ -1,19 +1,27 @@
 package main
 
-// Authenticated WKM1 framing, shared byte for byte with the macOS (WireAuth.swift),
-// Windows (WireAuth.cs) and Python (warpkm_mcp.py) implementations.
+// Sealed (encrypted and authenticated) WKM1 framing, shared byte for byte with the macOS
+// (WireAuth.swift), Windows (WireAuth.cs) and Python (warpkm_mcp.py) implementations.
 //
 // With a PairingSecret configured every datagram is sent as:
 //
-//	[0:20)      WKM1 header with version byte 2 (ProtoVersionAuth)
-//	[20:n-24)   the unchanged version-1 payload
+//	[0:20)      WKM1 header with version byte 3 (ProtoVersionAuth), in the clear
+//	[20:n-32)   the version-1 payload XORed with the keystream below
+//	[n-32:n-24) 8 random nonce bytes
 //	[n-24:n-16) sender wall clock, Unix milliseconds, u64 little endian
 //	[n-16:n)    first 16 bytes of HMAC-SHA256(secret, bytes [0:n-16))
 //
-// A receiver with a secret drops anything that is not version 2, fails the tag, or carries
-// a clock more than AuthMaxSkewMs away from its own, and drops repeated (session, seq)
-// pairs through replayGuard. Without a secret only version-1 datagrams are accepted, and
-// in both modes only from the configured peer addresses.
+// Keystream block i (32 bytes) is HMAC-SHA256(secret, "WKM1-ENC" || nonce || wall clock ||
+// u32 LE i): HMAC-SHA256 as a PRF in counter mode, encrypt-then-MAC with the tag above. The
+// "WKM1-ENC" prefix never starts a tag input (those start with the magic bytes "KW"). The
+// construction only needs HMAC-SHA256, which every implementation has in its standard library.
+// The header (message type, sequence, session) and the datagram length stay visible.
+//
+// A receiver with a secret drops anything that is not version 3, fails the tag, or carries
+// a clock more than AuthMaxSkewMs away from its own (the payload is decrypted only after
+// these checks), and drops repeated (session, seq) pairs through replayGuard. Without a
+// secret only version-1 datagrams are accepted, and in both modes only from the configured
+// peer addresses.
 
 import (
 	"crypto/hmac"
@@ -31,9 +39,10 @@ import (
 )
 
 const (
-	ProtoVersionAuth  uint8 = 2
+	ProtoVersionAuth  uint8 = 3
+	AuthNonceSize           = 8
 	AuthTagSize             = 16
-	AuthTrailerSize         = 8 + AuthTagSize
+	AuthTrailerSize         = AuthNonceSize + 8 + AuthTagSize
 	AuthMaxSkewMs     int64 = 30000
 	replayWindowBits        = 64
 	replayMaxSessions       = 256
@@ -116,21 +125,60 @@ func authTag(key, body []byte) []byte {
 	return mac.Sum(nil)[:AuthTagSize]
 }
 
-// sealPacket frames a version-1 datagram for the wire. Without a key it is returned as is.
+var keystreamLabel = []byte("WKM1-ENC")
+
+// xorKeystream XORs data in place with the keystream for nonceAndClock (the 16 trailer bytes
+// that precede the tag). The same call encrypts and decrypts.
+func xorKeystream(key, nonceAndClock, data []byte) {
+	var in [8 + AuthNonceSize + 8 + 4]byte
+	copy(in[:], keystreamLabel)
+	copy(in[8:], nonceAndClock)
+	for block := 0; block*sha256.Size < len(data); block++ {
+		binary.LittleEndian.PutUint32(in[len(in)-4:], uint32(block))
+		mac := hmac.New(sha256.New, key)
+		mac.Write(in[:])
+		stream := mac.Sum(nil)
+		chunk := data[block*sha256.Size:]
+		if len(chunk) > sha256.Size {
+			chunk = chunk[:sha256.Size]
+		}
+		for i := range chunk {
+			chunk[i] ^= stream[i]
+		}
+	}
+}
+
+// sealPacket frames a version-1 datagram for the wire with a fresh random nonce. Without a
+// key it is returned as is.
 func sealPacket(pkt, key []byte, nowMs int64) []byte {
 	if len(key) == 0 || len(pkt) < HeaderSize {
 		return pkt
 	}
-	out := make([]byte, len(pkt)+AuthTrailerSize)
+	var nonce [AuthNonceSize]byte
+	_, _ = rand.Read(nonce[:])
+	return sealPacketNonce(pkt, key, nowMs, nonce[:])
+}
+
+// sealPacketNonce is sealPacket with a caller-chosen nonce (test vectors only: reusing a nonce
+// with the same clock for different payloads reveals their XOR).
+func sealPacketNonce(pkt, key []byte, nowMs int64, nonce []byte) []byte {
+	if len(key) == 0 || len(pkt) < HeaderSize {
+		return pkt
+	}
+	n := len(pkt)
+	out := make([]byte, n+AuthTrailerSize)
 	copy(out, pkt)
 	out[2] = ProtoVersionAuth
-	binary.LittleEndian.PutUint64(out[len(pkt):], uint64(nowMs))
-	copy(out[len(pkt)+8:], authTag(key, out[:len(pkt)+8]))
+	copy(out[n:n+AuthNonceSize], nonce)
+	binary.LittleEndian.PutUint64(out[n+AuthNonceSize:], uint64(nowMs))
+	xorKeystream(key, out[n:n+AuthNonceSize+8], out[HeaderSize:n])
+	bodyLen := n + AuthNonceSize + 8
+	copy(out[bodyLen:], authTag(key, out[:bodyLen]))
 	return out
 }
 
-// openPacket verifies a received datagram and returns it as a version-1 datagram. The
-// version byte is rewritten in place and the trailer is cut off.
+// openPacket verifies and decrypts a received datagram and returns it as a version-1
+// datagram. The version byte and payload are rewritten in place and the trailer is cut off.
 func openPacket(data, key []byte, nowMs int64) ([]byte, error) {
 	if len(data) < HeaderSize {
 		return nil, ErrShortPacket
@@ -158,8 +206,10 @@ func openPacket(data, key []byte, nowMs int64) ([]byte, error) {
 	if d := nowMs - wall; d > AuthMaxSkewMs || d < -AuthMaxSkewMs {
 		return nil, errAuthClock
 	}
+	plainLen := bodyLen - 8 - AuthNonceSize
+	xorKeystream(key, data[plainLen:bodyLen], data[HeaderSize:plainLen])
 	data[2] = ProtoVersion
-	return data[:bodyLen-8], nil
+	return data[:plainLen], nil
 }
 
 type replayEntry struct {

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/hex"
 	"net"
 	"os"
@@ -9,12 +10,16 @@ import (
 	"time"
 )
 
-// Shared cross-language vector: the same bytes are asserted by mcp/warpkm_mcp.py --self-test
-// and macos/Tests/WarpKMTests/WireAuthTests.swift.
+// Shared cross-language vectors: the same bytes are asserted by mcp/warpkm_mcp.py --self-test
+// and macos/Tests/WarpKMTests/WireAuthTests.swift. vectorClipSealed is a 70-byte payload, so it
+// exercises three keystream blocks.
 const (
-	vectorWallMs = int64(1767225600000)
-	vectorSealed = "4b570203070000000807060504030201bebafeca0100008000a8da769b01000005b20fcd9172eda01f6b34faf33e89aa"
+	vectorWallMs     = int64(1767225600000)
+	vectorSealed     = "4b570303070000000807060504030201bebafecabc7bdac7a0a1a2a3a4a5a6a700a8da769b010000132fa2adc99a9938d8e1f2605c5d0ed3"
+	vectorClipSealed = "4b57030c090000000100000000000000bebafecac503a23f7038e7094c5cd782205b50c785c0c6199d7c82478a7288897729a003e018873f38fadf5175165fec4953f85fb141d28da96885f69bb8a58d1d9b2d8a066faac19a54a0a1a2a3a4a5a6a700a8da769b010000780b4bcfb223a642d02cb20a6773e6ed"
 )
+
+var vectorNonce = []byte{0xa0, 0xa1, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7}
 
 func vectorKeyAndPacket() ([]byte, []byte) {
 	key := make([]byte, 32)
@@ -28,12 +33,13 @@ func vectorKeyAndPacket() ([]byte, []byte) {
 
 func TestSealPacketMatchesSharedVector(t *testing.T) {
 	key, pkt := vectorKeyAndPacket()
-	sealed := sealPacket(pkt, key, vectorWallMs)
+	orig := append([]byte(nil), pkt...)
+	sealed := sealPacketNonce(pkt, key, vectorWallMs, vectorNonce)
 	if got := hex.EncodeToString(sealed); got != vectorSealed {
-		t.Fatalf("sealPacket = %s, want %s", got, vectorSealed)
+		t.Fatalf("sealPacketNonce = %s, want %s", got, vectorSealed)
 	}
-	if pkt[2] != ProtoVersion {
-		t.Fatalf("sealPacket modified its input")
+	if !bytes.Equal(pkt, orig) {
+		t.Fatalf("sealPacketNonce modified its input")
 	}
 	opened, err := openPacket(append([]byte(nil), sealed...), key, vectorWallMs+AuthMaxSkewMs)
 	if err != nil {
@@ -41,6 +47,34 @@ func TestSealPacketMatchesSharedVector(t *testing.T) {
 	}
 	if hex.EncodeToString(opened) != hex.EncodeToString(pkt) {
 		t.Fatalf("openPacket = %x, want %x", opened, pkt)
+	}
+
+	clip := make([]byte, HeaderSize+70)
+	encodeHeader(clip, Header{MsgType: MsgClipboardText, Seq: 9, TimestampNs: 1, SessionID: 0xCAFEBABE})
+	copy(clip[HeaderSize:], bytes.Repeat([]byte("x"), 70))
+	sealedClip := sealPacketNonce(clip, key, vectorWallMs, vectorNonce)
+	if got := hex.EncodeToString(sealedClip); got != vectorClipSealed {
+		t.Fatalf("sealPacketNonce(clipboard) = %s, want %s", got, vectorClipSealed)
+	}
+	if bytes.Contains(sealedClip, []byte("xxxxxxxx")) {
+		t.Fatalf("clipboard text is readable in the sealed datagram")
+	}
+	openedClip, err := openPacket(sealedClip, key, vectorWallMs)
+	if err != nil || !bytes.Equal(openedClip, clip) {
+		t.Fatalf("openPacket(clipboard) = %x, %v; want %x", openedClip, err, clip)
+	}
+}
+
+func TestSealPacketUsesFreshNonce(t *testing.T) {
+	key, pkt := vectorKeyAndPacket()
+	a, b := sealPacket(pkt, key, vectorWallMs), sealPacket(pkt, key, vectorWallMs)
+	if bytes.Equal(a, b) {
+		t.Fatalf("two sealPacket calls produced the same datagram: the nonce is not random")
+	}
+	for _, s := range [][]byte{a, b} {
+		if out, err := openPacket(append([]byte(nil), s...), key, vectorWallMs); err != nil || !bytes.Equal(out, pkt) {
+			t.Fatalf("openPacket(sealPacket) = %x, %v", out, err)
+		}
 	}
 }
 
@@ -51,6 +85,16 @@ func TestOpenPacketRejects(t *testing.T) {
 		"tampered payload": func() ([]byte, []byte, int64) {
 			b := append([]byte(nil), sealed...)
 			b[22] ^= 1
+			return b, key, vectorWallMs
+		},
+		"tampered nonce": func() ([]byte, []byte, int64) {
+			b := append([]byte(nil), sealed...)
+			b[len(pkt)] ^= 1
+			return b, key, vectorWallMs
+		},
+		"old authenticated-only version 2": func() ([]byte, []byte, int64) {
+			b := append([]byte(nil), sealed...)
+			b[2] = 2
 			return b, key, vectorWallMs
 		},
 		"stale clock": func() ([]byte, []byte, int64) {
