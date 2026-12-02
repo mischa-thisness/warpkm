@@ -3,6 +3,7 @@ package main
 import (
 	"crypto/rand"
 	"encoding/binary"
+	"encoding/json"
 	"flag"
 	"log"
 	"net"
@@ -51,6 +52,10 @@ type Agent struct {
 	// allowRemoteRole (-allow-remote-role) lets an authenticated peer switch this daemon between
 	// client and host with ROLE_SYNC. Off by default: host mode installs global input hooks.
 	allowRemoteRole bool
+	// clipboardSync mirrors the ClipboardSync setting (SEC-V1): when false the local clipboard is
+	// neither sent on LEAVE nor overwritten by CLIPBOARD_TEXT. Loaded at startup, refreshed from
+	// config.json by the beacon loop and set directly by warp_preferences.
+	clipboardSync atomic.Bool
 
 	mu                   sync.Mutex
 	activePeer           *net.UDPAddr
@@ -306,6 +311,40 @@ func (a *Agent) isLocalSource(src *net.UDPAddr) bool {
 	return false
 }
 
+// readClipboardSyncSetting returns the ClipboardSync value in the config file at path. ok is
+// false when the file cannot be read or parsed, so the caller keeps its current value instead
+// of falling back to a default that might switch sync back on.
+func readClipboardSyncSetting(path string) (enabled bool, ok bool) {
+	if strings.TrimSpace(path) == "" {
+		return true, false
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return true, false
+	}
+	var v struct {
+		ClipboardSync *bool `json:"ClipboardSync"`
+	}
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return true, false
+	}
+	if v.ClipboardSync == nil {
+		return true, true // key absent: the documented default (on)
+	}
+	return *v.ClipboardSync, true
+}
+
+// refreshClipboardSync reloads ClipboardSync from the agent's config file and logs changes.
+func (a *Agent) refreshClipboardSync() {
+	enabled, ok := readClipboardSyncSetting(a.cfgPath)
+	if !ok {
+		return
+	}
+	if old := a.clipboardSync.Swap(enabled); old != enabled {
+		log.Printf("[clipboard] ClipboardSync is now %v", enabled)
+	}
+}
+
 // noteDrop logs dropped datagrams at most every 10 s so a flood cannot fill the log.
 func (a *Agent) noteDrop(src *net.UDPAddr, reason string, now time.Time) {
 	a.droppedSince++
@@ -363,7 +402,10 @@ func (a *Agent) sendLeave(addr *net.UDPAddr, edge uint8, norm uint16) {
 		a.sendTo(dst, payload)
 	}(addr, append([]byte(nil), buf[:n]...))
 
-	// Also push local clipboard text back to host on return if changed
+	// Also push local clipboard text back to host on return if changed (only with ClipboardSync on)
+	if !a.clipboardSync.Load() {
+		return
+	}
 	if clip := getClipboardText(); clip != "" && len(clip) <= 1350 {
 		a.mu.Lock()
 		changed := clip != a.lastClipSent
@@ -720,6 +762,10 @@ func (a *Agent) handlePacket(raw []byte, src *net.UDPAddr) {
 
 	case MsgClipboardText:
 		if len(data) > HeaderSize {
+			if !a.clipboardSync.Load() {
+				a.noteDrop(src, "CLIPBOARD_TEXT ignored: ClipboardSync is off", recvStart)
+				return
+			}
 			txt := string(data[HeaderSize:])
 			a.mu.Lock()
 			allowed := a.clipboardAllowedLocked(src, recvStart)
@@ -869,6 +915,10 @@ func (a *Agent) beaconLoop(stop <-chan struct{}) {
 			if ticks%30 == 0 {
 				a.refreshLocalAddrs()
 			}
+			// The GUI or another tool may change ClipboardSync in config.json while we run.
+			if ticks%5 == 0 {
+				a.refreshClipboardSync()
+			}
 			// Safety timeout: if remote host disappeared while controlling us, release stuck keys
 			a.mu.Lock()
 			stuck := a.controlled && !a.lastPeerRx.IsZero() && time.Since(a.lastPeerRx) > 2500*time.Millisecond
@@ -990,7 +1040,8 @@ func main() {
 	if ua, ok := conn.LocalAddr().(*net.UDPAddr); ok {
 		boundPort = ua.Port
 	}
-	setPairingKey(resolvePairingKey(*secretFileFlag, loadWarpPeerConfig(cfgPath)))
+	peerCfg := loadWarpPeerConfig(cfgPath)
+	setPairingKey(resolvePairingKey(*secretFileFlag, peerCfg))
 
 	agent := &Agent{
 		conn:      conn,
@@ -998,6 +1049,10 @@ func main() {
 		endpoints: eps,
 		boundPort: boundPort,
 		cfgPath:   cfgPath,
+	}
+	agent.clipboardSync.Store(peerCfg.ClipboardSync)
+	if !peerCfg.ClipboardSync {
+		log.Printf("[clipboard] ClipboardSync is off: the clipboard is neither sent nor accepted")
 	}
 	agent.setAllowedPeers(eps)
 	agent.allowRemoteRole = *allowRemoteRoleFlag

@@ -917,6 +917,9 @@ func (s *MCPServer) executeTool(name string, args map[string]any) (bool, map[str
 		if _, ok := args["clipboard_sync"]; ok {
 			cfg.ClipboardSync = getArgBool(args, "clipboard_sync", cfg.ClipboardSync)
 			updated["clipboard_sync"] = cfg.ClipboardSync
+			if s.agent != nil {
+				s.agent.clipboardSync.Store(cfg.ClipboardSync)
+			}
 		}
 		if _, ok := args["scroll_natural"]; ok {
 			cfg.ScrollNatural = getArgBool(args, "scroll_natural", cfg.ScrollNatural)

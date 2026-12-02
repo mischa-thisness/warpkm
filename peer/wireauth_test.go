@@ -3,6 +3,8 @@ package main
 import (
 	"encoding/hex"
 	"net"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -233,6 +235,7 @@ func TestClipboardOnlyFromSessionPeerAndRateLimited(t *testing.T) {
 	other := &net.UDPAddr{IP: net.IPv4(192, 0, 2, 11), Port: DefaultPort}
 	a := &Agent{}
 	a.setAllowedPeers([]PeerEndpoint{{Addr: peer, Tag: TransportLAN}, {Addr: other, Tag: TransportLAN}})
+	a.clipboardSync.Store(true)
 	setPairingKey(nil)
 	defer setPairingKey(nil)
 	seq := uint32(0)
@@ -274,6 +277,54 @@ func TestClipboardOnlyFromSessionPeerAndRateLimited(t *testing.T) {
 	a.mu.Unlock()
 	if got := clip(other, "after leave"); got != "after leave" {
 		t.Fatalf("clipboard from the client right after LEAVE was dropped: %q", got)
+	}
+
+	// ClipboardSync off (SEC-V1): even the session peer cannot set the clipboard.
+	a.mu.Lock()
+	a.lastClipRx = time.Time{}
+	a.clipGraceUntil = time.Now().Add(time.Second)
+	a.mu.Unlock()
+	a.clipboardSync.Store(false)
+	if got := clip(other, "sync off"); got != "after leave" {
+		t.Fatalf("clipboard accepted although ClipboardSync is off: %q", got)
+	}
+}
+
+func TestReadClipboardSyncSetting(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, body string) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	if on, ok := readClipboardSyncSetting(write("off.json", `{"ClipboardSync": false}`)); !ok || on {
+		t.Fatalf("ClipboardSync=false read as on=%v ok=%v", on, ok)
+	}
+	if on, ok := readClipboardSyncSetting(write("on.json", `{"ClipboardSync": true}`)); !ok || !on {
+		t.Fatalf("ClipboardSync=true read as on=%v ok=%v", on, ok)
+	}
+	if on, ok := readClipboardSyncSetting(write("absent.json", `{"Role": "Client"}`)); !ok || !on {
+		t.Fatalf("absent ClipboardSync read as on=%v ok=%v, want the default (on)", on, ok)
+	}
+	if _, ok := readClipboardSyncSetting(write("broken.json", `{"ClipboardSync": fal`)); ok {
+		t.Fatalf("unparsable config reported ok: the current setting must be kept")
+	}
+	if _, ok := readClipboardSyncSetting(filepath.Join(dir, "missing.json")); ok {
+		t.Fatalf("missing config reported ok")
+	}
+
+	a := &Agent{cfgPath: filepath.Join(dir, "off.json")}
+	a.clipboardSync.Store(true)
+	a.refreshClipboardSync()
+	if a.clipboardSync.Load() {
+		t.Fatalf("refreshClipboardSync did not pick up ClipboardSync=false")
+	}
+	a.cfgPath = filepath.Join(dir, "broken.json")
+	a.refreshClipboardSync()
+	if a.clipboardSync.Load() {
+		t.Fatalf("an unparsable config switched ClipboardSync back on")
 	}
 }
 
