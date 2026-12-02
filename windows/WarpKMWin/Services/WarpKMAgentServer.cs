@@ -647,6 +647,7 @@ public sealed class WarpKMAgentServer : IDisposable
     private async Task<(bool Ok, object Payload)> ExecuteToolAsync(string name, JsonObject args)
     {
         var cfg = _vm.CurrentConfig;
+        if (cfg.LoadFailed && WritesConfig(name, args)) return (false, ConfigUnreadablePayload());
 
         switch (name)
         {
@@ -998,6 +999,24 @@ public sealed class WarpKMAgentServer : IDisposable
         }
     }
 
+    // Tools that change config.json. They are refused while the file cannot be read, so the
+    // defaults this process fell back to never reach the user's file (docs/config.md, rule 4).
+    private static bool WritesConfig(string name, JsonObject args)
+    {
+        if (name == "warp_peers_config") return true;
+        if (name != "warp_preferences") return false;
+        string action = GetString(args, "action").Trim().ToLowerInvariant();
+        return action is not ("" or "get");
+    }
+
+    private static object ConfigUnreadablePayload() => new
+    {
+        ok = false,
+        error = "config_unreadable",
+        detail = WarpConfig.ConfigProblem ?? "config.json could not be saved",
+        hint = "Fix the JSON error in config.json (or restore config.json.bak) and restart WarpKMWin."
+    };
+
     private async Task<(bool Ok, object Payload)> ExecutePeersConfigAsync(JsonObject args)
     {
         var cfg = _vm.CurrentConfig;
@@ -1088,7 +1107,7 @@ public sealed class WarpKMAgentServer : IDisposable
                     if (args.ContainsKey("lan_ip")) ep.LanIp = GetString(args, "lan_ip").Trim();
                     if (args.ContainsKey("tailscale_ip")) ep.TailscaleIp = GetString(args, "tailscale_ip").Trim();
                     if (args.ContainsKey("port")) ep.Port = Math.Clamp(GetInt(args, "port", WkmProto.DefaultPort), 1, 65535);
-                    if (args.ContainsKey("edge")) ep.Edge = GetString(args, "edge").Trim().ToLowerInvariant();
+                    if (args.ContainsKey("edge") && GetString(args, "edge").Trim().ToLowerInvariant() is var edgeName && edgeName is "off" or "left" or "right" or "top" or "bottom") ep.Edge = edgeName;
                     if (args.ContainsKey("position") || args.ContainsKey("span") || args.ContainsKey("physical_inches"))
                     {
                         ep.Portal ??= new EdgePortal(0.5, 0.5, 0);
@@ -1471,6 +1490,7 @@ public sealed class WarpKMAgentServer : IDisposable
         if (_vm.PortalsConflict) issues.Add("Primary peer and Android peer edge portals overlap on the same screen edge.");
         if (string.IsNullOrWhiteSpace(cfg.Usb4PeerIp) && string.IsNullOrWhiteSpace(cfg.LanPeerIp) && string.IsNullOrWhiteSpace(cfg.TailscalePeerIp))
             issues.Add("No routes configured for primary peer.");
+        if (WarpConfig.ConfigProblem is string configProblem) issues.Add(configProblem);
 
         var ifaces = new List<object>();
         if (includeInterfaces)
@@ -1983,7 +2003,7 @@ public sealed class WarpKMAgentServer : IDisposable
             if (args.ContainsKey("agent_allow_input_injection")) cfg.AgentAllowInputInjection = GetBool(args, "agent_allow_input_injection", cfg.AgentAllowInputInjection);
             if (args.ContainsKey("barrier_ms")) cfg.BarrierMs = Math.Clamp(GetInt(args, "barrier_ms", cfg.BarrierMs), 0, 500);
             if (args.ContainsKey("sensitivity")) cfg.Sensitivity = Math.Round(Math.Clamp(GetDouble(args, "sensitivity", cfg.Sensitivity), 0.4, 2.2), 2);
-            cfg.Save();
+            if (!cfg.Save()) return (false, ConfigUnreadablePayload());
             return (true, new { ok = true, mode = "standalone_config", preferences = BuildPreferencesSnapshot(cfg) });
         }
         if (name == "warp_clipboard")

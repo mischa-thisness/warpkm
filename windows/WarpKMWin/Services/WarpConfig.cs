@@ -4,6 +4,7 @@ using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Security.Principal;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 
@@ -109,58 +110,245 @@ public sealed class WarpConfig
         Converters = { new JsonStringEnumConverter() }
     };
 
-    public static WarpConfig Load()
+    private static readonly JsonSerializerOptions WriteOpts = new() { WriteIndented = true };
+
+    /// <summary>Schema version this build writes (config/schema.json, docs/config.md).</summary>
+    public const int CurrentConfigVersion = 1;
+
+    private static readonly object ProblemLock = new();
+    private static string? _configProblem;
+
+    /// <summary>
+    /// Why config.json could not be read or written, or null when the last load and save worked.
+    /// Reported by warp_diagnostics.
+    /// </summary>
+    public static string? ConfigProblem
     {
-        try
-        {
-            string path = ConfigPath;
-            if (File.Exists(path))
-            {
-                var cfg = JsonSerializer.Deserialize<WarpConfig>(File.ReadAllText(path), JsonOpts);
-                if (cfg != null)
-                {
-                    cfg.Bindings ??= KeyBindingsConfig.Preset(cfg.SwapCmdCtrl ? WinBindingPreset.WinToMacSmart : WinBindingPreset.Passthrough);
-                    cfg.MacPortal ??= EdgePortal.DefaultMac;
-                    cfg.PixelPortal ??= EdgePortal.DefaultPixel;
-                    cfg.ExtraPeers ??= new List<ExtraPeerConfig>();
-                    if (string.IsNullOrWhiteSpace(cfg.LocalName)) cfg.LocalName = Environment.MachineName;
-                    if (string.IsNullOrWhiteSpace(cfg.PrimaryPeerName)) cfg.PrimaryPeerName = "studio-mac";
-                    if (string.IsNullOrWhiteSpace(cfg.PixelPeerName)) cfg.PixelPeerName = "phone-peer";
-                    if (cfg.AgentMcpPort <= 0 || cfg.AgentMcpPort > 65535) cfg.AgentMcpPort = 18433;
-                    return cfg;
-                }
-            }
-        }
-        catch { }
-        return new WarpConfig();
+        get { lock (ProblemLock) return _configProblem; }
+        private set { lock (ProblemLock) _configProblem = value; }
     }
 
-    public void Save()
+    /// <summary>
+    /// True when config.json existed but could not be read. This instance then holds defaults, and
+    /// Save refuses to write them over the user's file (docs/config.md, rule 4).
+    /// </summary>
+    [JsonIgnore]
+    public bool LoadFailed { get; private set; }
+
+    public static WarpConfig Load()
     {
+        string path = ConfigPath;
         try
         {
-            string path = ConfigPath;
-            string? dir = Path.GetDirectoryName(path);
-            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-            string json = JsonSerializer.Serialize(this, JsonOpts);
-            string tmpPath = path + ".tmp";
-            File.WriteAllText(tmpPath, json);
-            File.Move(tmpPath, path, overwrite: true);
+            if (!File.Exists(path))
+            {
+                ConfigProblem = null;
+                return new WarpConfig();
+            }
+            var warnings = new List<string>();
+            var cfg = Parse(File.ReadAllText(path), warnings);
+            foreach (var w in warnings) SystemHelpers.Log($"[config] {path}: {w}");
+            cfg.Bindings ??= KeyBindingsConfig.Preset(cfg.SwapCmdCtrl ? WinBindingPreset.WinToMacSmart : WinBindingPreset.Passthrough);
+            cfg.MacPortal ??= EdgePortal.DefaultMac;
+            cfg.PixelPortal ??= EdgePortal.DefaultPixel;
+            cfg.ExtraPeers ??= new List<ExtraPeerConfig>();
+            if (string.IsNullOrWhiteSpace(cfg.LocalName)) cfg.LocalName = Environment.MachineName;
+            if (string.IsNullOrWhiteSpace(cfg.PrimaryPeerName)) cfg.PrimaryPeerName = "studio-mac";
+            if (string.IsNullOrWhiteSpace(cfg.PixelPeerName)) cfg.PixelPeerName = "phone-peer";
+            if (cfg.AgentMcpPort <= 0 || cfg.AgentMcpPort > 65535) cfg.AgentMcpPort = 18433;
+            ConfigProblem = null;
+            return cfg;
+        }
+        catch (Exception ex)
+        {
+            ConfigProblem = $"config.json could not be read ({path}: {ex.Message}). Running on defaults; " +
+                            "settings are not saved until the file is fixed and WarpKMWin is restarted.";
+            SystemHelpers.Log($"[config] {ConfigProblem}");
+            return new WarpConfig { LoadFailed = true };
+        }
+    }
+
+    /// <summary>
+    /// Parses config.json text. Throws when it is not a JSON object or a known key holds the wrong
+    /// JSON type. Enum values this build does not know are dropped (the key keeps its default) and
+    /// reported in <paramref name="warnings"/>.
+    /// </summary>
+    internal static WarpConfig Parse(string text, List<string> warnings)
+    {
+        if (JsonNode.Parse(text) is not JsonObject root)
+            throw new JsonException("the top level is not a JSON object");
+        if (root["config_version"] is JsonValue vv && vv.TryGetValue<int>(out int ver) && ver > CurrentConfigVersion)
+            warnings.Add($"config_version {ver} is newer than this build ({CurrentConfigVersion}); unknown keys are kept as they are");
+        DropUnknownEnumValues(root, typeof(WarpConfig), "", warnings);
+        return root.Deserialize<WarpConfig>(JsonOpts) ?? throw new JsonException("the file is null");
+    }
+
+    private static void DropUnknownEnumValues(JsonObject obj, Type type, string prefix, List<string> warnings)
+    {
+        foreach (var prop in type.GetProperties())
+        {
+            if (!prop.CanWrite || prop.GetCustomAttributes(typeof(JsonIgnoreAttribute), true).Length > 0) continue;
+            string name = (prop.GetCustomAttributes(typeof(JsonPropertyNameAttribute), true).FirstOrDefault() as JsonPropertyNameAttribute)?.Name ?? prop.Name;
+            string? key = obj.Select(p => p.Key).FirstOrDefault(k => string.Equals(k, name, StringComparison.OrdinalIgnoreCase));
+            if (key == null) continue;
+            var node = obj[key];
+            Type pt = Nullable.GetUnderlyingType(prop.PropertyType) ?? prop.PropertyType;
+            if (pt.IsEnum)
+            {
+                if (node is JsonValue v && v.TryGetValue<string>(out string? str) && !IsKnownEnumName(pt, str))
+                {
+                    obj.Remove(key);
+                    warnings.Add($"{prefix}{key} has unknown value \"{str}\"; using the default");
+                }
+            }
+            else if (node is JsonObject child && pt.IsClass && pt != typeof(string))
+            {
+                DropUnknownEnumValues(child, pt, $"{prefix}{key}.", warnings);
+            }
+            else if (node is JsonArray arr && pt.IsGenericType && pt.GetGenericTypeDefinition() == typeof(List<>))
+            {
+                Type et = pt.GetGenericArguments()[0];
+                for (int i = 0; i < arr.Count; i++)
+                    if (arr[i] is JsonObject item) DropUnknownEnumValues(item, et, $"{prefix}{key}[{i}].", warnings);
+            }
+        }
+    }
+
+    private static bool IsKnownEnumName(Type enumType, string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return false;
+        string v = value.Trim();
+        // Numbers are accepted by the converter but are not names; only names are canonical.
+        if (v.Length > 0 && (char.IsDigit(v[0]) || v[0] == '-')) return false;
+        return Enum.GetNames(enumType).Any(n => string.Equals(n, v, StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>
+    /// Writes this config into config.json (and the legacy mirror). The file is re-read under
+    /// config.json.lock and only the keys this class models are replaced, so keys written by other
+    /// components or newer releases survive. Nothing is written when this instance came from a
+    /// failed load or when the file on disk cannot be read. Returns false when nothing was saved.
+    /// </summary>
+    public bool Save()
+    {
+        string path = ConfigPath;
+        if (LoadFailed)
+        {
+            SystemHelpers.Log($"[config] not saving {path}: it could not be read when WarpKMWin started; fix it and restart");
+            return false;
+        }
+        try
+        {
+            if (JsonSerializer.SerializeToNode(this, JsonOpts) is not JsonObject ours) return false;
+            if (!WriteMerged(path, ours)) return false;
 
             // Keep legacy ~/.warpkm/config.json in sync when not running under explicit WARPKM_CONFIG_PATH
             if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("WARPKM_CONFIG_PATH")))
             {
                 string legacyPath = Path.Combine(LegacyConfigDir, "config.json");
                 if (!string.Equals(path, legacyPath, StringComparison.OrdinalIgnoreCase) && File.Exists(legacyPath))
-                {
-                    string legTmp = legacyPath + ".tmp";
-                    File.WriteAllText(legTmp, json);
-                    File.Move(legTmp, legacyPath, overwrite: true);
-                }
+                    WriteMerged(legacyPath, ours);
+            }
+            ConfigProblem = null;
+            return true;
+        }
+        catch (Exception ex)
+        {
+            ConfigProblem = $"config.json was not saved ({path}: {ex.Message})";
+            SystemHelpers.Log($"[config] {ConfigProblem}");
+            return false;
+        }
+    }
+
+    private static bool WriteMerged(string path, JsonObject ours)
+    {
+        string? dir = Path.GetDirectoryName(path);
+        if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+        using var _ = ConfigFileLock.Acquire(path);
+
+        string? previous = File.Exists(path) ? File.ReadAllText(path) : null;
+        JsonObject merged;
+        if (previous == null)
+        {
+            merged = new JsonObject();
+        }
+        else
+        {
+            try
+            {
+                Parse(previous, new List<string>());
+                merged = (JsonObject)JsonNode.Parse(previous)!;
+            }
+            catch (Exception ex)
+            {
+                ConfigProblem = $"config.json could not be read ({path}: {ex.Message}); it was left unchanged and this change was not saved.";
+                SystemHelpers.Log($"[config] {ConfigProblem}");
+                return false;
             }
         }
-        catch { }
+
+        foreach (var (key, value) in ours)
+        {
+            foreach (var stale in merged.Select(p => p.Key)
+                         .Where(k => !string.Equals(k, key, StringComparison.Ordinal) && string.Equals(k, key, StringComparison.OrdinalIgnoreCase))
+                         .ToList())
+                merged.Remove(stale);
+            merged[key] = value?.DeepClone();
+        }
+        if (!merged.ContainsKey("config_version")) merged["config_version"] = CurrentConfigVersion;
+
+        string json = merged.ToJsonString(WriteOpts) + Environment.NewLine;
+        if (previous != null) File.WriteAllText(path + ".bak", previous);
+        string tmpPath = path + ".tmp";
+        File.WriteAllText(tmpPath, json);
+        File.Move(tmpPath, path, overwrite: true);
+        return true;
     }
+}
+
+/// <summary>
+/// Advisory lock shared by every config.json writer (docs/config.md, rule 7): config.json.lock is
+/// created exclusively, waited for up to 2 s, and treated as stale after 10 s.
+/// </summary>
+internal sealed class ConfigFileLock : IDisposable
+{
+    private static readonly TimeSpan Wait = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan Stale = TimeSpan.FromSeconds(10);
+    private readonly FileStream _stream;
+
+    private ConfigFileLock(FileStream stream) => _stream = stream;
+
+    public static ConfigFileLock Acquire(string configPath)
+    {
+        string lockPath = configPath + ".lock";
+        var sw = Stopwatch.StartNew();
+        while (true)
+        {
+            try
+            {
+                var fs = new FileStream(lockPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1, FileOptions.DeleteOnClose);
+                fs.Write(System.Text.Encoding.ASCII.GetBytes(Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+                fs.Flush();
+                return new ConfigFileLock(fs);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                try
+                {
+                    if (File.Exists(lockPath) && DateTime.UtcNow - File.GetLastWriteTimeUtc(lockPath) > Stale)
+                    {
+                        File.Delete(lockPath);
+                        continue;
+                    }
+                }
+                catch { }
+                if (sw.Elapsed > Wait) throw new IOException($"{lockPath} is held by another writer");
+                Thread.Sleep(50);
+            }
+        }
+    }
+
+    public void Dispose() => _stream.Dispose();
 }
 
 public sealed record Usb4AdapterStatus(bool BridgeUp, string? LocalIp, string InterfaceName);
