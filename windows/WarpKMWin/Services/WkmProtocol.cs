@@ -27,6 +27,26 @@ public static class WkmProto
     public const byte MsgPong = 0x0B;
     public const byte MsgClipboardText = 0x0C;
     public const byte MsgRoleSync = 0x0D;
+    public const byte MsgEnterAck = 0x0E;
+
+    // Control hand-off (COR-1), shared with peer/protocol.go and Protocol.swift. HELLO / HELLO_ACK
+    // byte 27 carries flags: HelloFlagAdvertised says the sender fills in the other bits (older
+    // peers send 0), HelloFlagAcceptsControl says it would take an ENTER now. A client that
+    // advertises answers each accepted ENTER with ENTER_ACK (payload: the ENTER's seq, u32) and
+    // each refused one with a LEAVE carrying LeaveFlagRejected in byte 21.
+    public const byte HelloFlagAcceptsControl = 0x01;
+    public const byte HelloFlagAdvertised = 0x80;
+    public const byte LeaveFlagRejected = 0x01;
+
+    public static byte HelloFlags(bool acceptsControl) =>
+        acceptsControl ? (byte)(HelloFlagAdvertised | HelloFlagAcceptsControl) : HelloFlagAdvertised;
+
+    /// <summary>A host may cross to a peer that accepts control or that does not advertise (old peers).</summary>
+    public static bool PeerAcceptsControl(byte flags) =>
+        (flags & HelloFlagAdvertised) == 0 || (flags & HelloFlagAcceptsControl) != 0;
+
+    /// <summary>Peers that advertise answer ENTER with ENTER_ACK or a rejecting LEAVE.</summary>
+    public static bool PeerAcksEnter(byte flags) => (flags & HelloFlagAdvertised) != 0;
 
     public const byte OsMac = 1;
     public const byte OsWindows = 2;
@@ -577,6 +597,8 @@ public sealed class PeerPathInfo
     public byte OsCode { get; set; }
     public byte RoleByte { get; set; }
     public uint SessionId { get; set; }
+    /// <summary>HELLO / HELLO_ACK flags byte (WkmProto.HelloFlag*): whether the peer takes control now.</summary>
+    public byte Flags { get; set; }
 
     public bool IsAlive => (DateTime.UtcNow - LastSeenUtc).TotalSeconds < 4.0;
 
@@ -602,7 +624,8 @@ public sealed class PeerPathInfo
         ScreenH = ScreenH,
         OsCode = OsCode,
         RoleByte = RoleByte,
-        SessionId = SessionId
+        SessionId = SessionId,
+        Flags = Flags
     };
 }
 

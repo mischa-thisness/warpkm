@@ -27,7 +27,42 @@ const (
 	MsgPong          uint8 = 0x0B
 	MsgClipboardText uint8 = 0x0C
 	MsgRoleSync      uint8 = 0x0D
+	MsgEnterAck      uint8 = 0x0E
 )
+
+// Control hand-off (COR-1). HELLO and HELLO_ACK byte 27 carries flags: HelloFlagAdvertised says
+// the sender fills in the other bits (peers before this change always send 0), and
+// HelloFlagAcceptsControl says it would take an ENTER right now (enabled, in a role that receives
+// input, not controlling another peer). A host crosses only to a peer that accepts control or does
+// not advertise. A client that advertises answers every ENTER it accepts with ENTER_ACK (payload:
+// the ENTER's sequence number, u32) and every ENTER it refuses with a LEAVE carrying
+// LeaveFlagRejected in byte 21, so the host hands input back at once instead of capturing into
+// the void.
+const (
+	HelloFlagAcceptsControl uint8 = 0x01
+	HelloFlagAdvertised     uint8 = 0x80
+	LeaveFlagRejected       uint8 = 0x01
+)
+
+// helloFlags returns the HELLO / HELLO_ACK flags byte for this peer's current state.
+func helloFlags(acceptsControl bool) uint8 {
+	if acceptsControl {
+		return HelloFlagAdvertised | HelloFlagAcceptsControl
+	}
+	return HelloFlagAdvertised
+}
+
+// peerAcceptsControl reports whether a host may cross to a peer whose last HELLO carried flags.
+// Peers that do not advertise (flags byte 0) keep the old behaviour.
+func peerAcceptsControl(flags uint8) bool {
+	return flags&HelloFlagAdvertised == 0 || flags&HelloFlagAcceptsControl != 0
+}
+
+// peerAcksEnter reports whether a peer answers ENTER with ENTER_ACK or a rejecting LEAVE, so the
+// host may release when neither arrives in time.
+func peerAcksEnter(flags uint8) bool {
+	return flags&HelloFlagAdvertised != 0
+}
 
 // Roles
 const (
@@ -98,14 +133,14 @@ func decodeHeader(buf []byte) (Header, error) {
 // Payload encoders (zero-alloc into caller's stack buffer)
 
 // Hello payload (12 bytes): role:u8, transportTag:u8, screenW:u16, screenH:u16, osType:u8 (1=mac,2=win,3=linux), flags:u8, reserved:u32
-func encodeHello(buf []byte, h Header, role, transportTag uint8, screenW, screenH uint16, osType uint8) int {
+func encodeHello(buf []byte, h Header, role, transportTag uint8, screenW, screenH uint16, osType, flags uint8) int {
 	encodeHeader(buf, h)
 	buf[20] = role
 	buf[21] = transportTag
 	binary.LittleEndian.PutUint16(buf[22:24], screenW)
 	binary.LittleEndian.PutUint16(buf[24:26], screenH)
 	buf[26] = osType
-	buf[27] = 0
+	buf[27] = flags
 	binary.LittleEndian.PutUint32(buf[28:32], 0)
 	return 32
 }
@@ -116,6 +151,13 @@ func encodeEdgeEvent(buf []byte, h Header, edge uint8, normPos uint16) int {
 	buf[20] = edge
 	buf[21] = 0
 	binary.LittleEndian.PutUint16(buf[22:24], normPos)
+	return 24
+}
+
+// EnterAck payload (4 bytes): enterSeq:u32, the sequence number of the ENTER being accepted
+func encodeEnterAck(buf []byte, h Header, enterSeq uint32) int {
+	encodeHeader(buf, h)
+	binary.LittleEndian.PutUint32(buf[20:24], enterSeq)
 	return 24
 }
 

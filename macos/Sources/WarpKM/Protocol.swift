@@ -23,6 +23,30 @@ enum WKMProto {
     static let msgPong: UInt8 = 0x0B
     static let msgClipboardText: UInt8 = 0x0C
     static let msgRoleSync: UInt8 = 0x0D
+    static let msgEnterAck: UInt8 = 0x0E
+
+    // Control hand-off (COR-1), shared with peer/protocol.go and WkmProtocol.cs. HELLO / HELLO_ACK
+    // byte 27 carries flags: helloFlagAdvertised says the sender fills in the other bits (older
+    // peers send 0), helloFlagAcceptsControl says it would take an ENTER now. A client that
+    // advertises answers each accepted ENTER with ENTER_ACK (payload: the ENTER's seq, u32) and
+    // each refused one with a LEAVE carrying leaveFlagRejected in byte 21.
+    static let helloFlagAcceptsControl: UInt8 = 0x01
+    static let helloFlagAdvertised: UInt8 = 0x80
+    static let leaveFlagRejected: UInt8 = 0x01
+
+    static func helloFlags(acceptsControl: Bool) -> UInt8 {
+        acceptsControl ? (helloFlagAdvertised | helloFlagAcceptsControl) : helloFlagAdvertised
+    }
+
+    /// A host may cross to a peer that accepts control or that does not advertise (old peers).
+    static func peerAcceptsControl(flags: UInt8) -> Bool {
+        (flags & helloFlagAdvertised) == 0 || (flags & helloFlagAcceptsControl) != 0
+    }
+
+    /// Peers that advertise answer ENTER with ENTER_ACK or a rejecting LEAVE.
+    static func peerAcksEnter(flags: UInt8) -> Bool {
+        (flags & helloFlagAdvertised) != 0
+    }
 }
 
 enum WarpLog {

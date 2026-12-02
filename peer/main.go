@@ -384,6 +384,56 @@ func (a *Agent) admitPacket(raw []byte, src *net.UDPAddr, nowMs int64) ([]byte, 
 	return data, true
 }
 
+// sendThrice sends pkt now and again after 1 ms and 3 ms, so one dropped Wi-Fi packet never
+// leaves a hand-off half done. Receivers deduplicate by (session, seq).
+func (a *Agent) sendThrice(addr *net.UDPAddr, pkt []byte) {
+	a.sendTo(addr, pkt)
+	go func(dst *net.UDPAddr, payload []byte) {
+		time.Sleep(1 * time.Millisecond)
+		a.sendTo(dst, payload)
+		time.Sleep(2 * time.Millisecond)
+		a.sendTo(dst, payload)
+	}(addr, append([]byte(nil), pkt...))
+}
+
+// acceptsControl reports whether this peer would take an ENTER now (COR-1): not paused and not
+// itself capturing input for another peer in host mode.
+func (a *Agent) acceptsControl() bool {
+	if a.paused.Load() {
+		return false
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return !a.hostCapturing
+}
+
+// sendEnterAck tells the host that its ENTER (enterSeq) was accepted.
+func (a *Agent) sendEnterAck(addr *net.UDPAddr, enterSeq uint32) {
+	var buf [24]byte
+	n := encodeEnterAck(buf[:], Header{
+		MsgType:     MsgEnterAck,
+		Seq:         a.nextSeq(),
+		TimestampNs: uint64(time.Now().UnixNano()),
+		SessionID:   a.sessionID,
+	}, enterSeq)
+	a.sendThrice(addr, buf[:n])
+}
+
+// rejectEnter answers an ENTER this peer will not take with a LEAVE flagged as a rejection, so
+// the host releases its capture at once instead of sending input nobody injects (COR-1). ourEdge
+// is the edge the host's cursor would have entered on; normPos is the ENTER's position.
+func (a *Agent) rejectEnter(addr *net.UDPAddr, ourEdge uint8, normPos uint16) {
+	var buf [24]byte
+	n := encodeEdgeEvent(buf[:], Header{
+		MsgType:     MsgLeave,
+		Seq:         a.nextSeq(),
+		TimestampNs: uint64(time.Now().UnixNano()),
+		SessionID:   a.sessionID,
+	}, ourEdge, normPos)
+	buf[21] = LeaveFlagRejected
+	a.sendThrice(addr, buf[:n])
+}
+
 func (a *Agent) sendLeave(addr *net.UDPAddr, edge uint8, norm uint16) {
 	var buf [32]byte
 	h := Header{
@@ -393,14 +443,8 @@ func (a *Agent) sendLeave(addr *net.UDPAddr, edge uint8, norm uint16) {
 		SessionID:   a.sessionID,
 	}
 	n := encodeEdgeEvent(buf[:], h, edge, norm)
-	// Send 3 copies (0ms, 1ms, 2ms) so a dropped Wi-Fi packet never traps the cursor!
-	a.sendTo(addr, buf[:n])
-	go func(dst *net.UDPAddr, payload []byte) {
-		time.Sleep(1 * time.Millisecond)
-		a.sendTo(dst, payload)
-		time.Sleep(2 * time.Millisecond)
-		a.sendTo(dst, payload)
-	}(addr, append([]byte(nil), buf[:n]...))
+	// Send 3 copies (0ms, 1ms, 3ms) so a dropped Wi-Fi packet never traps the cursor!
+	a.sendThrice(addr, buf[:n])
 
 	// Also push local clipboard text back to host on return if changed (only with ClipboardSync on)
 	if !a.clipboardSync.Load() {
@@ -490,14 +534,14 @@ func (a *Agent) handlePacket(raw []byte, src *net.UDPAddr) {
 			Seq:         a.nextSeq(),
 			TimestampNs: uint64(time.Now().UnixNano()),
 			SessionID:   a.sessionID,
-		}, uint8(a.role.Load()), tag, uint16(b.W), uint16(b.H), platformOSCode())
+		}, uint8(a.role.Load()), tag, uint16(b.W), uint16(b.H), platformOSCode(), helloFlags(a.acceptsControl()))
 		a.sendTo(src, resp[:n])
 
 	case MsgHelloAck:
 		// Peer alive; nothing else required
 
 	case MsgEnter:
-		if len(data) < 24 || a.paused.Load() {
+		if len(data) < 24 {
 			return
 		}
 		hostEdge := data[20]
@@ -513,8 +557,17 @@ func (a *Agent) handlePacket(raw []byte, src *net.UDPAddr) {
 		}
 		a.lastEnterSessionID = h.SessionID
 		a.lastEnterSeq = h.Seq
+		// Paused, or capturing for another peer in host mode: say so instead of dropping the
+		// ENTER silently, which would leave the host capturing into the void (COR-1).
+		if a.paused.Load() || a.hostCapturing {
+			a.mu.Unlock()
+			a.rejectEnter(a.endpointFor(src), ourEdge, normPos)
+			log.Printf("[client] ENTER from %v rejected: not accepting control (paused or in host capture)", src)
+			return
+		}
 		if a.controlled && a.returnEdge == ourEdge && time.Since(a.enteredAt) < 120*time.Millisecond {
 			a.mu.Unlock()
+			a.sendEnterAck(a.endpointFor(src), h.Seq) // already controlled by this host: the session stands
 			return
 		}
 		a.mu.Unlock()
@@ -547,6 +600,7 @@ func (a *Agent) handlePacket(raw []byte, src *net.UDPAddr) {
 		a.lastRealY = ry
 		a.stuckMoves = 0
 		a.mu.Unlock()
+		a.sendEnterAck(a.endpointFor(src), h.Seq)
 		log.Printf("[client] ENTER from %v hostEdge=%d -> ourEdge=%d pos=(%d,%d) screen=%dx%d", src, hostEdge, ourEdge, ex, ey, b.W, b.H)
 
 	case MsgLeave:
@@ -897,7 +951,7 @@ func (a *Agent) beaconLoop(stop <-chan struct{}) {
 				Seq:         a.nextSeq(),
 				TimestampNs: uint64(time.Now().UnixNano()),
 				SessionID:   a.sessionID,
-			}, uint8(a.role.Load()), ep.Tag, uint16(b.W), uint16(b.H), platformOSCode())
+			}, uint8(a.role.Load()), ep.Tag, uint16(b.W), uint16(b.H), platformOSCode(), helloFlags(a.acceptsControl()))
 			a.sendTo(ep.Addr, buf[:n])
 		}
 	}
@@ -931,6 +985,24 @@ func (a *Agent) beaconLoop(stop <-chan struct{}) {
 				log.Println("[safety] Host heartbeat timeout while controlled — releasing all keys/buttons")
 				releaseAllInjected()
 				onClientLeaveHook()
+			}
+			// Paused while a host controls us: hand control back instead of ignoring its input
+			// while it keeps capturing (COR-1).
+			if a.paused.Load() {
+				a.mu.Lock()
+				wasCtrl := a.controlled
+				leaveDst := a.endpointFor(a.controllingPeer)
+				rEdge := a.returnEdge
+				a.controlled = false
+				a.controllingSessionID = 0
+				a.edgePushAccum = 0
+				a.mu.Unlock()
+				if wasCtrl {
+					log.Println("[client] paused while controlled — handing control back to the host")
+					releaseAllInjected()
+					onClientLeaveHook()
+					a.sendLeave(leaveDst, rEdge, 32768)
+				}
 			}
 		}
 	}

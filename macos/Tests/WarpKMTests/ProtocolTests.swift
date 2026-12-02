@@ -91,4 +91,22 @@ final class ProtocolTests: XCTestCase {
         XCTAssertEqual(KeyCodeMapper.toHID(macKeyCode: 0x36, swapCmdCtrl: true), 0xE4)
         XCTAssertNil(KeyCodeMapper.toHID(macKeyCode: 0xFFFF, swapCmdCtrl: false))
     }
+
+    /// Control hand-off flags (COR-1); the same table is in peer/protocol_test.go.
+    func testControlHandOffFlags() {
+        XCTAssertEqual(WKMProto.msgEnterAck, 0x0E)
+        XCTAssertEqual(WKMProto.leaveFlagRejected, 0x01)
+        XCTAssertEqual(WKMProto.helloFlags(acceptsControl: true), 0x81)
+        XCTAssertEqual(WKMProto.helloFlags(acceptsControl: false), 0x80)
+        let cases: [(flags: UInt8, accepts: Bool, acks: Bool)] = [
+            (0x00, true, false), // peer from before COR-1
+            (0x80, false, true), // advertises, not accepting
+            (0x81, true, true),  // advertises and accepts
+            (0x01, true, false), // accept bit without the advertised bit: legacy
+        ]
+        for c in cases {
+            XCTAssertEqual(WKMProto.peerAcceptsControl(flags: c.flags), c.accepts, "flags \(c.flags)")
+            XCTAssertEqual(WKMProto.peerAcksEnter(flags: c.flags), c.acks, "flags \(c.flags)")
+        }
+    }
 }

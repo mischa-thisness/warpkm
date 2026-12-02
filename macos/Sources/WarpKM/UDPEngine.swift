@@ -15,6 +15,8 @@ struct PeerPathInfo: Identifiable {
     var osCode: UInt8
     var roleByte: UInt8
     var sessionID: UInt32
+    /// HELLO / HELLO_ACK flags byte (WKMProto.helloFlag*): whether the peer takes control now.
+    var flags: UInt8 = 0
 
     var id: UInt8 { tag.rawValue }
 
@@ -136,6 +138,13 @@ final class UDPEngine {
     var onClientReleaseAll: (() -> Void)?
     var onRoleSyncReceived: ((HostRole, CrossingEdge) -> Void)?
     var onPeerRestarted: ((RemoteTarget) -> Void)?
+    /// The peer we sent ENTER to accepted it (ENTER_ACK).
+    var onEnterAcked: ((RemoteTarget) -> Void)?
+    /// The peer we sent ENTER to refused it (LEAVE with leaveFlagRejected).
+    var onEnterRejected: ((RemoteTarget, CrossingEdge, UInt16) -> Void)?
+    /// Whether this Mac would accept an ENTER from the primary peer right now; advertised in the
+    /// HELLO / HELLO_ACK flags byte (COR-1). Called from the heartbeat and receive queues.
+    var acceptsControlProvider: (() -> Bool)?
 
     private var pathMonitor: NWPathMonitor?
 
@@ -455,6 +464,70 @@ final class UDPEngine {
         sendToTarget(pkt, target: resolvedTarget)
         ioQueue.asyncAfter(deadline: .now() + .milliseconds(1)) { [weak self] in self?.sendToTarget(pkt, target: resolvedTarget) }
         ioQueue.asyncAfter(deadline: .now() + .milliseconds(3)) { [weak self] in self?.sendToTarget(pkt, target: resolvedTarget) }
+    }
+
+    /// Answers the last ENTER from the primary peer: accepted (COR-1).
+    func sendEnterAck() {
+        stateLock.lock(); let enterSeq = lastEnterKey.1; stateLock.unlock()
+        var pkt = [UInt8](repeating: 0, count: 24)
+        encodeHeader(&pkt, type: WKMProto.msgEnterAck)
+        writeU32LE(&pkt, 20, enterSeq)
+        sendToTarget(pkt, target: .legion)
+        ioQueue.asyncAfter(deadline: .now() + .milliseconds(1)) { [weak self] in self?.sendToTarget(pkt, target: .legion) }
+        ioQueue.asyncAfter(deadline: .now() + .milliseconds(3)) { [weak self] in self?.sendToTarget(pkt, target: .legion) }
+    }
+
+    /// Answers the last ENTER from the primary peer: refused, so the host releases at once (COR-1).
+    /// ourEdge is the edge the host's cursor would have entered on, normPos the ENTER's position.
+    func sendEnterReject(ourEdge: CrossingEdge, normPos: UInt16) {
+        var pkt = [UInt8](repeating: 0, count: 24)
+        encodeHeader(&pkt, type: WKMProto.msgLeave)
+        pkt[20] = ourEdge.rawValue
+        pkt[21] = WKMProto.leaveFlagRejected
+        writeU16LE(&pkt, 22, normPos)
+        sendToTarget(pkt, target: .legion)
+        ioQueue.asyncAfter(deadline: .now() + .milliseconds(1)) { [weak self] in self?.sendToTarget(pkt, target: .legion) }
+        ioQueue.asyncAfter(deadline: .now() + .milliseconds(3)) { [weak self] in self?.sendToTarget(pkt, target: .legion) }
+    }
+
+    /// Flags byte from the target's current path (or its freshest live path), 0 when unknown.
+    private func controlFlagsLocked(target: RemoteTarget) -> UInt8 {
+        let table = target == .pixel ? pixelPaths : paths
+        let active = target == .pixel ? pixelActiveTag : activeTag
+        if let t = active, let p = table[t], p.isAlive { return p.flags }
+        return table.values.filter { $0.isAlive }.max(by: { $0.lastSeen < $1.lastSeen })?.flags ?? 0
+    }
+
+    /// Whether the target says it would take an ENTER now (or does not say, as older peers).
+    func peerAcceptsControl(target: RemoteTarget = .legion) -> Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        if target == .legion && preference == .usbHID { return true }
+        return WKMProto.peerAcceptsControl(flags: controlFlagsLocked(target: target))
+    }
+
+    /// Whether the target answers ENTER with ENTER_ACK or a rejecting LEAVE.
+    func peerAcksEnter(target: RemoteTarget = .legion) -> Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        if target == .legion && preference == .usbHID { return false }
+        return WKMProto.peerAcksEnter(flags: controlFlagsLocked(target: target))
+    }
+
+    /// After a refused or unanswered ENTER, treat the target as not accepting until its next HELLO
+    /// says otherwise, so the host does not cross straight back.
+    func markNotAccepting(target: RemoteTarget) {
+        stateLock.lock()
+        markNotAcceptingLocked(target: target)
+        stateLock.unlock()
+    }
+
+    private func markNotAcceptingLocked(target: RemoteTarget) {
+        if target == .pixel {
+            for k in Array(pixelPaths.keys) { pixelPaths[k]?.flags = WKMProto.helloFlagAdvertised }
+        } else {
+            for k in Array(paths.keys) { paths[k]?.flags = WKMProto.helloFlagAdvertised }
+        }
     }
 
     func socketStats() -> (listening: Bool, port: UInt16, txPackets: Int64, rxPackets: Int64) {
@@ -788,6 +861,7 @@ final class UDPEngine {
         let currentPixelPaths = pixelPaths
         let pxCfg = pixelConfiguredIPs
         stateLock.unlock()
+        let legionFlags = primaryHelloFlags()
 
         // 1. Send HELLO to configured Legion & Pixel IPs
         withUnsafeTemporaryAllocation(of: UInt8.self, capacity: 32) { buf in
@@ -801,6 +875,7 @@ final class UDPEngine {
                 storeU16LE(ptr, 22, screenW)
                 storeU16LE(ptr, 24, screenH)
                 ptr[26] = 1 // macOS
+                ptr[27] = legionFlags
                 rawSendUnsafe(ptr, count: 32, fd: fd, to: addr)
             }
             if pxEnabled {
@@ -813,6 +888,7 @@ final class UDPEngine {
                     storeU16LE(ptr, 22, screenW)
                     storeU16LE(ptr, 24, screenH)
                     ptr[26] = 1 // macOS
+                    ptr[27] = WKMProto.helloFlagAdvertised // never takes control from the Android peer
                     rawSendUnsafe(ptr, count: 32, fd: fd, to: addr)
                 }
             }
@@ -857,6 +933,13 @@ final class UDPEngine {
         }
 
         recomputeActivePath()
+    }
+
+    /// Flags byte for HELLO / HELLO_ACK sent to the primary peer. 0 (not advertised, as before
+    /// COR-1) when no input controller is attached.
+    private func primaryHelloFlags() -> UInt8 {
+        guard let provider = acceptsControlProvider else { return 0 }
+        return WKMProto.helloFlags(acceptsControl: provider())
     }
 
     func activePathSnapshot() -> (paths: [TransportTag: PeerPathInfo], active: TransportTag?) {
@@ -1105,6 +1188,7 @@ final class UDPEngine {
                     let w = Int(readU16LE(ptr, 22))
                     let h = Int(readU16LE(ptr, 24))
                     let osCode = ptr[26]
+                    let peerFlags = ptr[27]
                     let now = Date()
 
                     var restartedTarget: RemoteTarget? = nil
@@ -1136,7 +1220,8 @@ final class UDPEngine {
                             screenH: h,
                             osCode: osCode,
                             roleByte: peerRole,
-                            sessionID: peerSession
+                            sessionID: peerSession,
+                            flags: peerFlags
                         )
                     } else {
                         if self.lastLegionSessionID != 0 && peerSession != 0 && self.lastLegionSessionID != peerSession {
@@ -1158,7 +1243,8 @@ final class UDPEngine {
                             screenH: h,
                             osCode: osCode,
                             roleByte: peerRole,
-                            sessionID: peerSession
+                            sessionID: peerSession,
+                            flags: peerFlags
                         )
                     }
                     let myRole = self.localRole
@@ -1172,6 +1258,7 @@ final class UDPEngine {
                     if msgType == WKMProto.msgHello {
                         let sw = UInt16(CGDisplayPixelsWide(CGMainDisplayID()))
                         let sh = UInt16(CGDisplayPixelsHigh(CGMainDisplayID()))
+                        let ackFlags = isPixel ? WKMProto.helloFlagAdvertised : self.primaryHelloFlags()
                         withUnsafeTemporaryAllocation(of: UInt8.self, capacity: 32) { abuf in
                             guard let aptr = abuf.baseAddress else { return }
                             abuf.initialize(repeating: 0)
@@ -1181,6 +1268,7 @@ final class UDPEngine {
                             self.storeU16LE(aptr, 22, sw)
                             self.storeU16LE(aptr, 24, sh)
                             aptr[26] = 1
+                            aptr[27] = ackFlags
                             self.rawSendUnsafe(aptr, count: 32, fd: fd, to: senderAddr)
                         }
                     }
@@ -1208,10 +1296,32 @@ final class UDPEngine {
                         isDup = (self.lastLeaveLegionKey.0 == key.0 && self.lastLeaveLegionKey.1 == key.1)
                         if !isDup { self.lastLeaveLegionKey = key }
                     }
+                    let rejected = (ptr[21] & WKMProto.leaveFlagRejected) != 0
+                    if rejected && !isDup {
+                        self.markNotAcceptingLocked(target: fromTarget)
+                    }
                     self.stateLock.unlock()
                     if !isDup {
-                        self.onLeaveReceived?(fromTarget, edge, norm)
+                        if rejected {
+                            WarpLog.write("[host] \(fromTarget.label) refused ENTER (not accepting control)")
+                            self.onEnterRejected?(fromTarget, edge, norm)
+                        } else {
+                            self.onLeaveReceived?(fromTarget, edge, norm)
+                        }
                     }
+
+                case WKMProto.msgEnterAck:
+                    guard n >= 24 else { return }
+                    let now = Date()
+                    self.stateLock.lock()
+                    let fromPixel = self.isPixelSenderLocked(srcAddr: senderAddr)
+                    if fromPixel {
+                        self.lastPixelRxDate = now
+                    } else {
+                        self.lastLegionRxDate = now
+                    }
+                    self.stateLock.unlock()
+                    self.onEnterAcked?(fromPixel ? .pixel : .legion)
 
                 case WKMProto.msgClipboardText:
                     if n > WKMProto.headerSize {

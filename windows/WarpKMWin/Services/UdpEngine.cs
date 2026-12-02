@@ -137,6 +137,17 @@ public sealed class UdpEngine : IDisposable
     public event Action? ClientReleaseAllReceived;
     public event Action<WarpRole, CrossingEdge>? RoleSyncReceived;
     public event Action<RemoteTarget>? PeerRestarted;
+    /// <summary>The peer we sent ENTER to accepted it (ENTER_ACK).</summary>
+    public event Action<RemoteTarget>? EnterAcked;
+    /// <summary>The peer we sent ENTER to refused it (LEAVE with LeaveFlagRejected).</summary>
+    public event Action<RemoteTarget, CrossingEdge, ushort>? EnterRejected;
+
+    /// <summary>
+    /// Whether this PC would accept an ENTER from the primary peer right now; advertised in the
+    /// HELLO / HELLO_ACK flags byte (COR-1). Called from the heartbeat and receive threads. When
+    /// unset, the flags byte stays 0 as before.
+    /// </summary>
+    public Func<bool>? AcceptsControlProvider { get; set; }
 
     public Func<(int W, int H)>? ScreenDimensionsProvider { get; set; }
 
@@ -540,6 +551,94 @@ public sealed class UdpEngine : IDisposable
 
     private uint NextSeq() => unchecked((uint)Interlocked.Increment(ref _seqCounter));
 
+    // MARK: - Control hand-off (COR-1)
+
+    private byte PrimaryHelloFlags()
+    {
+        var provider = AcceptsControlProvider;
+        return provider == null ? (byte)0 : WkmProto.HelloFlags(provider());
+    }
+
+    // Flags byte from the target's current path (or its freshest live path), 0 when unknown.
+    private byte ControlFlagsLocked(RemoteTarget target)
+    {
+        var table = target == RemoteTarget.Pixel ? _pixelPaths : _paths;
+        var active = target == RemoteTarget.Pixel ? _pixelActiveTag : _activeTag;
+        if (active.HasValue && table.TryGetValue(active.Value, out var p) && p.IsAlive) return p.Flags;
+        PeerPathInfo? best = null;
+        foreach (var candidate in table.Values)
+        {
+            if (candidate.IsAlive && (best == null || candidate.LastSeenUtc > best.LastSeenUtc)) best = candidate;
+        }
+        return best?.Flags ?? 0;
+    }
+
+    /// <summary>Whether the target says it would take an ENTER now (or does not say, as older peers).</summary>
+    public bool PeerAcceptsControl(RemoteTarget target)
+    {
+        lock (_stateLock) return WkmProto.PeerAcceptsControl(ControlFlagsLocked(target));
+    }
+
+    /// <summary>Whether the target answers ENTER with ENTER_ACK or a rejecting LEAVE.</summary>
+    public bool PeerAcksEnter(RemoteTarget target)
+    {
+        lock (_stateLock) return WkmProto.PeerAcksEnter(ControlFlagsLocked(target));
+    }
+
+    /// <summary>
+    /// After a refused or unanswered ENTER, treat the target as not accepting until its next HELLO
+    /// says otherwise, so the host does not cross straight back.
+    /// </summary>
+    public void MarkNotAccepting(RemoteTarget target)
+    {
+        lock (_stateLock) MarkNotAcceptingLocked(target);
+    }
+
+    private void MarkNotAcceptingLocked(RemoteTarget target)
+    {
+        var table = target == RemoteTarget.Pixel ? _pixelPaths : _paths;
+        foreach (var p in table.Values) p.Flags = WkmProto.HelloFlagAdvertised;
+    }
+
+    /// <summary>Answers the last ENTER from the primary peer: accepted.</summary>
+    public void SendEnterAck()
+    {
+        uint enterSeq;
+        lock (_stateLock) enterSeq = _lastEnterSeq;
+        var pkt = new byte[24];
+        WkmProto.EncodeHeader(pkt, WkmProto.MsgEnterAck, NextSeq(), WkmProto.MonotonicNowNs(), SessionId);
+        BinaryPrimitives.WriteUInt32LittleEndian(pkt.AsSpan(20, 4), enterSeq);
+        SendThrice(pkt, RemoteTarget.Mac);
+    }
+
+    /// <summary>
+    /// Answers the last ENTER from the primary peer: refused, so the host releases at once.
+    /// ourEdge is the edge the host's cursor would have entered on, normPos the ENTER's position.
+    /// </summary>
+    public void SendEnterReject(CrossingEdge ourEdge, ushort normPos)
+    {
+        var pkt = new byte[24];
+        WkmProto.EncodeHeader(pkt, WkmProto.MsgLeave, NextSeq(), WkmProto.MonotonicNowNs(), SessionId);
+        pkt[20] = (byte)ourEdge;
+        pkt[21] = WkmProto.LeaveFlagRejected;
+        BinaryPrimitives.WriteUInt16LittleEndian(pkt.AsSpan(22, 2), normPos);
+        SendThrice(pkt, RemoteTarget.Mac);
+    }
+
+    private void SendThrice(byte[] pkt, RemoteTarget target)
+    {
+        var sa = GetTargetSocketAddress(target);
+        if (sa == null) return;
+        RawSend(pkt, sa);
+        _ = Task.Run(async () =>
+        {
+            await Task.Delay(1);
+            RawSend(pkt, sa);
+            await Task.Delay(2);
+            RawSend(pkt, sa);
+        });
+    }
+
     // MARK: - Outbound Hot Path
 
     public void SendEnter(RemoteTarget target, CrossingEdge edge, ushort normPos)
@@ -854,6 +953,7 @@ public sealed class UdpEngine : IDisposable
         }
 
         // 1. Outbound HELLO beacons to MacBook & Pixel IPs
+        byte macFlags = PrimaryHelloFlags();
         Span<byte> hello = stackalloc byte[32];
         foreach (var (tag, ipStr) in cfg)
         {
@@ -866,6 +966,7 @@ public sealed class UdpEngine : IDisposable
             BinaryPrimitives.WriteUInt16LittleEndian(hello[22..24], (ushort)Math.Clamp(w, 0, 65535));
             BinaryPrimitives.WriteUInt16LittleEndian(hello[24..26], (ushort)Math.Clamp(h, 0, 65535));
             hello[26] = WkmProto.OsWindows;
+            hello[27] = macFlags;
             RawSend(hello, new IPEndPoint(ip, WkmProto.DefaultPort));
         }
 
@@ -881,6 +982,7 @@ public sealed class UdpEngine : IDisposable
                 BinaryPrimitives.WriteUInt16LittleEndian(hello[22..24], (ushort)Math.Clamp(w, 0, 65535));
                 BinaryPrimitives.WriteUInt16LittleEndian(hello[24..26], (ushort)Math.Clamp(h, 0, 65535));
                 hello[26] = WkmProto.OsWindows;
+                hello[27] = WkmProto.HelloFlagAdvertised; // never takes control from the Android peer
                 RawSend(hello, new IPEndPoint(ip, WkmProto.DefaultPort));
             }
         }
@@ -1178,6 +1280,7 @@ public sealed class UdpEngine : IDisposable
                     int sw = BinaryPrimitives.ReadUInt16LittleEndian(span[22..24]);
                     int sh = BinaryPrimitives.ReadUInt16LittleEndian(span[24..26]);
                     byte osCode = span[26];
+                    byte peerFlags = span[27];
                     if (!TryClassifyTransport(srcIpv4Key, isPixelSender, out var tag))
                     {
                         SystemHelpers.Log($"[auth] ignoring HELLO from {srcIp} (wire tag {wireTag}): address matches no configured route");
@@ -1202,7 +1305,8 @@ public sealed class UdpEngine : IDisposable
                                 ScreenH = sh,
                                 OsCode = osCode == 0 ? WkmProto.OsAndroid : osCode,
                                 RoleByte = peerRole,
-                                SessionId = peerSession
+                                SessionId = peerSession,
+                                Flags = peerFlags
                             };
                         }
                         else
@@ -1220,7 +1324,8 @@ public sealed class UdpEngine : IDisposable
                                 ScreenH = sh,
                                 OsCode = osCode,
                                 RoleByte = peerRole,
-                                SessionId = peerSession
+                                SessionId = peerSession,
+                                Flags = peerFlags
                             };
                         }
                         myRole = _localRole;
@@ -1237,6 +1342,7 @@ public sealed class UdpEngine : IDisposable
                         BinaryPrimitives.WriteUInt16LittleEndian(ack[22..24], (ushort)Math.Clamp(mw, 0, 65535));
                         BinaryPrimitives.WriteUInt16LittleEndian(ack[24..26], (ushort)Math.Clamp(mh, 0, 65535));
                         ack[26] = WkmProto.OsWindows;
+                        ack[27] = isPixelSender ? WkmProto.HelloFlagAdvertised : PrimaryHelloFlags();
                         try { SendSealed(sock, ack, rxAddr); } catch { }
                     }
                     RecomputeActivePath();
@@ -1289,8 +1395,24 @@ public sealed class UdpEngine : IDisposable
                     }
                     if (!dupLeave)
                     {
-                        LeaveReceived?.Invoke(senderTarget, (CrossingEdge)span[20], BinaryPrimitives.ReadUInt16LittleEndian(span[22..24]));
+                        var leaveEdge = (CrossingEdge)span[20];
+                        ushort leaveNorm = BinaryPrimitives.ReadUInt16LittleEndian(span[22..24]);
+                        if ((span[21] & WkmProto.LeaveFlagRejected) != 0)
+                        {
+                            MarkNotAccepting(senderTarget);
+                            SystemHelpers.Log($"[host] {senderTarget.Label()} refused ENTER (not accepting control)");
+                            EnterRejected?.Invoke(senderTarget, leaveEdge, leaveNorm);
+                        }
+                        else
+                        {
+                            LeaveReceived?.Invoke(senderTarget, leaveEdge, leaveNorm);
+                        }
                     }
+                    break;
+
+                case WkmProto.MsgEnterAck:
+                    if (n < 24) break;
+                    EnterAcked?.Invoke(senderTarget);
                     break;
 
                 case WkmProto.MsgMouseRel:

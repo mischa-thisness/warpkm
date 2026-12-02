@@ -43,8 +43,14 @@ func TestHeaderRoundTripAndErrors(t *testing.T) {
 func TestPacketSizesMatchWireSpec(t *testing.T) {
 	var buf [64]byte
 	h := Header{MsgType: MsgHello, Seq: 1, SessionID: 1}
-	if n := encodeHello(buf[:], h, RoleClient, TransportLAN, 1080, 2404, 4); n != 32 {
+	if n := encodeHello(buf[:], h, RoleClient, TransportLAN, 1080, 2404, 4, helloFlags(true)); n != 32 {
 		t.Fatalf("encodeHello size = %d, want 32", n)
+	}
+	if buf[27] != HelloFlagAdvertised|HelloFlagAcceptsControl {
+		t.Fatalf("encodeHello flags = 0x%02x, want 0x81", buf[27])
+	}
+	if n := encodeEnterAck(buf[:], h, 0xA1B2C3D4); n != 24 || binary.LittleEndian.Uint32(buf[20:24]) != 0xA1B2C3D4 {
+		t.Fatalf("encodeEnterAck size = %d payload = 0x%08x, want 24 and 0xa1b2c3d4", n, binary.LittleEndian.Uint32(buf[20:24]))
 	}
 	if n := encodeEdgeEvent(buf[:], h, EdgeBottom, 32768); n != 24 {
 		t.Fatalf("encodeEdgeEvent size = %d, want 24", n)
@@ -86,6 +92,33 @@ func TestMonotonicMouseSeqFilter(t *testing.T) {
 	}
 	if shouldDrop(50000, 1) {
 		t.Fatal("large backwards reset (>10000) should resync and be accepted")
+	}
+}
+
+func TestControlHandOffFlags(t *testing.T) {
+	// Wire values are shared with Swift, C# and Python: keep them fixed.
+	if HelloFlagAcceptsControl != 0x01 || HelloFlagAdvertised != 0x80 || LeaveFlagRejected != 0x01 || MsgEnterAck != 0x0E {
+		t.Fatal("control hand-off wire constants changed")
+	}
+	if helloFlags(true) != 0x81 || helloFlags(false) != 0x80 {
+		t.Fatalf("helloFlags = 0x%02x / 0x%02x, want 0x81 / 0x80", helloFlags(true), helloFlags(false))
+	}
+	cases := []struct {
+		flags         uint8
+		accepts, acks bool
+	}{
+		{0x00, true, false}, // peer from before COR-1: cross as before, no ack expected
+		{0x80, false, true}, // advertises, not accepting (paused, wrong role, busy)
+		{0x81, true, true},  // advertises and accepts
+		{0x01, true, false}, // accept bit without the advertised bit: treated as legacy
+	}
+	for _, c := range cases {
+		if got := peerAcceptsControl(c.flags); got != c.accepts {
+			t.Errorf("peerAcceptsControl(0x%02x) = %v, want %v", c.flags, got, c.accepts)
+		}
+		if got := peerAcksEnter(c.flags); got != c.acks {
+			t.Errorf("peerAcksEnter(0x%02x) = %v, want %v", c.flags, got, c.acks)
+		}
 	}
 }
 

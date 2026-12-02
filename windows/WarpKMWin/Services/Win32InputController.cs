@@ -53,6 +53,12 @@ public sealed class Win32InputController : IDisposable
     private ulong _releasedLocalNs;
     private readonly HashSet<ushort> _heldHostHid = new();
     private readonly Dictionary<WinMouseButtonSlot, ushort[]> _activeMouseComboKeys = new();
+    // ENTER hand-off (COR-1): a peer that advertises control flags must answer ENTER with
+    // ENTER_ACK within EnterAckTimeoutMs, or Windows takes its input back. _enterGeneration ties a
+    // timeout check to the crossing that scheduled it.
+    private const int EnterAckTimeoutMs = 300;
+    private bool _awaitingEnterAck;
+    private ulong _enterGeneration;
 
     // On-demand delta coalescing (zero idle wakeups)
     private double _accumDx;
@@ -152,6 +158,49 @@ public sealed class Win32InputController : IDisposable
         _udp.ClientKeyReceived += HandleClientKey;
         _udp.ClientReleaseAllReceived += HandleClientReleaseAll;
         _udp.PeerRestarted += HandlePeerRestarted;
+        _udp.EnterAcked += HandleEnterAcked;
+        _udp.EnterRejected += HandleEnterRejected;
+        _udp.AcceptsControlProvider = AcceptsControlNow;
+    }
+
+    /// <summary>
+    /// Whether this PC would take an ENTER from the primary peer now; advertised in HELLO flags so
+    /// the peer never crosses onto a PC that would throw its input away (COR-1).
+    /// </summary>
+    private bool AcceptsControlNow()
+    {
+        lock (_lock)
+        {
+            return _enabled && (_role == WarpRole.Client || _role == WarpRole.Dual) && !_controllingRemote;
+        }
+    }
+
+    private void HandleEnterAcked(RemoteTarget target)
+    {
+        lock (_lock)
+        {
+            if (_controllingRemote && _activeRemoteTarget == target) _awaitingEnterAck = false;
+        }
+    }
+
+    // The peer refused our ENTER: that answer arrives within one round trip, so the 80 ms bounce
+    // guard for ordinary LEAVEs does not apply.
+    private void HandleEnterRejected(RemoteTarget target, CrossingEdge remoteEdge, ushort normPos)
+    {
+        ReleaseFromRemote(target, normPos, bypassBounceGuard: true, "refused ENTER");
+    }
+
+    // No ENTER_ACK (and no rejection) arrived for this crossing: the ENTER was lost or the peer is
+    // not taking input, so give Windows its cursor back instead of capturing into the void.
+    private void CheckEnterAck(ulong generation, RemoteTarget target, ushort normPos)
+    {
+        lock (_lock)
+        {
+            if (!_controllingRemote || !_awaitingEnterAck || _enterGeneration != generation || _activeRemoteTarget != target) return;
+        }
+        SystemHelpers.Log($"[host] {target.Label()} did not acknowledge ENTER — releasing to Legion");
+        _udp.MarkNotAccepting(target);
+        ReleaseFromRemote(target, normPos, bypassBounceGuard: true, "unacknowledged ENTER");
     }
 
     public void Start()
@@ -334,11 +383,13 @@ public sealed class Win32InputController : IDisposable
     {
         bool wasCtrl, wasClient;
         RemoteTarget wasTarget;
+        CrossingEdge clientEdge;
         lock (_lock)
         {
             wasCtrl = _controllingRemote;
             wasTarget = _activeRemoteTarget;
             wasClient = _clientControlled;
+            clientEdge = _clientReturnEdge;
             _enabled = cfg.Enabled;
             _role = cfg.Role;
             _edge = cfg.CrossingEdge;
@@ -363,7 +414,12 @@ public sealed class Win32InputController : IDisposable
         if ((!canHost || (wasTarget == RemoteTarget.Pixel && !cfg.PixelEnabled)) && wasCtrl)
             ForceReleaseToLocal();
         if (!canClient && wasClient)
+        {
+            // Paused or switched to Host while controlled: hand control back so the host stops
+            // capturing instead of sending input that is now ignored (COR-1).
             HandleClientReleaseAll();
+            _udp.SendLeave(RemoteTarget.Mac, clientEdge, 32768);
+        }
 
         EnsureHooksMatchState();
     }
@@ -382,7 +438,7 @@ public sealed class Win32InputController : IDisposable
 
     public void JumpToRemoteNow(RemoteTarget target = RemoteTarget.Mac)
     {
-        if (!_udp.IsPeerAlive(target)) return;
+        if (!_udp.IsPeerAlive(target) || !_udp.PeerAcceptsControl(target)) return;
         CrossingEdge edge;
         lock (_lock)
         {
@@ -414,6 +470,7 @@ public sealed class Win32InputController : IDisposable
             wasClient = _clientControlled;
             _controllingRemote = false;
             _controllingRemoteVolatile = false;
+            _awaitingEnterAck = false;
             _accumDx = 0;
             _accumDy = 0;
             _flushScheduled = false;
@@ -536,6 +593,8 @@ public sealed class Win32InputController : IDisposable
         int parkX = _rawInputRegistered ? (outerRight.MaxX - 1) : (int)main.MidX;
         int parkY = _rawInputRegistered ? (outerRight.MaxY - 1) : (int)main.MidY;
         bool syncClip;
+        bool needAck = _udp.PeerAcksEnter(target);
+        ulong generation;
 
         // Pre-warp BEFORE activating capture so SetCursorPos never injects a synthetic jump delta
         SetCursorPos(parkX, parkY);
@@ -545,6 +604,8 @@ public sealed class Win32InputController : IDisposable
             if (_controllingRemote || _clientControlled) return;
             _controllingRemote = true;
             _controllingRemoteVolatile = true;
+            generation = ++_enterGeneration;
+            _awaitingEnterAck = needAck;
             _activeRemoteTarget = target;
             _activeRemoteTargetVolatile = (int)target;
             _activeRemoteEdge = edge;
@@ -571,6 +632,11 @@ public sealed class Win32InputController : IDisposable
         _udp.SetActiveControlTarget(target);
         _udp.SendEnter(target, edge, normPos);
         SystemHelpers.Log($"[host] ENTER -> {target.Label()} edge={edge} norm={normPos}");
+        if (needAck)
+        {
+            _ = Task.Delay(EnterAckTimeoutMs).ContinueWith(
+                _ => CheckEnterAck(generation, target, normPos), TaskScheduler.Default);
+        }
 
         if (syncClip) PushLocalClipboardAsync(target);
         ControllingRemoteChanged?.Invoke(true, target);
@@ -590,12 +656,17 @@ public sealed class Win32InputController : IDisposable
 
     private void HandleRemoteLeave(RemoteTarget fromTarget, CrossingEdge remoteEdge, ushort normPos)
     {
+        ReleaseFromRemote(fromTarget, normPos, bypassBounceGuard: false, "LEAVE");
+    }
+
+    private void ReleaseFromRemote(RemoteTarget fromTarget, ushort normPos, bool bypassBounceGuard, string reason)
+    {
         CrossingEdge hostEdge;
         EdgePortal portal;
         lock (_lock)
         {
             if (!_controllingRemote || _activeRemoteTarget != fromTarget) return;
-            if (WkmProto.MonotonicNowNs() - _enteredRemoteNs < 80_000_000UL) return;
+            if (!bypassBounceGuard && WkmProto.MonotonicNowNs() - _enteredRemoteNs < 80_000_000UL) return;
             hostEdge = _activeRemoteEdge;
             portal = fromTarget == RemoteTarget.Pixel ? _pixelPortal : _macPortal;
         }
@@ -603,7 +674,7 @@ public sealed class Win32InputController : IDisposable
         var d = OuterDisplayMetrics(hostEdge);
         double hostFrac = portal.RemoteToHostFrac(normPos);
         var (rx, ry) = DisplayEdgePoint(d, hostEdge, hostFrac, 20);
-        SystemHelpers.Log($"[host] LEAVE from {fromTarget.Label()} back to Legion pos=({rx},{ry}) frac={hostFrac:0.00}");
+        SystemHelpers.Log($"[host] {reason} from {fromTarget.Label()} back to Legion pos=({rx},{ry}) frac={hostFrac:0.00}");
         ForceReleaseToLocal((rx, ry));
     }
 
@@ -1160,8 +1231,9 @@ public sealed class Win32InputController : IDisposable
                                 double pushAmt = 0;
                                 ushort norm = 32768;
 
+                                // Cross only to a peer that is alive and says it takes control (COR-1).
                                 var macCheck = CheckHostEdge(info.Pt, prevX, prevY, hasPrev, macEdge, macPortal, union);
-                                if (macCheck.Hit && _udp.IsPeerAlive(RemoteTarget.Mac))
+                                if (macCheck.Hit && _udp.IsPeerAlive(RemoteTarget.Mac) && _udp.PeerAcceptsControl(RemoteTarget.Mac))
                                 {
                                     matchedTarget = RemoteTarget.Mac;
                                     matchedEdge = macEdge;
@@ -1171,7 +1243,7 @@ public sealed class Win32InputController : IDisposable
                                 else if (pxEnabled && pxEdge.HasValue)
                                 {
                                     var pxCheck = CheckHostEdge(info.Pt, prevX, prevY, hasPrev, pxEdge.Value, pxPortal, union);
-                                    if (pxCheck.Hit && _udp.IsPeerAlive(RemoteTarget.Pixel))
+                                    if (pxCheck.Hit && _udp.IsPeerAlive(RemoteTarget.Pixel) && _udp.PeerAcceptsControl(RemoteTarget.Pixel))
                                     {
                                         matchedTarget = RemoteTarget.Pixel;
                                         matchedEdge = pxEdge.Value;
@@ -1429,14 +1501,25 @@ public sealed class Win32InputController : IDisposable
     {
         CrossingEdge ourEdge = hostEdge.Opposite();
         EdgePortal portal;
+        bool canClient, alreadyControlled;
         lock (_lock)
         {
-            bool canClient = _enabled && (_role == WarpRole.Client || _role == WarpRole.Dual) && !_controllingRemote;
-            if (!canClient) return;
-
-            if (_clientControlled && _clientReturnEdge == ourEdge && (DateTime.UtcNow - _clientEnteredUtc).TotalMilliseconds < 120)
-                return;
+            canClient = _enabled && (_role == WarpRole.Client || _role == WarpRole.Dual) && !_controllingRemote;
+            alreadyControlled = canClient && _clientControlled && _clientReturnEdge == ourEdge
+                && (DateTime.UtcNow - _clientEnteredUtc).TotalMilliseconds < 120;
             portal = _macPortal;
+        }
+        if (!canClient)
+        {
+            // Refuse out loud so the host releases at once instead of capturing into the void (COR-1).
+            SystemHelpers.Log("[client] ENTER refused: paused, Host-only role, or controlling another peer");
+            _udp.SendEnterReject(ourEdge, normPos);
+            return;
+        }
+        if (alreadyControlled)
+        {
+            _udp.SendEnterAck(); // already controlled by this host: the session stands
+            return;
         }
 
         RefreshCachedDisplays();
@@ -1468,6 +1551,7 @@ public sealed class Win32InputController : IDisposable
             _stuckMoves = 0;
             _stuckStartNs = 0;
         }
+        _udp.SendEnterAck();
         SystemHelpers.Log($"[client] ENTER hostEdge={hostEdge} -> ourEdge={ourEdge} pos=({ex},{ey}) frac={hostFrac:0.00} disp={outer.W}x{outer.H}");
         ControlledByRemoteChanged?.Invoke(true);
     }

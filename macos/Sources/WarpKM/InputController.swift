@@ -51,6 +51,12 @@ final class InputController {
     private var warpExpectedDX: Double = 0
     private var warpExpectedDY: Double = 0
     private var warpSpikeConsumed: Bool = true
+    // ENTER hand-off (COR-1): a peer that advertises control flags must answer ENTER with
+    // ENTER_ACK within enterAckTimeout, or the Mac takes its input back. enterGeneration ties a
+    // timeout check to the crossing that scheduled it.
+    private static let enterAckTimeout: DispatchTimeInterval = .milliseconds(300)
+    private var awaitingEnterAck: Bool = false
+    private var enterGeneration: UInt64 = 0
     private var lastClipSentByTarget: [RemoteTarget: String] = [:]
     // Remote clipboard text (SEC-8) is accepted only from the peer of a current control session, or
     // of one that ended less than clipboardSessionGraceNs ago, at most once per
@@ -153,6 +159,31 @@ final class InputController {
         udp.onClientReleaseAll = { [weak self] in
             self?.handleClientReleaseAll()
         }
+        udp.onEnterAcked = { [weak self] target in
+            self?.handleEnterAcked(from: target)
+        }
+        udp.onEnterRejected = { [weak self] target, remoteEdge, normPos in
+            self?.handleRemoteLeave(from: target, remoteEdge: remoteEdge, normPos: normPos, rejected: true)
+        }
+        udp.acceptsControlProvider = { [weak self] in
+            self?.acceptsControlNow() ?? false
+        }
+    }
+
+    /// Whether this Mac would take an ENTER from the primary peer now; advertised in HELLO flags
+    /// so the peer never crosses onto a Mac that would throw its input away (COR-1).
+    private func acceptsControlNow() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return enabled && (role == .macClient || role == .dual) && !controllingRemote
+    }
+
+    private func handleEnterAcked(from target: RemoteTarget) {
+        lock.lock()
+        if controllingRemote && activeRemoteTarget == target {
+            awaitingEnterAck = false
+        }
+        lock.unlock()
     }
 
     private func handlePeerRestarted(_ target: RemoteTarget) {
@@ -208,6 +239,7 @@ final class InputController {
         let wasControlling = controllingRemote
         let wasTarget = activeRemoteTarget
         let wasClient = clientControlled
+        let clientEdge = clientReturnEdge
         self.enabled = enabled
         self.role = role
         self.edge = edge
@@ -230,7 +262,10 @@ final class InputController {
             forceReleaseToLocal()
         }
         if !canClient && wasClient {
+            // Paused or switched to Host while controlled: hand control back so the host stops
+            // capturing instead of sending input that is now ignored (COR-1).
             handleClientReleaseAll()
+            udp.sendLeave(target: .legion, edge: clientEdge, normPos: 32768)
         }
     }
 
@@ -325,7 +360,7 @@ final class InputController {
     }
 
     func jumpToRemoteNow(target: RemoteTarget = .legion) {
-        guard udp.isPeerAlive(target: target) else { return }
+        guard udp.isPeerAlive(target: target), udp.peerAcceptsControl(target: target) else { return }
         lock.lock()
         let isEnabled = enabled
         let curRole = role
@@ -353,6 +388,7 @@ final class InputController {
         let wasHidden = cursorHidden
         let wasClient = clientControlled
         controllingRemote = false
+        awaitingEnterAck = false
         cursorHidden = false
         accumDX = 0
         accumDY = 0
@@ -663,6 +699,7 @@ final class InputController {
         let mainRect = CGDisplayBounds(CGMainDisplayID())
         let safeAnchor = CGPoint(x: mainRect.midX, y: mainRect.midY)
         let preWarpLoc = crossingLocation ?? CGEvent(source: nil)?.location ?? safeAnchor
+        let needAck = udp.peerAcksEnter(target: target)
 
         lock.lock()
         if controllingRemote || clientControlled {
@@ -693,6 +730,9 @@ final class InputController {
             return
         }
         controllingRemote = true
+        enterGeneration &+= 1
+        let generation = enterGeneration
+        awaitingEnterAck = needAck
         activeRemoteTarget = target
         activeRemoteEdge = edge
         cursorHidden = true
@@ -726,6 +766,11 @@ final class InputController {
 
         udp.setActiveControlTarget(target)
         udp.sendEnter(target: target, edge: edge, normPos: normPos)
+        if needAck {
+            flushQueue.asyncAfter(deadline: .now() + Self.enterAckTimeout) { [weak self] in
+                self?.checkEnterAck(generation: generation, target: target, restorePoint: preWarpLoc)
+            }
+        }
         updateSafetyTimerCadence(fast: true)
 
         if syncClip {
@@ -733,6 +778,18 @@ final class InputController {
         }
 
         onControlStateChanged?(true, target)
+    }
+
+    /// No ENTER_ACK (and no rejection) arrived for this crossing: the ENTER was lost or the peer
+    /// is not taking input, so give the Mac its cursor back instead of capturing into the void.
+    private func checkEnterAck(generation: UInt64, target: RemoteTarget, restorePoint: CGPoint) {
+        lock.lock()
+        let unanswered = controllingRemote && awaitingEnterAck && enterGeneration == generation && activeRemoteTarget == target
+        lock.unlock()
+        guard unanswered else { return }
+        WarpLog.write("[host] \(target.label) did not acknowledge ENTER — releasing to Mac")
+        udp.markNotAccepting(target: target)
+        forceReleaseToLocal(restorePoint: restorePoint)
     }
 
     static func readLocalClipboardText() -> String {
@@ -775,13 +832,15 @@ final class InputController {
         }
     }
 
-    private func handleRemoteLeave(from target: RemoteTarget, remoteEdge: CrossingEdge, normPos: UInt16) {
+    /// rejected: the peer refused our ENTER (COR-1); that answer comes back within one round trip,
+    /// so the 80 ms bounce guard for ordinary LEAVEs does not apply.
+    private func handleRemoteLeave(from target: RemoteTarget, remoteEdge: CrossingEdge, normPos: UInt16, rejected: Bool = false) {
         lock.lock()
         guard controllingRemote && activeRemoteTarget == target else {
             lock.unlock()
             return
         }
-        if monotonicNowNs() &- enteredRemoteNs < 80_000_000 {
+        if !rejected && monotonicNowNs() &- enteredRemoteNs < 80_000_000 {
             lock.unlock()
             return
         }
@@ -1119,13 +1178,14 @@ final class InputController {
         var pushAmt = 0.0
         var norm: UInt16 = 32768
 
+        // Cross only to a peer that is alive and says it takes control (COR-1).
         let legionCheck = checkEdge(curEdge, portal: curLegionPortal)
-        if legionCheck.hit && udp.isPeerAlive(target: .legion) {
+        if legionCheck.hit && udp.isPeerAlive(target: .legion) && udp.peerAcceptsControl(target: .legion) {
             matchedTarget = .legion; matchedEdge = curEdge; pushAmt = legionCheck.push; norm = legionCheck.norm
         } else if pxEnabled, let pEdge = pxEdge {
             // Works on any distinct edge, AND even on a shared edge when portals don't overlap!
             let pixelCheck = checkEdge(pEdge, portal: curPixelPortal)
-            if pixelCheck.hit && udp.isPeerAlive(target: .pixel) {
+            if pixelCheck.hit && udp.isPeerAlive(target: .pixel) && udp.peerAcceptsControl(target: .pixel) {
                 matchedTarget = .pixel; matchedEdge = pEdge; pushAmt = pixelCheck.push; norm = pixelCheck.norm
             }
         }
@@ -1507,12 +1567,19 @@ final class InputController {
         let now = monotonicNowNs()
         lock.lock()
         let canClient = enabled && (role == .macClient || role == .dual) && !controllingRemote
-        guard canClient else { lock.unlock(); return }
-
         let ourEdge = hostEdge.opposite
+        guard canClient else {
+            lock.unlock()
+            // Refuse out loud so the host releases at once instead of capturing into the void (COR-1).
+            WarpLog.write("[client] ENTER refused: paused, Host-only role, or controlling another peer")
+            udp.sendEnterReject(ourEdge: ourEdge, normPos: normPos)
+            return
+        }
+
         // Deduplicate 3x redundant Wi-Fi ENTER copies
         if clientControlled && clientReturnEdge == ourEdge && (now &- clientEnteredNs) < 120_000_000 {
             lock.unlock()
+            udp.sendEnterAck() // already controlled by this host: the session stands
             return
         }
 
@@ -1545,6 +1612,7 @@ final class InputController {
         clientModifierFlags = []
         lock.unlock()
 
+        udp.sendEnterAck()
         CGAssociateMouseAndMouseCursorPosition(1)
         CGWarpMouseCursorPosition(pt)
         CGDisplayShowCursor(CGMainDisplayID())

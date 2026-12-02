@@ -84,6 +84,17 @@ MSG_PING = 0x0A
 MSG_PONG = 0x0B
 MSG_CLIPBOARD_TEXT = 0x0C
 MSG_ROLE_SYNC = 0x0D
+MSG_ENTER_ACK = 0x0E
+
+# Control hand-off (COR-1), shared with peer/protocol.go, Protocol.swift and WkmProtocol.cs.
+# HELLO / HELLO_ACK byte 27 carries flags: HELLO_FLAG_ADVERTISED says the sender fills in the other
+# bits (older peers send 0), HELLO_FLAG_ACCEPTS_CONTROL says it would take an ENTER now. A client
+# that advertises answers each accepted ENTER with ENTER_ACK (payload: the ENTER's seq, u32) and
+# each refused one with a LEAVE carrying LEAVE_FLAG_REJECTED in byte 21. This standalone engine
+# sends ENTER only from the switch tool and never hosts a capture session, so it needs no ack wait.
+HELLO_FLAG_ACCEPTS_CONTROL = 0x01
+HELLO_FLAG_ADVERTISED = 0x80
+LEAVE_FLAG_REJECTED = 0x01
 
 EDGE_MAP = {"left": 0, "right": 1, "top": 2, "bottom": 3}
 BTN_MAP = {"left": 0, "right": 1, "middle": 2, "x1": 3, "back": 3, "x2": 4, "forward": 4}
