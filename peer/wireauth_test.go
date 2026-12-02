@@ -4,6 +4,7 @@ import (
 	"encoding/hex"
 	"net"
 	"testing"
+	"time"
 )
 
 // Shared cross-language vector: the same bytes are asserted by mcp/warpkm_mcp.py --self-test
@@ -188,6 +189,42 @@ func TestAgentDropsDatagramsFromThisMachine(t *testing.T) {
 		if _, ok := a.admitPacket(append([]byte(nil), pkt...), src, vectorWallMs); !ok {
 			t.Fatalf("datagram from %v was dropped although WARPKM_ALLOW_LOCAL_PEERS is set", src)
 		}
+	}
+}
+
+func TestRoleSyncNeedsOptInAndAuthentication(t *testing.T) {
+	key, _ := vectorKeyAndPacket()
+	peer := &net.UDPAddr{IP: net.IPv4(192, 0, 2, 10), Port: DefaultPort}
+	a := &Agent{}
+	a.setAllowedPeers([]PeerEndpoint{{Addr: peer, Tag: TransportLAN}})
+	a.role.Store(uint32(RoleClient))
+	roleSync := func(seq uint32, role, edge uint8) []byte {
+		buf := make([]byte, 22)
+		encodeHeader(buf, Header{MsgType: MsgRoleSync, Seq: seq, SessionID: 0x1234})
+		buf[20], buf[21] = role, edge
+		return buf
+	}
+	defer setPairingKey(nil)
+
+	setPairingKey(nil)
+	a.allowRemoteRole = true
+	a.handlePacket(roleSync(1, RoleHost, EdgeRight), peer)
+	if a.role.Load() != uint32(RoleClient) {
+		t.Fatalf("unauthenticated ROLE_SYNC switched the role")
+	}
+
+	setPairingKey(key)
+	a.allowRemoteRole = false
+	a.handlePacket(sealPacket(roleSync(2, RoleHost, EdgeRight), key, time.Now().UnixMilli()), peer)
+	if a.role.Load() != uint32(RoleClient) {
+		t.Fatalf("ROLE_SYNC switched the role without -allow-remote-role")
+	}
+
+	a.allowRemoteRole = true
+	a.handlePacket(sealPacket(roleSync(3, 7, EdgeRight), key, time.Now().UnixMilli()), peer)
+	a.handlePacket(sealPacket(roleSync(4, RoleHost, 9), key, time.Now().UnixMilli()), peer)
+	if a.role.Load() != uint32(RoleClient) {
+		t.Fatalf("ROLE_SYNC with an invalid role or edge byte was applied")
 	}
 }
 

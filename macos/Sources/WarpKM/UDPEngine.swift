@@ -1016,6 +1016,7 @@ final class UDPEngine {
                 let session = UInt32(buf[16]) | (UInt32(buf[17]) << 8) | (UInt32(buf[18]) << 16) | (UInt32(buf[19]) << 24)
                 if !replayGuard.accept(session: session, seq: seqNo, nowMs: nowMs) { continue }
             }
+            let authenticated = key != nil
 
             buf.withUnsafeBufferPointer { bp in
                 guard let ptr = bp.baseAddress else { return }
@@ -1337,8 +1338,14 @@ final class UDPEngine {
                     }
                     self.lastLegionRxDate = now
                     self.stateLock.unlock()
+                    // A role change rewrites and persists local settings, so it is taken only from an
+                    // authenticated primary peer (PairingSecret set) and only with valid values (SEC-7).
+                    guard authenticated else {
+                        self.noteDrop(senderAddr, reason: "ROLE_SYNC ignored: remote role changes need a PairingSecret")
+                        return
+                    }
+                    guard ptr[20] <= HostRole.dual.wireByte, let e = CrossingEdge(rawValue: ptr[21]) else { return }
                     let r = HostRole.fromWire(ptr[20])
-                    let e = CrossingEdge(rawValue: ptr[21]) ?? .left
                     self.onRoleSyncReceived?(r, e)
 
                 default:

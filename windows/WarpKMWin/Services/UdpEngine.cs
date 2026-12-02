@@ -1339,10 +1339,16 @@ public sealed class UdpEngine : IDisposable
                     break;
 
                 case WkmProto.MsgRoleSync:
-                    if (n >= 22 && !isPixelSender)
+                    if (n < 22 || isPixelSender) break;
+                    // A role change rewrites and persists local settings, so it is taken only from an
+                    // authenticated primary peer (PairingSecret set) and only with valid values (SEC-7).
+                    if (pairingKey == null)
                     {
-                        RoleSyncReceived?.Invoke(WkmProto.RoleFromWire(span[20]), (CrossingEdge)span[21]);
+                        NoteDrop(rxAddr, "ROLE_SYNC ignored: remote role changes need a PairingSecret");
+                        break;
                     }
+                    if (span[20] > WarpRole.Dual.ToWireByte() || span[21] > (byte)CrossingEdge.Bottom) break;
+                    RoleSyncReceived?.Invoke(WkmProto.RoleFromWire(span[20]), (CrossingEdge)span[21]);
                     break;
             }
         }

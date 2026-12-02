@@ -48,6 +48,9 @@ type Agent struct {
 	// this machine. localAddrs holds this machine's IPv4 addresses; the beacon loop refreshes it.
 	allowLocalPeers bool
 	localAddrs      atomic.Pointer[map[[4]byte]struct{}]
+	// allowRemoteRole (-allow-remote-role) lets an authenticated peer switch this daemon between
+	// client and host with ROLE_SYNC. Off by default: host mode installs global input hooks.
+	allowRemoteRole bool
 
 	mu                   sync.Mutex
 	activePeer           *net.UDPAddr
@@ -655,10 +658,19 @@ func (a *Agent) handlePacket(raw []byte, src *net.UDPAddr) {
 		}
 
 	case MsgRoleSync:
-		// Peer tells us what role WE should adopt (0=Client, 1=Host) and crossing edge
+		// Peer tells us what role WE should adopt (0=Client, 1=Host) and crossing edge.
+		// Host mode installs global hooks that forward local input to the peer, so a role
+		// change is accepted only with -allow-remote-role and from an authenticated peer (SEC-7).
 		if len(data) >= 22 {
+			if !a.allowRemoteRole || len(currentPairingKey()) == 0 {
+				a.noteDrop(src, "ROLE_SYNC ignored: needs -allow-remote-role and a PairingSecret", recvStart)
+				return
+			}
 			newRole := data[20]
 			newEdge := data[21]
+			if newRole > RoleHost || newEdge > EdgeBottom {
+				return
+			}
 			oldRole := uint8(a.role.Swap(uint32(newRole)))
 			if newRole == RoleHost {
 				a.mu.Lock()
@@ -726,6 +738,17 @@ func (a *Agent) enableHostMode(edge uint8) {
 				MsgType: MsgKey, Seq: a.nextSeq(), TimestampNs: uint64(time.Now().UnixNano()), SessionID: a.sessionID,
 			}, hid, down, 0)
 			a.sendTo(dst, buf[:n])
+		},
+		// The local panic chord ended capture: make the peer release everything it holds.
+		onRelease: func() {
+			a.mu.Lock()
+			dst := a.activePeer
+			a.mu.Unlock()
+			var buf [HeaderSize]byte
+			encodeHeader(buf[:], Header{
+				MsgType: MsgReleaseAll, Seq: a.nextSeq(), TimestampNs: uint64(time.Now().UnixNano()), SessionID: a.sessionID,
+			})
+			a.sendTo(dst, buf[:])
 		},
 	})
 }
@@ -826,6 +849,7 @@ func main() {
 	mcpStdioFlag := flag.Bool("mcp-stdio", false, "Run as stdio MCP JSON-RPC 2.0 server (zero dependencies)")
 	mcpConfigFlag := flag.String("mcp-config", "", "Print MCP client JSON config snippet (http|stdio|claude|cursor|antigravity|codex|vscode) and exit")
 	secretFileFlag := flag.String("pairing-secret-file", "", "File holding the 64-hex-digit PairingSecret (overrides WARPKM_PAIRING_SECRET and config.json)")
+	allowRemoteRoleFlag := flag.Bool("allow-remote-role", false, "Let a peer switch this daemon between client and host with ROLE_SYNC (requires a PairingSecret)")
 	flag.Parse()
 
 	if *cfgFlag != "" {
@@ -891,6 +915,10 @@ func main() {
 		cfgPath:   cfgPath,
 	}
 	agent.setAllowedPeers(eps)
+	agent.allowRemoteRole = *allowRemoteRoleFlag
+	if agent.allowRemoteRole && len(currentPairingKey()) == 0 {
+		log.Printf("[auth] -allow-remote-role has no effect without a PairingSecret: ROLE_SYNC is ignored")
+	}
 	agent.allowLocalPeers = allowLocalPeersFromEnv()
 	agent.refreshLocalAddrs()
 	if agent.allowLocalPeers {

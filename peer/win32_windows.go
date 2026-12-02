@@ -540,6 +540,9 @@ type hostEventHandler struct {
 	onBtn   func(btn uint8, down bool)
 	onWheel func(dx, dy int16)
 	onKey   func(hid uint16, down bool)
+
+	// onRelease runs when the local panic chord ends capture (Windows host mode only).
+	onRelease func()
 }
 
 var winVKToHID = map[uint32]uint16{}
@@ -675,6 +678,9 @@ func startHostCapture(edge uint8, cb hostEventHandler) {
 			return r
 		})
 
+		// Physical modifier state for the panic chord. Keys swallowed while capturing never
+		// reach GetAsyncKeyState, so the hook tracks them itself (this thread only).
+		heldMods := map[uint32]bool{}
 		kbdCB := syscall.NewCallback(func(nCode int32, wParam uintptr, lParam uintptr) uintptr {
 			if nCode >= 0 {
 				info := (*kbdllHookStruct)(unsafe.Pointer(lParam))
@@ -683,8 +689,27 @@ func startHostCapture(edge uint8, cb hostEventHandler) {
 					capturing := winHostCapturing
 					hcb := winHostCallbacks
 					winHostMu.Unlock()
+					down := (wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN)
+					switch info.VkCode {
+					case 0x11, 0xA2, 0xA3, 0x12, 0xA4, 0xA5, 0x5B, 0x5C: // Ctrl, Alt, Win (generic, left, right)
+						heldMods[info.VkCode] = down
+					}
+					// Panic chord Ctrl+Alt+Win+Esc always hands input back to this machine, even
+					// when the peer has gone away (SEC-7).
+					if capturing && down && info.VkCode == 0x1B &&
+						(heldMods[0x11] || heldMods[0xA2] || heldMods[0xA3]) &&
+						(heldMods[0x12] || heldMods[0xA4] || heldMods[0xA5]) &&
+						(heldMods[0x5B] || heldMods[0x5C]) {
+						winHostMu.Lock()
+						winHostCapturing = false
+						winHostMu.Unlock()
+						log.Printf("[host] Panic unlock (Ctrl+Alt+Win+Esc): capture released")
+						if hcb.onRelease != nil {
+							hcb.onRelease()
+						}
+						return 1
+					}
 					if capturing {
-						down := (wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN)
 						if hid, ok := winVKToHID[info.VkCode]; ok && hcb.onKey != nil {
 							hcb.onKey(hid, down)
 						}

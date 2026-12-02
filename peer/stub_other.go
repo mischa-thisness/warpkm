@@ -14,6 +14,9 @@ type hostEventHandler struct {
 	onBtn   func(btn uint8, down bool)
 	onWheel func(dx, dy int16)
 	onKey   func(hid uint16, down bool)
+
+	// onRelease runs when the local panic chord ends capture (Windows host mode only).
+	onRelease func()
 }
 
 func platformOSCode() uint8                      { return 3 } // Linux
