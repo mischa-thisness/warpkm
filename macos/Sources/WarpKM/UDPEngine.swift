@@ -582,7 +582,7 @@ final class UDPEngine {
 
     func sendClipboardToIP(_ ip: String, port: UInt16 = WKMProto.defaultPort, text: String) {
         guard !ip.isEmpty, !text.isEmpty else { return }
-        let utf8 = utf8PrefixSafe(text, maxBytes: 1350)
+        let utf8 = UDPEngine.utf8PrefixSafe(text, maxBytes: UDPEngine.maxClipboardBytes)
         guard !utf8.isEmpty, let addr = makeSockAddr(ip: ip, port: port) else { return }
         var pkt = [UInt8](repeating: 0, count: WKMProto.headerSize + utf8.count)
         encodeHeader(&pkt, type: WKMProto.msgClipboardText)
@@ -702,7 +702,8 @@ final class UDPEngine {
         }
     }
 
-    private func utf8PrefixSafe(_ text: String, maxBytes: Int) -> [UInt8] {
+    /// Longest UTF-8 prefix of `text` within `maxBytes` that does not split a character (spec/wkm1.md).
+    static func utf8PrefixSafe(_ text: String, maxBytes: Int) -> [UInt8] {
         let bytes = Array(text.utf8)
         if bytes.count <= maxBytes { return bytes }
         var end = maxBytes
@@ -711,6 +712,8 @@ final class UDPEngine {
         }
         return Array(bytes[0..<end])
     }
+
+    static let maxClipboardBytes = 1350
 
     private func firstNonEmpty(_ candidates: String?...) -> String? {
         for c in candidates {
@@ -721,7 +724,7 @@ final class UDPEngine {
 
     func sendClipboardText(_ text: String, target: RemoteTarget? = nil) {
         guard !text.isEmpty else { return }
-        let utf8 = utf8PrefixSafe(text, maxBytes: 1350)
+        let utf8 = UDPEngine.utf8PrefixSafe(text, maxBytes: UDPEngine.maxClipboardBytes)
         guard !utf8.isEmpty else { return }
         var pkt = [UInt8](repeating: 0, count: WKMProto.headerSize + utf8.count)
         encodeHeader(&pkt, type: WKMProto.msgClipboardText)

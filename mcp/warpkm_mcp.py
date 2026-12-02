@@ -2212,6 +2212,44 @@ def run_self_test() -> int:
                 and wkm_open(vec_sealed, None) is None
                 and wkm_open(vec_plain, None) == vec_plain,
             )
+            # 0c. Language-neutral WKM1 vectors (spec/wkm1-vectors.json, shared with the Go and Swift tests)
+            spec_vectors = Path(__file__).resolve().parent.parent / "spec" / "wkm1-vectors.json"
+            if spec_vectors.is_file():
+                sv = json.loads(spec_vectors.read_text(encoding="utf-8"))
+                const = sv["constants"]
+                check(
+                    "WKM1 constants match spec/wkm1-vectors.json",
+                    (const["magic"], const["version"], const["version_sealed"], const["header_size"], const["default_port"],
+                     const["sealed_trailer_size"], const["sealed_max_skew_ms"])
+                    == (WKM_MAGIC, WKM_VERSION, WKM_VERSION_AUTH, WKM_HEADER_SIZE, WKM_DEFAULT_PORT, WKM_AUTH_TRAILER_SIZE, WKM_AUTH_MAX_SKEW_MS)
+                    and const["message_types"]["CLIPBOARD_TEXT"] == MSG_CLIPBOARD_TEXT and const["message_types"]["ENTER_ACK"] == MSG_ENTER_ACK,
+                    const,
+                )
+                bad_headers = []
+                for m in sv["messages"]:
+                    f = m["fields"]
+                    wire = bytes.fromhex(m["hex"])
+                    if wire[:WKM_HEADER_SIZE] != wkm_encode_header(m["type_code"], f["seq"], f["timestamp_ns"], f["session_id"]) \
+                            or wkm_decode_header(wire) != (m["type_code"], f["seq"], f["timestamp_ns"], f["session_id"]):
+                        bad_headers.append(m["name"])
+                bad_headers += [c["name"] for c in sv["header_errors"] if wkm_decode_header(bytes.fromhex(c["hex"])) is not None]
+                check("WKM1 header encode/decode matches every spec vector", not bad_headers, bad_headers)
+                sk = bytes.fromhex(sv["sealed"]["key_hex"])
+                keys = {"vector": sk, "zero": bytes(32), "none": None}
+                wall = sv["sealed"]["wall_ms"]
+                bad_sealed = [
+                    c["name"] for c in sv["sealed"]["cases"]
+                    if wkm_seal(bytes.fromhex(c["plain_hex"]), sk, wall, bytes.fromhex(sv["sealed"]["nonce_hex"])).hex() != c["sealed_hex"]
+                    or wkm_open(bytes.fromhex(c["sealed_hex"]), sk, wall) != bytes.fromhex(c["plain_hex"])
+                ]
+                bad_sealed += [c["name"] for c in sv["sealed"]["open_ok"] if wkm_open(bytes.fromhex(c["hex"]), keys[c["key"]], c["now_ms"]) != bytes.fromhex(c["plain_hex"])]
+                bad_sealed += [c["name"] for c in sv["sealed"]["open_errors"] if wkm_open(bytes.fromhex(c["hex"]), keys[c["key"]], c["now_ms"]) is not None]
+                check("WKM1 sealed framing matches every spec vector", not bad_sealed, bad_sealed)
+                bad_clip = [c["name"] for c in sv["clipboard_truncation"] if len(utf8_safe_prefix(c["text"], c["max_bytes"])) != c["prefix_len"]]
+                check("CLIPBOARD_TEXT UTF-8 truncation matches the spec vectors", not bad_clip, bad_clip)
+            else:
+                print("[SKIP] spec/wkm1-vectors.json not found next to this script (installed copy)")
+
             bad_secret = False
             try:
                 parse_pairing_secret("abc123")

@@ -10,6 +10,10 @@ const (
 	ProtoVersion uint8  = 1
 	HeaderSize          = 20
 	DefaultPort         = 48890
+
+	// MaxClipboardBytes caps a CLIPBOARD_TEXT payload; longer text is cut at a UTF-8
+	// character boundary (spec/wkm1.md, CLIPBOARD_TEXT).
+	MaxClipboardBytes = 1350
 )
 
 // Message types
@@ -212,6 +216,19 @@ func encodePong(buf []byte, h Header, benchID uint32, clientSendNs uint64, peerP
 	binary.LittleEndian.PutUint64(buf[24:32], clientSendNs)
 	binary.LittleEndian.PutUint32(buf[32:36], peerProcUs)
 	return 36
+}
+
+// utf8SafePrefix returns the longest prefix of b that is at most limit bytes long and does not
+// end inside a multi-byte UTF-8 character.
+func utf8SafePrefix(b []byte, limit int) []byte {
+	if len(b) <= limit {
+		return b
+	}
+	end := limit
+	for end > 0 && b[end]&0xC0 == 0x80 {
+		end--
+	}
+	return b[:end]
 }
 
 func oppositeEdge(edge uint8) uint8 {

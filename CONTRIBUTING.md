@@ -10,7 +10,7 @@ Before submitting a pull request, please verify:
    - Never commit personal hostnames, private LAN/Tailscale IPs, device serials, emails, local home paths, or tokens.
    - Use RFC 5737 / RFC 6598 documentation addresses (`192.168.1.20`, `100.64.0.20`) and generic node names (`studio-mac`, `desk-pc`, `phone-peer`) in examples and docs.
 2. **Preserve `WKM1` Wire Compatibility:**
-   - All changes to `WKM1` binary packets must keep macOS (`Protocol.swift` / `UDPEngine.swift`), Windows (`WkmProtocol.cs` / `UdpEngine.cs`), Go (`peer/protocol.go` / `peer/main.go`), and Python (`mcp/warpkm_mcp.py`) byte-for-byte compatible.
+   - [`spec/wkm1.md`](spec/wkm1.md) is the wire protocol; `spec/wkm1-vectors.json` holds its byte-exact test vectors. Change the spec first, then `tools/wkm1_vectors.py`, run `python3 tools/wkm1_vectors.py --write`, and make every implementation pass again: macOS (`Protocol.swift` / `UDPEngine.swift`, `SpecVectorTests.swift`), Windows (`WkmProtocol.cs` / `UdpEngine.cs`), Go (`peer/protocol.go` / `peer/main.go`, `spec_vectors_test.go`), and Python (`mcp/warpkm_mcp.py --self-test`). Never edit the vectors file by hand; `tools/dev.py check` rejects it.
 3. **Preserve MCP / REST / Guardrail Parity:**
    - Any new MCP tool, resource, or guardrail must enforce loopback-only defaults, browser `Origin:` rejection (`403`), `Cache-Control: no-store`, secret redaction, and opt-in safety gates across all servers.
 4. **Run Local Build & Tests** with the same entry point CI uses (`python` instead of `python3` on Windows). Toolchains: .NET 10 SDK (Windows app), Go 1.26+ (peer), Python 3.11+ (MCP bridge), Xcode Command Line Tools (macOS app):

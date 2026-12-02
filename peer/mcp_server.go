@@ -780,11 +780,8 @@ func (s *MCPServer) executeTool(name string, args map[string]any) (bool, map[str
 		if getArgBool(args, "set_local", false) {
 			setClipboardText(txt)
 		}
+		clipBytes := utf8SafePrefix([]byte(txt), MaxClipboardBytes)
 		sendClip := func(ip string, port int) {
-			clipBytes := []byte(txt)
-			if len(clipBytes) > 1350 {
-				clipBytes = clipBytes[:1350]
-			}
 			_ = sendStandaloneUDPPacket(ip, port, func(sid uint32) []byte {
 				pkt := make([]byte, HeaderSize+len(clipBytes))
 				encodeHeader(pkt, Header{MsgType: MsgClipboardText, Seq: 1, TimestampNs: uint64(time.Now().UnixNano()), SessionID: sid})
@@ -802,7 +799,7 @@ func (s *MCPServer) executeTool(name string, args map[string]any) (bool, map[str
 				return false, map[string]any{"ok": false, "error": "unknown_or_unrouted_peer", "peer": peer}
 			}
 			sendClip(ip, port)
-			return true, map[string]any{"ok": true, "action": action, "peer": peerName, "ip": ip, "bytes_utf8": minInt(len(txt), 1350)}
+			return true, map[string]any{"ok": true, "action": action, "peer": peerName, "ip": ip, "bytes_utf8": len(clipBytes)}
 		}
 		if action == "sync_all" {
 			var pushed []string
@@ -830,7 +827,7 @@ func (s *MCPServer) executeTool(name string, args map[string]any) (bool, map[str
 					pushed = append(pushed, firstNonEmptyStr(ep.Name, ep.ID))
 				}
 			}
-			return true, map[string]any{"ok": true, "action": "sync_all", "peers_pushed": pushed, "bytes_utf8": minInt(len(txt), 1350)}
+			return true, map[string]any{"ok": true, "action": "sync_all", "peers_pushed": pushed, "bytes_utf8": len(clipBytes)}
 		}
 		return false, map[string]any{"ok": false, "error": "unknown_action", "action": action}
 
@@ -1909,13 +1906,6 @@ func firstNonEmptyStr(vals ...string) string {
 		}
 	}
 	return ""
-}
-
-func minInt(a, b int) int {
-	if a < b {
-		return a
-	}
-	return b
 }
 
 func goKeyNameToHID(raw string) (uint16, bool) {

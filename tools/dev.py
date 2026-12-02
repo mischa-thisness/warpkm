@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """One entry point for WarpKM's checks, tests and builds. CI runs exactly these commands.
 
-    python3 tools/dev.py check    # static checks: go vet, Python syntax, example config, hygiene scan
+    python3 tools/dev.py check    # static checks: go vet, Python syntax, WKM1 vectors, example config, hygiene scan
     python3 tools/dev.py test     # go test -race, Python MCP self-test, swift test, dotnet test
     python3 tools/dev.py build    # every artifact, into dist/ and bin/ only (nothing is installed)
     python3 tools/dev.py all      # check + test + build
@@ -48,6 +48,7 @@ PEER = ROOT / "peer"
 MACOS = ROOT / "macos"
 WINDOWS_SLN = ROOT / "windows" / "WarpKM.sln"
 MCP = ROOT / "mcp" / "warpkm_mcp.py"
+WKM1_VECTORS = ROOT / "tools" / "wkm1_vectors.py"
 DIST = ROOT / "dist"
 
 COMPONENTS = ("go", "dotnet", "swift", "python", "repo")
@@ -279,8 +280,10 @@ def swift_lint() -> None:
 
 
 def python_check() -> None:
-    for path in (MCP, Path(__file__).resolve()):
+    for path in (MCP, Path(__file__).resolve(), WKM1_VECTORS):
         run([sys.executable, "-m", "py_compile", str(path)])
+    # spec/wkm1-vectors.json must be exactly what the reference encoder generates.
+    run([sys.executable, str(WKM1_VECTORS)])
 
 
 def python_test() -> None:

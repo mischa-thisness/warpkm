@@ -488,7 +488,7 @@ func (a *Agent) sendLeave(addr *net.UDPAddr, edge uint8, norm uint16) {
 	if !a.clipboardSync.Load() {
 		return
 	}
-	if clip := getClipboardText(); clip != "" && len(clip) <= 1350 {
+	if clip := getClipboardText(); clip != "" && len(clip) <= MaxClipboardBytes {
 		a.mu.Lock()
 		changed := clip != a.lastClipSent
 		if changed {
