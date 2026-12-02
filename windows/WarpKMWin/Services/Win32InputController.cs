@@ -79,6 +79,12 @@ public sealed class Win32InputController : IDisposable
     private readonly HashSet<ushort> _clientHeldKeys = new();
     private readonly HashSet<byte> _clientHeldBtns = new();
     private readonly Dictionary<RemoteTarget, string> _lastClipSentByTarget = new();
+    // Remote clipboard text (SEC-8) is accepted only from the peer of a current control session, or
+    // of one that ended less than ClipboardSessionGraceNs ago, and at most once per ClipboardMinIntervalNs.
+    private const ulong ClipboardSessionGraceNs = 3_000_000_000UL;
+    private const ulong ClipboardMinIntervalNs = 200_000_000UL;
+    private ulong _hostSessionEndNs;
+    private ulong _lastRemoteClipNs;
 
     // Stats & safety monitor
     private int _packetsSentThisSec;
@@ -415,6 +421,7 @@ public sealed class Win32InputController : IDisposable
             _edgePushAccum = 0;
             _edgeHoverActiveVolatile = false;
             _releasedLocalNs = WkmProto.MonotonicNowNs();
+            if (wasCtrl) _hostSessionEndNs = _releasedLocalNs;
             _heldHostHid.Clear();
             _activeMouseComboKeys.Clear();
             Interlocked.Exchange(ref _packetsSentThisSec, 0);
@@ -1792,13 +1799,21 @@ public sealed class Win32InputController : IDisposable
 
     private void HandleRemoteClipboard(RemoteTarget fromTarget, string text)
     {
-        bool sync;
+        if (string.IsNullOrEmpty(text)) return;
+        ulong now = WkmProto.MonotonicNowNs();
         lock (_lock)
         {
-            sync = _clipboardSync;
-            if (sync) _lastClipSentByTarget[fromTarget] = text;
+            // The host pushes its clipboard right after ENTER and the client right before LEAVE, so
+            // only the peer we control or are controlled by (or were, a moment ago) may set ours (SEC-8).
+            bool hostSession = _activeRemoteTarget == fromTarget
+                && (_controllingRemote || (_hostSessionEndNs != 0 && now - _hostSessionEndNs < ClipboardSessionGraceNs));
+            bool clientSession = fromTarget == RemoteTarget.Mac
+                && (_clientControlled || (_clientEnteredNs != 0 && now - _clientEnteredNs < ClipboardSessionGraceNs));
+            bool tooSoon = _lastRemoteClipNs != 0 && now - _lastRemoteClipNs < ClipboardMinIntervalNs;
+            if (!_clipboardSync || !_enabled || !(hostSession || clientSession) || tooSoon) return;
+            _lastRemoteClipNs = now;
+            _lastClipSentByTarget[fromTarget] = text;
         }
-        if (!sync || string.IsNullOrEmpty(text)) return;
         SetClipboardText(text);
     }
 

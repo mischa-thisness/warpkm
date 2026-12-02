@@ -52,6 +52,14 @@ final class InputController {
     private var warpExpectedDY: Double = 0
     private var warpSpikeConsumed: Bool = true
     private var lastClipSentByTarget: [RemoteTarget: String] = [:]
+    // Remote clipboard text (SEC-8) is accepted only from the peer of a current control session, or
+    // of one that ended less than clipboardSessionGraceNs ago, at most once per
+    // clipboardMinIntervalNs, with at most one pasteboard write pending on the main thread.
+    private static let clipboardSessionGraceNs: UInt64 = 3_000_000_000
+    private static let clipboardMinIntervalNs: UInt64 = 200_000_000
+    private var hostSessionEndNs: UInt64 = 0
+    private var lastRemoteClipNs: UInt64 = 0
+    private var pendingRemoteClip: String? = nil
     private var heldModifiers: Set<UInt16> = []
     private var heldPhysicalMacModifiers: Set<UInt16> = []
 
@@ -352,6 +360,7 @@ final class InputController {
         edgeHoverStartNs = 0
         edgePushAccum = 0
         releasedLocalNs = monotonicNowNs()
+        if wasControlling { hostSessionEndNs = releasedLocalNs }
         heldModifiers.removeAll()
         heldPhysicalMacModifiers.removeAll()
         activeMouseComboKeys.removeAll()
@@ -802,17 +811,36 @@ final class InputController {
     }
 
     private func handleRemoteClipboard(from sourceTarget: RemoteTarget, text: String) {
+        guard !text.isEmpty else { return }
+        let now = monotonicNowNs()
         lock.lock()
-        let syncClip = clipboardSync
-        if syncClip && !text.isEmpty {
-            lastClipSentByTarget[sourceTarget] = text
+        // The host pushes its clipboard right after ENTER and the client right before LEAVE, so only
+        // the peer we control or are controlled by (or were, a moment ago) may set ours (SEC-8).
+        let hostSession = activeRemoteTarget == sourceTarget
+            && (controllingRemote || (hostSessionEndNs != 0 && now &- hostSessionEndNs < Self.clipboardSessionGraceNs))
+        let clientSession = sourceTarget == .legion
+            && (clientControlled || (clientEnteredNs != 0 && now &- clientEnteredNs < Self.clipboardSessionGraceNs))
+        let tooSoon = lastRemoteClipNs != 0 && now &- lastRemoteClipNs < Self.clipboardMinIntervalNs
+        guard clipboardSync, enabled, hostSession || clientSession, !tooSoon else {
+            lock.unlock()
+            return
         }
+        lastRemoteClipNs = now
+        lastClipSentByTarget[sourceTarget] = text
+        let needsDispatch = pendingRemoteClip == nil
+        pendingRemoteClip = text
         lock.unlock()
-        guard syncClip, !text.isEmpty else { return }
-        DispatchQueue.main.async {
+        guard needsDispatch else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            self.lock.lock()
+            let latest = self.pendingRemoteClip
+            self.pendingRemoteClip = nil
+            self.lock.unlock()
+            guard let latest = latest else { return }
             let pb = NSPasteboard.general
             pb.clearContents()
-            pb.setString(text, forType: .string)
+            pb.setString(latest, forType: .string)
         }
     }
 

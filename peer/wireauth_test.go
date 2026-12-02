@@ -228,6 +228,55 @@ func TestRoleSyncNeedsOptInAndAuthentication(t *testing.T) {
 	}
 }
 
+func TestClipboardOnlyFromSessionPeerAndRateLimited(t *testing.T) {
+	peer := &net.UDPAddr{IP: net.IPv4(192, 0, 2, 10), Port: DefaultPort}
+	other := &net.UDPAddr{IP: net.IPv4(192, 0, 2, 11), Port: DefaultPort}
+	a := &Agent{}
+	a.setAllowedPeers([]PeerEndpoint{{Addr: peer, Tag: TransportLAN}, {Addr: other, Tag: TransportLAN}})
+	setPairingKey(nil)
+	defer setPairingKey(nil)
+	seq := uint32(0)
+	clip := func(src *net.UDPAddr, text string) string {
+		seq++
+		buf := make([]byte, HeaderSize+len(text))
+		encodeHeader(buf, Header{MsgType: MsgClipboardText, Seq: seq, SessionID: 0x1234})
+		copy(buf[HeaderSize:], text)
+		a.handlePacket(buf, src)
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return a.lastClipSent
+	}
+
+	if got := clip(peer, "outside"); got != "" {
+		t.Fatalf("clipboard accepted outside a control session: %q", got)
+	}
+	a.mu.Lock()
+	a.controlled = true
+	a.controllingPeer = peer
+	a.mu.Unlock()
+	if got := clip(other, "other peer"); got != "" {
+		t.Fatalf("clipboard accepted from a peer that is not controlling us: %q", got)
+	}
+	if got := clip(peer, "first"); got != "first" {
+		t.Fatalf("clipboard from the controlling peer was dropped: %q", got)
+	}
+	if got := clip(peer, "flood"); got != "first" {
+		t.Fatalf("clipboard within %v of the previous one was accepted", clipboardMinInterval)
+	}
+
+	// Host side: the client that just handed control back keeps a short window.
+	a.mu.Lock()
+	a.controlled = false
+	a.controllingPeer = nil
+	a.lastClipRx = time.Time{}
+	a.clipGracePeer = other.IP
+	a.clipGraceUntil = time.Now().Add(time.Second)
+	a.mu.Unlock()
+	if got := clip(other, "after leave"); got != "after leave" {
+		t.Fatalf("clipboard from the client right after LEAVE was dropped: %q", got)
+	}
+}
+
 func TestEndpointForUsesConfiguredAddress(t *testing.T) {
 	configured := &net.UDPAddr{IP: net.IPv4(192, 0, 2, 10), Port: DefaultPort}
 	a := &Agent{endpoints: []PeerEndpoint{{Addr: configured, Tag: TransportLAN}}}

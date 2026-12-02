@@ -548,19 +548,44 @@ func releaseAllInjected() {
 	hidMu.Unlock()
 }
 
-func setClipboardText(text string) {
-	if text == "" {
-		return
-	}
-	// Run asynchronously so clipboard sync never adds jitter to UDP input loop.
+// Clipboard writes run on one worker with a queue of one (SEC-8): a burst of CLIPBOARD_TEXT
+// spawns at most one /system/bin/content process at a time and only the newest text waits.
+var (
+	clipboardWorkerOnce sync.Once
+	clipboardQueue      = make(chan string, 1)
+)
+
+func clipboardWorker() {
 	// Uses Mobilerun Portal ContentProvider if installed (works reliably on Android 14-17).
-	go func(s string) {
+	for s := range clipboardQueue {
 		_ = exec.Command("/system/bin/content", "call",
 			"--uri", "content://com.droidrun.portal/",
 			"--method", "set_clipboard",
 			"--arg", s,
 		).Run()
-	}(text)
+	}
+}
+
+func setClipboardText(text string) {
+	if text == "" {
+		return
+	}
+	// Asynchronous so clipboard sync never adds jitter to the UDP input loop.
+	clipboardWorkerOnce.Do(func() { go clipboardWorker() })
+	select {
+	case clipboardQueue <- text:
+		return
+	default:
+	}
+	// A write is already pending: replace it with the newer text.
+	select {
+	case <-clipboardQueue:
+	default:
+	}
+	select {
+	case clipboardQueue <- text:
+	default:
+	}
 }
 
 func getClipboardText() string { return "" }

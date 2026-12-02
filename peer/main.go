@@ -74,6 +74,40 @@ type Agent struct {
 	lastRealX          int32
 	lastRealY          int32
 	stuckMoves         int32
+
+	// CLIPBOARD_TEXT (SEC-8) is accepted only from the peer of a current control session (the
+	// host controlling us, or the client our host mode is sending input to) or from the client
+	// that handed control back less than clipboardSessionGrace ago, at most once per
+	// clipboardMinInterval. Guarded by mu.
+	hostSessionPeer net.IP
+	hostCapturing   bool
+	clipGracePeer   net.IP
+	clipGraceUntil  time.Time
+	lastClipRx      time.Time
+}
+
+const (
+	clipboardSessionGrace = 3 * time.Second
+	clipboardMinInterval  = 200 * time.Millisecond
+)
+
+// clipboardAllowedLocked reports whether src may set the local clipboard now and, if so, starts
+// the rate-limit interval. Caller holds mu.
+func (a *Agent) clipboardAllowedLocked(src *net.UDPAddr, now time.Time) bool {
+	if src == nil {
+		return false
+	}
+	inSession := (a.controlled && a.controllingPeer != nil && a.controllingPeer.IP.Equal(src.IP)) ||
+		(a.hostCapturing && a.hostSessionPeer != nil && a.hostSessionPeer.Equal(src.IP)) ||
+		(a.clipGracePeer != nil && a.clipGracePeer.Equal(src.IP) && now.Before(a.clipGraceUntil))
+	if !inSession {
+		return false
+	}
+	if !a.lastClipRx.IsZero() && now.Sub(a.lastClipRx) < clipboardMinInterval {
+		return false
+	}
+	a.lastClipRx = now
+	return true
 }
 
 func clampFloat(v, lo, hi float64) float64 {
@@ -450,6 +484,14 @@ func (a *Agent) handlePacket(raw []byte, src *net.UDPAddr) {
 		if a.role.Load() == uint32(RoleHost) && len(data) >= 24 {
 			remoteEdge := data[20]
 			normPos := binary.LittleEndian.Uint16(data[22:24])
+			a.mu.Lock()
+			if a.hostSessionPeer != nil && a.hostSessionPeer.Equal(src.IP) {
+				// The client pushes its clipboard around LEAVE: keep its window open briefly.
+				a.hostCapturing = false
+				a.clipGracePeer = src.IP
+				a.clipGraceUntil = recvStart.Add(clipboardSessionGrace)
+			}
+			a.mu.Unlock()
 			hostReleaseToLocal(oppositeEdge(remoteEdge), normPos)
 		}
 
@@ -652,8 +694,15 @@ func (a *Agent) handlePacket(raw []byte, src *net.UDPAddr) {
 		if len(data) > HeaderSize {
 			txt := string(data[HeaderSize:])
 			a.mu.Lock()
-			a.lastClipSent = txt
+			allowed := a.clipboardAllowedLocked(src, recvStart)
+			if allowed {
+				a.lastClipSent = txt
+			}
 			a.mu.Unlock()
+			if !allowed {
+				a.noteDrop(src, "CLIPBOARD_TEXT outside a control session with this peer, or too frequent", recvStart)
+				return
+			}
 			setClipboardText(txt)
 		}
 
@@ -680,6 +729,9 @@ func (a *Agent) handlePacket(raw []byte, src *net.UDPAddr) {
 				a.enableHostMode(newEdge)
 				log.Printf("[role] Switched to HOST mode (edge=%d)", newEdge)
 			} else if oldRole == RoleHost {
+				a.mu.Lock()
+				a.hostCapturing = false
+				a.mu.Unlock()
 				stopHostCapture()
 				log.Printf("[role] Switched to CLIENT mode")
 			}
@@ -692,6 +744,10 @@ func (a *Agent) enableHostMode(edge uint8) {
 		onEnter: func(e uint8, norm uint16) {
 			a.mu.Lock()
 			dst := a.activePeer
+			if dst != nil {
+				a.hostSessionPeer = dst.IP
+				a.hostCapturing = true
+			}
 			a.mu.Unlock()
 			var buf [24]byte
 			n := encodeEdgeEvent(buf[:], Header{
@@ -743,6 +799,7 @@ func (a *Agent) enableHostMode(edge uint8) {
 		onRelease: func() {
 			a.mu.Lock()
 			dst := a.activePeer
+			a.hostCapturing = false
 			a.mu.Unlock()
 			var buf [HeaderSize]byte
 			encodeHeader(buf[:], Header{
