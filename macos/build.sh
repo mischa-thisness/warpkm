@@ -84,6 +84,8 @@ CLI_SOURCES=("${MAC_DIR}/Sources/WarpKMCLI/main.swift")
 
 # up_to_date <output> <input>...: true when <output> exists and is newer than
 # every input and than this script (so flag changes here trigger a rebuild).
+# Pass the source directories as inputs too: deleting or renaming a file only
+# changes its directory's mtime, and must not leave the old binary in place.
 up_to_date() {
   local out="$1" f
   shift
@@ -131,7 +133,7 @@ build_peer() { # build_peer <goos> <goarch> <output> <ldflags> [extra go build a
 }
 
 build_app() {
-  if up_to_date "$APP_BIN" "${APP_SOURCES[@]}"; then
+  if up_to_date "$APP_BIN" "${MAC_DIR}/Sources/WarpKM" "${APP_SOURCES[@]}"; then
     echo "    ${APP_NAME} binary is up to date (use --force to rebuild)."
     return 0
   fi
@@ -145,7 +147,7 @@ build_app() {
 }
 
 build_cli() {
-  if up_to_date "$CLI_BIN" "${CLI_SOURCES[@]}"; then
+  if up_to_date "$CLI_BIN" "${MAC_DIR}/Sources/WarpKMCLI" "${CLI_SOURCES[@]}"; then
     echo "    warpkm CLI binary is up to date (use --force to rebuild)."
     return 0
   fi
