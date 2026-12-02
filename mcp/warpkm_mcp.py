@@ -205,6 +205,43 @@ def _log_config_once(msg: str) -> None:
         print(f"[warpkm-mcp] config: {msg}", file=sys.stderr)
 
 
+class InvalidArgument(Exception):
+    """A tool argument with the wrong type; the call fails before anything is changed or saved."""
+
+    def __init__(self, error: str, arg: str, value: Any, hint: str) -> None:
+        super().__init__(f"{arg}: {hint}")
+        self.error = error
+        self.arg = arg
+        self.value = value
+        self.hint = hint
+
+    def payload(self) -> Dict[str, Any]:
+        return {"ok": False, "error": self.error, "argument": self.arg, "value": self.value, "hint": self.hint}
+
+
+def parse_bool_arg(value: Any) -> Optional[bool]:
+    """A JSON boolean, or exactly "true"/"false" (any case, surrounding spaces ignored); None otherwise.
+
+    Never bool(value): bool("false") is True, which would turn guardrail flags on (SEC-14)."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        v = value.strip().lower()
+        if v in ("true", "false"):
+            return v == "true"
+    return None
+
+
+def bool_arg(args: Dict[str, Any], key: str, default: bool) -> bool:
+    """parse_bool_arg for a tool argument: default when absent or null, InvalidArgument when malformed."""
+    if key not in args or args[key] is None:
+        return default
+    parsed = parse_bool_arg(args[key])
+    if parsed is None:
+        raise InvalidArgument("invalid_boolean", key, args[key], 'Pass a JSON boolean (true/false) or the string "true" or "false".')
+    return parsed
+
+
 def canonical_enum(value: Any, allowed: Tuple[str, ...]) -> Optional[str]:
     """The allowed spelling matching value case-insensitively, else None."""
     if not isinstance(value, str):
@@ -1213,7 +1250,7 @@ class WarpKMStandaloneEngine:
     def execute_tool(self, name: str, args: Dict[str, Any]) -> Tuple[bool, Dict[str, Any]]:
         try:
             return self._execute_tool(name, args)
-        except ConfigSaveError as exc:
+        except (ConfigSaveError, InvalidArgument) as exc:
             return False, exc.payload()
 
     @staticmethod
@@ -1237,11 +1274,11 @@ class WarpKMStandaloneEngine:
             return True, self.build_status()
 
         if name == "warp_list_peers":
-            return True, self.build_peers(bool(args.get("include_offline", True)))
+            return True, self.build_peers(bool_arg(args, "include_offline", True))
 
         if name == "warp_switch_target":
             target = str(args.get("target", "")).strip().lower()
-            force = bool(args.get("force", False))
+            force = bool_arg(args, "force", False)
             if not target:
                 return False, {"ok": False, "error": "missing_target"}
             if target in ("local", "self", "release", str(cfg.get("LocalName", "")).lower()):
@@ -1316,7 +1353,7 @@ class WarpKMStandaloneEngine:
             text = str(args["text"]) if "text" in args and args["text"] is not None else read_local_clipboard()
             if not text:
                 return False, {"ok": False, "error": "empty_clipboard_text"}
-            set_local = bool(args.get("set_local", False))
+            set_local = bool_arg(args, "set_local", False)
             if set_local:
                 write_local_clipboard(text)
             clip_bytes = utf8_safe_prefix(text, 1350)
@@ -1391,8 +1428,8 @@ class WarpKMStandaloneEngine:
                 ("agent_mcp_enabled", "agent_mcp_enabled"),
                 ("agent_allow_input_injection", "agent_allow_input_injection"),
             ):
-                if arg_k in args:
-                    cfg[cfg_k] = bool(args[arg_k])
+                if arg_k in args and args[arg_k] is not None:
+                    cfg[cfg_k] = bool_arg(args, arg_k, bool(cfg.get(cfg_k, False)))
                     updated[arg_k] = cfg[cfg_k]
             for arg_k, cfg_k in (("hotkey_toggle", "HotkeyToggle"), ("hotkey_panic", "HotkeyPanic")):
                 if arg_k in args and str(args[arg_k]).strip():
@@ -1420,7 +1457,7 @@ class WarpKMStandaloneEngine:
             return self._execute_send_input(cfg, args)
 
         if name == "warp_diagnostics":
-            return True, self.build_diagnostics(bool(args.get("include_network_interfaces", True)))
+            return True, self.build_diagnostics(bool_arg(args, "include_network_interfaces", True))
 
         return False, {"ok": False, "error": "unknown_tool", "tool": name}
 
@@ -1487,8 +1524,8 @@ class WarpKMStandaloneEngine:
             elif is_pixel:
                 if args.get("name"):
                     cfg["PixelPeerName"] = str(args["name"]).strip()
-                if "enabled" in args:
-                    cfg["PixelEnabled"] = bool(args["enabled"])
+                if "enabled" in args and args["enabled"] is not None:
+                    cfg["PixelEnabled"] = bool_arg(args, "enabled", True)
                 if "lan_ip" in args:
                     cfg["PixelLanIp"] = str(args["lan_ip"]).strip()
                 if "tailscale_ip" in args:
@@ -1524,8 +1561,8 @@ class WarpKMStandaloneEngine:
                     found["Name"] = str(args["name"]).strip()
                 if args.get("os"):
                     found["Os"] = str(args["os"]).strip()
-                if "enabled" in args:
-                    found["Enabled"] = bool(args["enabled"])
+                if "enabled" in args and args["enabled"] is not None:
+                    found["Enabled"] = bool_arg(args, "enabled", True)
                 if "usb4_ip" in args:
                     found["Usb4Ip"] = str(args["usb4_ip"]).strip()
                 if "lan_ip" in args:
@@ -2383,6 +2420,27 @@ def run_self_test() -> int:
                 (r_broken, diag_broken.get("config")),
             )
             tmp_cfg.write_text(json.dumps(saved, indent=2), encoding="utf-8")
+
+            # 7c. Boolean arguments are parsed strictly: the string "false" must never enable a guardrail flag
+            engine.execute_tool("warp_preferences", {"action": "set", "agent_allow_input_injection": False})
+            ok_sfalse, r_sfalse = engine.execute_tool("warp_preferences", {"action": "set", "agent_allow_input_injection": "false", "clipboard_sync": "FALSE"})
+            after_sfalse = load_config()
+            before_bad = tmp_cfg.read_text(encoding="utf-8")
+            bad_bools = [
+                engine.execute_tool("warp_preferences", {"action": "set", "agent_allow_input_injection": v})
+                for v in ("no", "0", 1, "", ["true"])
+            ]
+            bad_enabled = engine.execute_tool("warp_peers_config", {"action": "upsert_peer", "peer": "loopback-node", "enabled": "off"})
+            check(
+                'string "false" disables flags; other non-booleans are rejected without writing (SEC-14)',
+                ok_sfalse and r_sfalse["updated"].get("agent_allow_input_injection") is False
+                and after_sfalse.get("agent_allow_input_injection") is False and after_sfalse.get("ClipboardSync") is False
+                and all(not ok and r.get("error") == "invalid_boolean" for ok, r in bad_bools + [bad_enabled])
+                and tmp_cfg.read_text(encoding="utf-8") == before_bad
+                and parse_bool_arg(" True ") is True and parse_bool_arg("false") is False and parse_bool_arg("yes") is None,
+                (r_sfalse, bad_bools, bad_enabled),
+            )
+            engine.execute_tool("warp_preferences", {"action": "set", "clipboard_sync": True})
 
             # 8. Kill switch agent_mcp_enabled=false -> 503
             http_call("POST", "/mcp", {
