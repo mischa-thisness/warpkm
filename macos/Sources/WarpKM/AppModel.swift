@@ -177,51 +177,65 @@ final class AppModel: ObservableObject {
 
     private let defaults = UserDefaults.standard
 
+    /// Set once the UserDefaults copy of the shared settings has been written to config.json.
+    private static let sharedConfigMigratedKey = "sharedConfigMigratedV1"
+
     init() {
-        self.enabled = defaults.object(forKey: "enabled") as? Bool ?? true
-        self.role = HostRole(rawValue: defaults.string(forKey: "role") ?? "dual") ?? .dual
-        self.transportPreference = TransportPreference(rawValue: defaults.string(forKey: "transport") ?? "auto") ?? .auto
-        self.crossingEdge = CrossingEdge(rawValue: UInt8(defaults.object(forKey: "edge") as? Int ?? 0)) ?? .left
-        if let rawLP = defaults.data(forKey: "legionPortalV1"),
-           let decodedLP = try? JSONDecoder().decode(EdgePortal.self, from: rawLP) {
-            self.legionPortal = decodedLP
-        } else {
-            self.legionPortal = .defaultLegion
+        // config.json is the source of truth for the settings it shares with the other components
+        // (docs/config.md). UserDefaults is consulted first only until it has been written to
+        // config.json once (installs from before the shared file); after that it is a fallback for
+        // keys the file does not have.
+        let sharedCfg = WarpKMAgentServer.loadSharedConfig()
+        let fileFirst = defaults.bool(forKey: Self.sharedConfigMigratedKey)
+        func pick<T>(_ file: T?, _ saved: T?) -> T? { fileFirst ? (file ?? saved) : (saved ?? file) }
+        func fileName(_ key: String) -> String? {
+            guard let v = sharedCfg[key] as? String, !v.trimmingCharacters(in: .whitespaces).isEmpty else { return nil }
+            return v
         }
-        self.pollingRate = PollingRate(rawValue: defaults.object(forKey: "pollingRate") as? Int ?? 500) ?? .hz500
-        self.sensitivity = defaults.object(forKey: "sensitivity") as? Double ?? 1.0
-        self.barrierMs = defaults.object(forKey: "barrierMs") as? Int ?? 40
-        let initialSwap = defaults.object(forKey: "swapCmdCtrl") as? Bool ?? true
+        let ud = defaults
+        func savedPortal(_ key: String) -> EdgePortal? {
+            guard let raw = ud.data(forKey: key) else { return nil }
+            return try? JSONDecoder().decode(EdgePortal.self, from: raw)
+        }
+
+        self.enabled = pick(sharedCfg["Enabled"] as? Bool, defaults.object(forKey: "enabled") as? Bool) ?? true
+        self.role = pick(HostRole(configName: sharedCfg["Role"]), defaults.string(forKey: "role").flatMap { HostRole(rawValue: $0) }) ?? .dual
+        self.transportPreference = pick(TransportPreference(configName: sharedCfg["Transport"]),
+                                        defaults.string(forKey: "transport").flatMap { TransportPreference(rawValue: $0) }) ?? .auto
+        self.crossingEdge = pick(CrossingEdge(configName: sharedCfg["CrossingEdge"]),
+                                 (defaults.object(forKey: "edge") as? Int).flatMap { CrossingEdge(rawValue: UInt8(truncatingIfNeeded: $0)) }) ?? .left
+        self.legionPortal = pick(EdgePortal(configObject: sharedCfg["MacPortal"]), savedPortal("legionPortalV1")) ?? .defaultLegion
+        self.pollingRate = pick((sharedCfg["PollingRateHz"] as? Int).flatMap { PollingRate(rawValue: $0) },
+                                (defaults.object(forKey: "pollingRate") as? Int).flatMap { PollingRate(rawValue: $0) }) ?? .hz500
+        self.sensitivity = pick(sharedCfg["Sensitivity"] as? Double, defaults.object(forKey: "sensitivity") as? Double) ?? 1.0
+        self.barrierMs = pick(sharedCfg["BarrierMs"] as? Int, defaults.object(forKey: "barrierMs") as? Int) ?? 40
+        // Mac key bindings live only in UserDefaults; they are kept while they agree with SwapCmdCtrl.
+        let initialSwap = pick(sharedCfg["SwapCmdCtrl"] as? Bool, defaults.object(forKey: "swapCmdCtrl") as? Bool) ?? true
         if let rawData = defaults.data(forKey: "keyBindingsV1"),
-           let decoded = try? JSONDecoder().decode(KeyBindingsConfig.self, from: rawData) {
+           let decoded = try? JSONDecoder().decode(KeyBindingsConfig.self, from: rawData),
+           (decoded.leftCommand == .leftCtrl) == initialSwap {
             self.keyBindings = decoded
-            self.swapCmdCtrl = (decoded.leftCommand == .leftCtrl)
+            self.swapCmdCtrl = initialSwap
         } else {
             self.keyBindings = initialSwap ? KeyBindingsConfig.preset(.macToWinSmart) : KeyBindingsConfig.preset(.passthrough)
             self.swapCmdCtrl = initialSwap
         }
-        let sharedCfg = WarpKMAgentServer.loadSharedConfig()
-        self.clipboardSync = defaults.object(forKey: "clipboardSync") as? Bool ?? (sharedCfg["ClipboardSync"] as? Bool ?? true)
-        self.lockToCurrent = defaults.object(forKey: "lockToCurrent") as? Bool ?? (sharedCfg["LockToCurrent"] as? Bool ?? false)
-        self.localName = defaults.string(forKey: "localName") ?? (sharedCfg["LocalName"] as? String ?? Host.current().localizedName ?? "studio-mac")
-        self.primaryPeerName = defaults.string(forKey: "primaryPeerName") ?? (sharedCfg["PrimaryPeerName"] as? String ?? "desk-pc")
-        self.pixelPeerName = defaults.string(forKey: "pixelPeerName") ?? (sharedCfg["PixelPeerName"] as? String ?? "phone-peer")
+        self.clipboardSync = pick(sharedCfg["ClipboardSync"] as? Bool, defaults.object(forKey: "clipboardSync") as? Bool) ?? true
+        self.lockToCurrent = pick(sharedCfg["LockToCurrent"] as? Bool, defaults.object(forKey: "lockToCurrent") as? Bool) ?? false
+        self.localName = pick(fileName("LocalName"), defaults.string(forKey: "localName")) ?? Host.current().localizedName ?? "studio-mac"
+        self.primaryPeerName = pick(fileName("PrimaryPeerName"), defaults.string(forKey: "primaryPeerName")) ?? "desk-pc"
+        self.pixelPeerName = pick(fileName("PixelPeerName"), defaults.string(forKey: "pixelPeerName")) ?? "phone-peer"
         self.showRttInMenuBar = defaults.object(forKey: "showRttInMenuBarV2") as? Bool ?? false
-        self.usb4PeerIP = defaults.string(forKey: "usb4PeerIP") ?? (sharedCfg["Usb4PeerIp"] as? String ?? "10.99.99.2")
-        self.lanPeerIP = defaults.string(forKey: "lanPeerIP") ?? (sharedCfg["LanPeerIp"] as? String ?? "")
-        self.tailscalePeerIP = defaults.string(forKey: "tailscalePeerIP") ?? (sharedCfg["TailscalePeerIp"] as? String ?? "")
+        self.usb4PeerIP = pick(sharedCfg["Usb4PeerIp"] as? String, defaults.string(forKey: "usb4PeerIP")) ?? "10.99.99.2"
+        self.lanPeerIP = pick(sharedCfg["LanPeerIp"] as? String, defaults.string(forKey: "lanPeerIP")) ?? ""
+        self.tailscalePeerIP = pick(sharedCfg["TailscalePeerIp"] as? String, defaults.string(forKey: "tailscalePeerIP")) ?? ""
         self.selectedSerialDevice = defaults.string(forKey: "selectedSerialDevice") ?? ""
-        self.pixelEnabled = defaults.object(forKey: "pixelEnabled") as? Bool ?? (sharedCfg["PixelEnabled"] as? Bool ?? true)
-        let savedPxEdge = defaults.object(forKey: "pixelEdge") as? Int ?? OptionalCrossingEdge.bottom.rawValue
-        self.pixelEdge = OptionalCrossingEdge(rawValue: savedPxEdge) ?? .bottom
-        if let rawPP = defaults.data(forKey: "pixelPortalV1"),
-           let decodedPP = try? JSONDecoder().decode(EdgePortal.self, from: rawPP) {
-            self.pixelPortal = decodedPP
-        } else {
-            self.pixelPortal = .defaultPixel
-        }
-        self.pixelLanIP = defaults.string(forKey: "pixelLanIP") ?? (sharedCfg["PixelLanIp"] as? String ?? "")
-        self.pixelTailscaleIP = defaults.string(forKey: "pixelTailscaleIP") ?? (sharedCfg["PixelTailscaleIp"] as? String ?? "")
+        self.pixelEnabled = pick(sharedCfg["PixelEnabled"] as? Bool, defaults.object(forKey: "pixelEnabled") as? Bool) ?? true
+        self.pixelEdge = pick(OptionalCrossingEdge(configName: sharedCfg["PixelEdge"]),
+                              (defaults.object(forKey: "pixelEdge") as? Int).flatMap { OptionalCrossingEdge(rawValue: $0) }) ?? .bottom
+        self.pixelPortal = pick(EdgePortal(configObject: sharedCfg["PixelPortal"]), savedPortal("pixelPortalV1")) ?? .defaultPixel
+        self.pixelLanIP = pick(sharedCfg["PixelLanIp"] as? String, defaults.string(forKey: "pixelLanIP")) ?? ""
+        self.pixelTailscaleIP = pick(sharedCfg["PixelTailscaleIp"] as? String, defaults.string(forKey: "pixelTailscaleIP")) ?? ""
         self.startAtLogin = FileManager.default.fileExists(atPath: Self.launchAgentPath)
 
         self.udp = UDPEngine()
@@ -335,6 +349,9 @@ final class AppModel: ObservableObject {
             }
         }
 
+        if !fileFirst && writeSharedConfig() {
+            defaults.set(true, forKey: Self.sharedConfigMigratedKey)
+        }
         applyAll()
         udp.start()
         input.start()
@@ -701,8 +718,15 @@ final class AppModel: ObservableObject {
         }
         defaults.set(pixelLanIP, forKey: "pixelLanIP")
         defaults.set(pixelTailscaleIP, forKey: "pixelTailscaleIP")
-        // Patch only the keys this app owns into the file as it is on disk now, so keys written by
-        // the other components survive; nothing is written while config.json cannot be read.
+        writeSharedConfig()
+        applyAll()
+    }
+
+    /// Writes the settings config.json shares with the other components (docs/config.md). Only
+    /// these keys are patched into the file as it is on disk now, so keys written by the other
+    /// components survive; nothing is written while config.json cannot be read.
+    @discardableResult
+    private func writeSharedConfig() -> Bool {
         WarpKMAgentServer.updateSharedConfig { shared in
             shared["LocalName"] = localName
             shared["PrimaryPeerName"] = primaryPeerName
@@ -711,6 +735,7 @@ final class AppModel: ObservableObject {
             shared["Role"] = role.configName
             shared["Transport"] = transportPreference.configName
             shared["CrossingEdge"] = crossingEdge.configName
+            shared["MacPortal"] = legionPortal.configObject
             shared["PollingRateHz"] = pollingRate.rawValue
             shared["Sensitivity"] = (sensitivity * 100).rounded() / 100.0
             shared["BarrierMs"] = barrierMs
@@ -722,10 +747,10 @@ final class AppModel: ObservableObject {
             shared["TailscalePeerIp"] = tailscalePeerIP
             shared["PixelEnabled"] = pixelEnabled
             shared["PixelEdge"] = pixelEdge.configName
+            shared["PixelPortal"] = pixelPortal.configObject
             shared["PixelLanIp"] = pixelLanIP
             shared["PixelTailscaleIp"] = pixelTailscaleIP
         }
-        applyAll()
     }
 
     private func applyAll() {

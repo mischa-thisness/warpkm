@@ -67,4 +67,13 @@ final class SharedConfigTests: XCTestCase {
         XCTAssertNil(TransportPreference(configName: "wifi"))
         XCTAssertNil(HostRole(configName: 1))
     }
+
+    func testPortalRoundTripsThroughConfigObject() throws {
+        let portal = EdgePortal(position: 0.25, span: 0.5, physicalInches: 16)
+        let data = try JSONSerialization.data(withJSONObject: portal.configObject)
+        let back = EdgePortal(configObject: try JSONSerialization.jsonObject(with: data))
+        XCTAssertEqual(back, portal)
+        XCTAssertEqual(EdgePortal(configObject: ["Position": 2, "Span": 0.01])?.position, 1)
+        XCTAssertNil(EdgePortal(configObject: ["Span": 0.5]))
+    }
 }

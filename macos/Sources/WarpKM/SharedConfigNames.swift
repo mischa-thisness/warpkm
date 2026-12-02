@@ -65,3 +65,20 @@ extension OptionalCrossingEdge {
         self = v
     }
 }
+
+extension EdgePortal {
+    /// The config.json form: {"Position", "Span", "PhysicalInches"}.
+    var configObject: [String: Any] {
+        ["Position": position, "Span": span, "PhysicalInches": physicalInches]
+    }
+
+    init?(configObject: Any?) {
+        guard let d = configObject as? [String: Any],
+              let pos = (d["Position"] as? NSNumber)?.doubleValue,
+              let span = (d["Span"] as? NSNumber)?.doubleValue else {
+            return nil
+        }
+        let inches = (d["PhysicalInches"] as? NSNumber)?.doubleValue ?? 0
+        self.init(position: min(max(pos, 0), 1), span: min(max(span, 0.06), 1), physicalInches: max(inches, 0))
+    }
+}

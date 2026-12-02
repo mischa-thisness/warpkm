@@ -5,7 +5,7 @@ Every WarpKM component on a machine reads and writes the same file:
 | Component | Reads | Writes |
 |-----------|-------|--------|
 | `WarpKMWin` (Windows app, `--mcp` standalone) | all keys it models | all keys it models |
-| `WarpKM.app` (macOS app and its MCP server) | the keys it shares with the other apps | the same keys |
+| `WarpKM.app` (macOS app and its MCP server) | see [macOS](#macos) | the keys listed there |
 | `warpkm-peer` (Go daemon and its MCP server) | all keys it models | all keys it models |
 | `mcp/warpkm_mcp.py` (standalone fallback) | every key | every key it loaded |
 
@@ -53,6 +53,28 @@ These rules keep four independent writers from destroying each other's settings,
    The new content is written to `config.json.tmp` and renamed over `config.json`.
 
 `UsbHid` is a macOS-only transport (serial HID bridge). The other implementations read it as `Auto`.
+
+## macOS
+
+`config.json` is the source of truth for the settings it shares with the other components. At launch
+`WarpKM.app` takes each of these values from `config.json` and falls back to its UserDefaults copy only
+when the key is missing:
+
+`Enabled`, `Role`, `Transport`, `CrossingEdge`, `MacPortal`, `PollingRateHz`, `Sensitivity`, `BarrierMs`,
+`SwapCmdCtrl`, `ClipboardSync`, `LockToCurrent`, `LocalName`, `PrimaryPeerName`, `PixelPeerName`,
+`Usb4PeerIp`, `LanPeerIp`, `TailscalePeerIp`, `PixelEnabled`, `PixelEdge`, `PixelPortal`, `PixelLanIp`,
+`PixelTailscaleIp`.
+
+Every settings change writes those keys back to `config.json` (and to UserDefaults as a fallback copy).
+The first launch of a build with this rule migrates once: values already in UserDefaults are used and
+written to `config.json`, and from then on the file wins. If the file cannot be read at that launch, the
+migration is retried at the next one.
+
+`MacPortal` is the primary peer's portal on the Mac's screen. Settings that only the Mac app has (Mac key
+bindings, the menu-bar RTT toggle, the serial HID device) stay in UserDefaults; the Mac key bindings are
+kept only while they agree with `SwapCmdCtrl`. Edits made to
+`config.json` while the app is running are picked up at the next launch; the app's next settings change
+writes its own values for the keys above.
 
 ## Recovering from a broken file
 
