@@ -376,6 +376,17 @@ def repo_check() -> None:
             json.load(fh)
     except (OSError, ValueError) as exc:
         raise Failed(f"config/config.example.json: {exc}") from exc
+    print("  config schema: config/schema.json parses and names every example key")
+    try:
+        with open(ROOT / "config" / "schema.json", encoding="utf-8") as fh:
+            schema = json.load(fh)
+        with open(ROOT / "config" / "config.example.json", encoding="utf-8") as fh:
+            example = json.load(fh)
+    except (OSError, ValueError) as exc:
+        raise Failed(f"config/schema.json: {exc}") from exc
+    unknown = sorted(set(example) - set(schema.get("properties", {})))
+    if unknown:
+        raise Failed(f"config/config.example.json keys missing from config/schema.json: {', '.join(unknown)}")
 
     bash = shutil.which("bash")
     if bash:

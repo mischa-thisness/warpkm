@@ -1,0 +1,90 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "WarpKM shared config.json",
+  "description": "One file per machine, shared by WarpKMWin, WarpKM.app, warpkm-peer and mcp/warpkm_mcp.py. See docs/config.md for the rules every writer follows (unknown keys are preserved, an unreadable file is never overwritten).",
+  "type": "object",
+  "additionalProperties": true,
+  "$defs": {
+    "portal": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "Position": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.5 },
+        "Span": { "type": "number", "minimum": 0.06, "maximum": 1 },
+        "PhysicalInches": { "type": "number", "minimum": 0 }
+      }
+    },
+    "edge": { "type": "string", "enum": ["Left", "Right", "Top", "Bottom"] },
+    "optionalEdge": { "type": "string", "enum": ["Off", "Left", "Right", "Top", "Bottom"] },
+    "extraPeer": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "Id": { "type": "string" },
+        "Name": { "type": "string" },
+        "Os": { "type": "string", "default": "unknown" },
+        "Enabled": { "type": "boolean", "default": true },
+        "Edge": { "type": "string", "enum": ["off", "left", "right", "top", "bottom"], "default": "off" },
+        "Usb4Ip": { "type": "string" },
+        "LanIp": { "type": "string" },
+        "TailscaleIp": { "type": "string" },
+        "Port": { "type": "integer", "minimum": 1, "maximum": 65535, "default": 48890 },
+        "Portal": { "$ref": "#/$defs/portal" }
+      }
+    }
+  },
+  "properties": {
+    "config_version": {
+      "type": "integer",
+      "minimum": 1,
+      "default": 1,
+      "description": "Schema version. Writers add it when it is missing. A reader that finds a newer version still reads the keys it knows and keeps the rest."
+    },
+    "LocalName": { "type": "string", "description": "This machine's display name. Default: the host name." },
+    "PrimaryPeerName": { "type": "string" },
+    "PixelPeerName": { "type": "string", "default": "phone-peer" },
+    "Enabled": { "type": "boolean", "default": true },
+    "Role": { "type": "string", "enum": ["Dual", "Host", "Client"], "default": "Dual" },
+    "Transport": {
+      "type": "string",
+      "enum": ["Auto", "Usb4", "Lan", "Tailscale", "UsbHid"],
+      "default": "Auto",
+      "description": "UsbHid is macOS only; other implementations treat it as Auto."
+    },
+    "CrossingEdge": { "$ref": "#/$defs/edge", "description": "Edge of this machine's screen that leads to the primary peer." },
+    "MacPortal": { "$ref": "#/$defs/portal", "description": "Where the primary peer sits along CrossingEdge (the name is historical: it is the primary peer on every OS)." },
+    "PollingRateHz": { "type": "integer", "enum": [0, 250, 500, 1000], "default": 500, "description": "0 = raw (no coalescing)." },
+    "Sensitivity": { "type": "number", "minimum": 0.4, "maximum": 2.2, "default": 1.0 },
+    "BarrierMs": { "type": "integer", "minimum": 0, "maximum": 500, "default": 40 },
+    "SwapCmdCtrl": { "type": "boolean", "default": true },
+    "ClipboardSync": { "type": "boolean", "default": true },
+    "LockToCurrent": { "type": "boolean", "default": false },
+    "ScrollNatural": { "type": "boolean", "default": false },
+    "HotkeyToggle": { "type": "string" },
+    "HotkeyPanic": { "type": "string" },
+    "Bindings": {
+      "type": "object",
+      "additionalProperties": { "type": "string" },
+      "description": "Windows key/button remapping used by WarpKMWin. Other implementations keep it unchanged."
+    },
+    "Usb4PeerIp": { "type": "string" },
+    "LanPeerIp": { "type": "string" },
+    "TailscalePeerIp": { "type": "string" },
+    "PixelEnabled": { "type": "boolean", "default": true },
+    "PixelEdge": { "$ref": "#/$defs/optionalEdge", "default": "Bottom" },
+    "PixelPortal": { "$ref": "#/$defs/portal" },
+    "PixelLanIp": { "type": "string" },
+    "PixelTailscaleIp": { "type": "string" },
+    "ExtraPeers": { "type": "array", "items": { "$ref": "#/$defs/extraPeer" }, "default": [] },
+    "PairingSecret": {
+      "type": "string",
+      "pattern": "^([0-9a-fA-F]{64})?$",
+      "default": "",
+      "description": "64 hex characters, identical on every peer. Empty keeps the unauthenticated protocol."
+    },
+    "agent_mcp_enabled": { "type": "boolean", "default": true },
+    "agent_mcp_port": { "type": "integer", "minimum": 1, "maximum": 65535, "default": 18433 },
+    "agent_remote_token": { "type": "string", "default": "" },
+    "agent_allow_input_injection": { "type": "boolean", "default": false }
+  }
+}

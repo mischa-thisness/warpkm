@@ -198,7 +198,8 @@ warpkm/
 │   └── warpkm/SKILL.md       # Portable cross-agent skill definition
 ├── shared_icons/             # Cross-OS tray icons + SharedSymbolAssets.cs
 ├── config/
-│   └── config.example.json   # Shared ~/.config/warpkm/config.json schema (RFC 5737/6598 examples)
+│   ├── config.example.json   # Example ~/.config/warpkm/config.json (RFC 5737/6598 addresses)
+│   └── schema.json           # JSON Schema for config.json (rules in docs/config.md)
 ├── tools/
 │   └── dev.py                # One-command check / test / build (`python3 tools/dev.py all`), also what CI runs
 ├── .github/workflows/ci.yml  # Automated Go (vet + tests), .NET 10, macOS Swift build/tests, Python self-test & PII hygiene CI
@@ -277,10 +278,11 @@ Without cloning: `go install github.com/mischa-thisness/warpkm/peer@latest` buil
 
 ## Configuration (`~/.config/warpkm/config.json`)
 
-All components (`WarpKMWin`, `WarpKM.app`, `warpkm-peer`, and `mcp/warpkm_mcp.py`) share the same JSON schema at `~/.config/warpkm/config.json` (with automatic fallback to legacy `~/.warpkm/config.json` or explicit `WARPKM_CONFIG_PATH`). Copy [config/config.example.json](config/config.example.json) to `~/.config/warpkm/config.json` and substitute your own LAN/Tailscale IPs:
+All components (`WarpKMWin`, `WarpKM.app`, `warpkm-peer`, and `mcp/warpkm_mcp.py`) share one file, `~/.config/warpkm/config.json` (with automatic fallback to legacy `~/.warpkm/config.json` or explicit `WARPKM_CONFIG_PATH`). Its keys are defined in [config/schema.json](config/schema.json); [docs/config.md](docs/config.md) describes how the components share it (unknown keys are kept, a file with a JSON error is never overwritten, `config.json.bak` holds the previous version). Copy [config/config.example.json](config/config.example.json) to `~/.config/warpkm/config.json` and substitute your own LAN/Tailscale IPs:
 
 ```json
 {
+  "config_version": 1,
   "LocalName": "desk-pc",
   "PrimaryPeerName": "studio-mac",
   "PixelPeerName": "phone-peer",
@@ -336,7 +338,8 @@ This project — including its native platform implementations, embedded & stdio
 - [llms.txt](llms.txt) — Concise machine-readable index for LLMs and autonomous coding agents.
 - [AGENTS.md](AGENTS.md) — Quick architecture & codebase orientation for coding agents.
 - [skills/warpkm/SKILL.md](skills/warpkm/SKILL.md) — Drop-in portable AI agent skill.
-- [config/config.example.json](config/config.example.json) — Shared `~/.config/warpkm/config.json` schema.
+- [config/config.example.json](config/config.example.json) — Shared `~/.config/warpkm/config.json` example.
+- [config/schema.json](config/schema.json) and [docs/config.md](docs/config.md) — Config schema and the rules every component follows when it writes the file.
 - [SECURITY.md](SECURITY.md) — Security posture and vulnerability reporting.
 - [CONTRIBUTING.md](CONTRIBUTING.md) — Development workflow and test checklist.
 - [LICENSE](LICENSE) — MIT License.

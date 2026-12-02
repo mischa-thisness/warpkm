@@ -1,0 +1,61 @@
+# Shared configuration (`config.json`)
+
+Every WarpKM component on a machine reads and writes the same file:
+
+| Component | Reads | Writes |
+|-----------|-------|--------|
+| `WarpKMWin` (Windows app, `--mcp` standalone) | all keys it models | all keys it models |
+| `WarpKM.app` (macOS app and its MCP server) | the keys it shares with the other apps | the same keys |
+| `warpkm-peer` (Go daemon and its MCP server) | all keys it models | all keys it models |
+| `mcp/warpkm_mcp.py` (standalone fallback) | every key | every key it loaded |
+
+The keys, types, allowed values and defaults are defined in [`config/schema.json`](../config/schema.json)
+(JSON Schema 2020-12). [`config/config.example.json`](../config/config.example.json) is a complete
+example with documentation-only addresses.
+
+## Location
+
+1. `WARPKM_CONFIG_PATH`, when set.
+2. `~/.config/warpkm/config.json`, when it exists.
+3. `~/.warpkm/config.json` (legacy), when it exists.
+4. Otherwise `~/.config/warpkm/config.json` is created on the first save.
+
+On Windows, when both files exist and `WARPKM_CONFIG_PATH` is not set, `WarpKMWin` also mirrors its
+changes into the legacy file, following the same rules as below.
+
+## Rules every implementation follows
+
+These rules keep four independent writers from destroying each other's settings, or the user's.
+
+1. **Strict JSON.** The file is one JSON object, UTF-8, without comments or trailing commas.
+2. **Version.** `config_version` is `1`. A writer adds it when it is missing. A reader that finds a
+   newer version logs a warning, reads the keys it knows and keeps the rest.
+3. **Unknown keys survive.** A save re-reads the file and replaces only the keys that implementation
+   writes. Keys it does not model (for example `Bindings` for the Go peer, or keys added by a newer
+   release) are written back unchanged.
+4. **An unreadable file is never overwritten.** If the file is not valid JSON, is not an object, or
+   (in `WarpKMWin` and `warpkm-peer`, which load into typed structures) holds a value of the wrong JSON
+   type for a known key, the component logs the error, runs on defaults or its last good values, and
+   refuses every save until the file is fixed. Nothing is renamed or deleted: fix the file in place and
+   the next load and save work again. The error is reported by the `warp_diagnostics` MCP tool, and
+   tools that would change the config return `config_unreadable`.
+5. **Unknown enum values are not fatal.** Enum values are read case-insensitively. A value that is not
+   in the schema (for example `"Transport": "wifi"`) falls back to that key's default and is logged; the
+   rest of the file still loads.
+6. **Canonical spelling on write.** Writers use the spellings in the schema: `Role` `Dual`/`Host`/`Client`,
+   `Transport` `Auto`/`Usb4`/`Lan`/`Tailscale`/`UsbHid`, `CrossingEdge` `Left`/`Right`/`Top`/`Bottom`,
+   `PixelEdge` `Off`/`Left`/`Right`/`Top`/`Bottom`, `ExtraPeers[].Edge` in lower case. MCP tools reject any
+   other value with an error instead of storing it.
+7. **Locking.** A writer holds `config.json.lock` (created exclusively next to the file) for the whole
+   read-modify-write. It waits up to 2 seconds for another writer; a lock file older than 10 seconds is
+   treated as left behind by a crashed process and removed.
+8. **Backup and atomic replace.** Before each save the previous file is copied to `config.json.bak`.
+   The new content is written to `config.json.tmp` and renamed over `config.json`.
+
+`UsbHid` is a macOS-only transport (serial HID bridge). The other implementations read it as `Auto`.
+
+## Recovering from a broken file
+
+If an app logs `config.json could not be read`, open the file, fix the JSON error it names (or restore
+`config.json.bak`, the version before the last save), and restart the app. Until then no component
+writes to the file, so nothing in it is lost.
