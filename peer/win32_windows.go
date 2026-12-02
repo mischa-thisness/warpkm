@@ -521,6 +521,8 @@ func getClipboardText() string {
 	return string(utf16.Decode(u16))
 }
 
+func setLocalClipboardCallback(cb func(string)) {}
+
 // Win32 Host Mode (when Legion acts as Host -> MacBook as Client)
 // Uses WH_MOUSE_LL + WH_KEYBOARD_LL on a dedicated OS-locked thread.
 var (

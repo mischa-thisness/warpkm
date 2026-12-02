@@ -60,6 +60,7 @@ public sealed class WarpViewModel : INotifyPropertyChanged, IDisposable
     private readonly WarpConfig _cfg;
     public WarpConfig CurrentConfig => _cfg;
     public UdpEngine Udp { get; }
+    public ClipboardSyncService ClipboardSyncEngine { get; }
     public Win32InputController Input { get; }
     public WarpKMAgentServer? AgentServer { get; private set; }
     private readonly WarpIpcServer _ipc;
@@ -131,7 +132,9 @@ public sealed class WarpViewModel : INotifyPropertyChanged, IDisposable
         _startAtLogin = SystemHelpers.IsScheduledTaskInstalled();
 
         Udp = new UdpEngine();
+        ClipboardSyncEngine = new ClipboardSyncService(Udp);
         Input = new Win32InputController(Udp);
+        Input.AttachClipboardSync(ClipboardSyncEngine);
 
         Udp.PathsUpdated += OnPathsUpdated;
         Udp.PixelPathsUpdated += OnPixelPathsUpdated;
@@ -191,6 +194,7 @@ public sealed class WarpViewModel : INotifyPropertyChanged, IDisposable
         if (startEngine)
         {
             Udp.Start(WkmProto.DefaultPort);
+            ClipboardSyncEngine.Start(_cfg);
             Input.Start();
             AgentServer = new WarpKMAgentServer(this);
             AgentServer.Start();
@@ -1234,7 +1238,7 @@ public sealed class WarpViewModel : INotifyPropertyChanged, IDisposable
         PixelDaemonBusy = true;
         try
         {
-            await SystemHelpers.StartPixelPeerDaemonAsync(_cfg.PixelLanIp, _cfg.PixelTailscaleIp, _cfg.LanPeerIp, _cfg.TailscalePeerIp);
+            await SystemHelpers.StartPixelPeerDaemonAsync(_cfg.PixelLanIp, _cfg.PixelTailscaleIp, _cfg.LanPeerIp, _cfg.TailscalePeerIp, _cfg.ClipboardPort, _cfg.ClipboardToken);
             Udp.TickHeartbeatAndProbe();
         }
         finally
@@ -1399,6 +1403,7 @@ public sealed class WarpViewModel : INotifyPropertyChanged, IDisposable
             _cfg.Transport, _cfg.Role,
             _cfg.Usb4PeerIp, _cfg.LanPeerIp, _cfg.TailscalePeerIp,
             _cfg.PixelEnabled, _cfg.PixelLanIp, _cfg.PixelTailscaleIp);
+        ClipboardSyncEngine.UpdateConfig(_cfg);
         Input.UpdateSettings(_cfg);
         if (syncPeerRole)
         {
@@ -1874,6 +1879,7 @@ public sealed class WarpViewModel : INotifyPropertyChanged, IDisposable
         AgentServer?.Dispose();
         _ipc.Dispose();
         Input.Dispose();
+        ClipboardSyncEngine.Dispose();
         Udp.Dispose();
     }
 }

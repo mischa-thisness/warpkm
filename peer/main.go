@@ -35,6 +35,7 @@ type Agent struct {
 	paused    atomic.Bool
 	locked    atomic.Bool
 	cfgPath   string
+	clipSync  *ClipSyncManager
 
 	mu                   sync.Mutex
 	activePeer           *net.UDPAddr
@@ -150,8 +151,14 @@ func (a *Agent) sendLeave(addr *net.UDPAddr, edge uint8, norm uint16) {
 		a.sendTo(dst, payload)
 	}(addr, append([]byte(nil), buf[:n]...))
 
-	// Also push local clipboard text back to host on return if changed
-	if clip := getClipboardText(); clip != "" && len(clip) <= 1350 {
+	// Also push local clipboard text back to host on return if changed (prefer WKC1; legacy UDP fallback)
+	if a.clipSync != nil {
+		go func(dst *net.UDPAddr) {
+			if clip := getClipboardText(); clip != "" {
+				a.clipSync.OnLocalClipboardText(clip)
+			}
+		}(addr)
+	} else if clip := getClipboardText(); clip != "" && len(clip) <= 1350 {
 		a.mu.Lock()
 		changed := clip != a.lastClipSent
 		if changed {
@@ -494,6 +501,9 @@ func (a *Agent) handlePacket(data []byte, src *net.UDPAddr) {
 	case MsgClipboardText:
 		if len(data) > HeaderSize {
 			txt := string(data[HeaderSize:])
+			if a.clipSync != nil && (a.clipSync.HasRecentWkc1Activity() || a.clipSync.MatchesCurrentOrPrefix(txt)) {
+				return
+			}
 			a.mu.Lock()
 			a.lastClipSent = txt
 			a.mu.Unlock()
@@ -657,6 +667,10 @@ func parseEndpoints(raw string) []PeerEndpoint {
 
 func main() {
 	listenAddr := flag.String("listen", ":48890", "UDP listen address")
+	clipListenFlag := flag.String("clip-listen", ":48891", "WKC1 reliable clipboard TCP listen address (empty to disable)")
+	clipTokenFlag := flag.String("clip-token", "", "Optional WKC1 clipboard HMAC-SHA256 shared token")
+	clipTokenFileFlag := flag.String("clip-token-file", "", "Optional path to file containing WKC1 clipboard shared token")
+	clipPeersFlag := flag.String("clip-peers", "", "Optional logical clipboard peer groups (name=ip1|ip2,name2=ip3|ip4)")
 	peersFlag := flag.String("peers", "", "Comma-separated host endpoints (tag:ip:port); defaults to WARPKM_PEERS or config.json")
 	roleFlag := flag.String("role", "client", "Initial role: client or host")
 	edgeFlag := flag.String("edge", "right", "Host crossing edge when role=host (left/right/top/bottom)")
@@ -727,6 +741,33 @@ func main() {
 		boundPort: boundPort,
 		cfgPath:   cfgPath,
 	}
+
+	cfgClipPort, cfgClipToken := loadClipConfigValues(cfgPath)
+	clipToken := strings.TrimSpace(*clipTokenFlag)
+	if clipToken == "" && strings.TrimSpace(*clipTokenFileFlag) != "" {
+		if rawTok, tokErr := os.ReadFile(strings.TrimSpace(*clipTokenFileFlag)); tokErr == nil {
+			clipToken = strings.TrimSpace(string(rawTok))
+		}
+	}
+	if clipToken == "" {
+		clipToken = cfgClipToken
+	}
+	clipListen := strings.TrimSpace(*clipListenFlag)
+	clipPort := cfgClipPort
+	if clipListen != "" {
+		if _, pStr, err := net.SplitHostPort(clipListen); err == nil {
+			if pn, err2 := net.LookupPort("tcp", pStr); err2 == nil && pn > 0 {
+				clipPort = pn
+			}
+		}
+	}
+	clipGroups := parseClipPeerGroups(*clipPeersFlag, eps, clipPort)
+	clipMgr := newClipSyncManager(clipListen, clipPort, clipToken, agent.sessionID, clipGroups, setClipboardText)
+	if err := clipMgr.Start(); err != nil {
+		log.Printf("[clip] WKC1 TCP listen warning (%s): %v", clipListen, err)
+	}
+	agent.clipSync = clipMgr
+	setLocalClipboardCallback(clipMgr.OnLocalClipboardText)
 	if strings.EqualFold(*roleFlag, "host") {
 		agent.role.Store(uint32(RoleHost))
 		var e uint8 = EdgeRight
@@ -769,6 +810,9 @@ func main() {
 	go func() {
 		<-sigCh
 		close(stop)
+		if agent.clipSync != nil {
+			agent.clipSync.Close()
+		}
 		if mcpSrv != nil {
 			mcpSrv.close()
 		}

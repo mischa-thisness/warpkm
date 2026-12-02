@@ -579,6 +579,7 @@ public sealed class PeerPathInfo
     public uint SessionId { get; set; }
 
     public bool IsAlive => (DateTime.UtcNow - LastSeenUtc).TotalSeconds < 4.0;
+    public bool IsFresh => (DateTime.UtcNow - LastSeenUtc).TotalSeconds < 2.0;
 
     public string OsName => OsCode switch
     {

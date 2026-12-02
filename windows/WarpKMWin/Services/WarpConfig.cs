@@ -39,6 +39,8 @@ public sealed class WarpConfig
     public int BarrierMs { get; set; } = 40;
     public bool SwapCmdCtrl { get; set; } = true;
     public bool ClipboardSync { get; set; } = true;
+    public int ClipboardPort { get; set; } = WkcProto.DefaultPort;
+    public string ClipboardToken { get; set; } = "";
     public bool LockToCurrent { get; set; } = false;
     public bool ScrollNatural { get; set; } = false;
     public string HotkeyToggle { get; set; } = "Ctrl+Alt+W";
@@ -123,6 +125,8 @@ public sealed class WarpConfig
                     if (string.IsNullOrWhiteSpace(cfg.PrimaryPeerName)) cfg.PrimaryPeerName = "studio-mac";
                     if (string.IsNullOrWhiteSpace(cfg.PixelPeerName)) cfg.PixelPeerName = "phone-peer";
                     if (cfg.AgentMcpPort <= 0 || cfg.AgentMcpPort > 65535) cfg.AgentMcpPort = 18433;
+                    if (cfg.ClipboardPort <= 0 || cfg.ClipboardPort > 65535) cfg.ClipboardPort = WkcProto.DefaultPort;
+                    cfg.ClipboardToken ??= "";
                     return cfg;
                 }
             }
@@ -287,7 +291,7 @@ Register-ScheduledTask -TaskName 'WarpKM-Peer' -Action $action -Trigger $trigger
         return "adb";
     }
 
-    public static Task<bool> StartPixelPeerDaemonAsync(string pixelLanIp, string pixelTsIp, string macLanIp, string macTsIp)
+    public static Task<bool> StartPixelPeerDaemonAsync(string pixelLanIp, string pixelTsIp, string macLanIp, string macTsIp, int clipPort = WkcProto.DefaultPort, string clipToken = "")
     {
         return Task.Run(() =>
         {
@@ -348,6 +352,18 @@ Register-ScheduledTask -TaskName 'WarpKM-Peer' -Action $action -Trigger $trigger
                     RunProcessCapture(adb, $"-s {serial} push \"{localBin}\" /data/local/tmp/warpkm-android", 15000);
                 }
 
+                if (!string.IsNullOrWhiteSpace(clipToken))
+                {
+                    string tokTmp = Path.Combine(Path.GetTempPath(), $"warpkm_clip_tok_{Environment.ProcessId}.tmp");
+                    try
+                    {
+                        File.WriteAllText(tokTmp, clipToken.Trim(), new System.Text.UTF8Encoding(false));
+                        RunProcessCapture(adb, $"-s {serial} push \"{tokTmp}\" /data/local/tmp/warpkm-clip.token", 5000);
+                        RunProcessCapture(adb, $"-s {serial} shell \"chmod 600 /data/local/tmp/warpkm-clip.token\"", 3000);
+                    }
+                    finally { try { File.Delete(tokTmp); } catch { } }
+                }
+
                 string localLan = GetLocalLanIpv4() ?? "";
                 string localTs = GetLocalTailscaleIpv4() ?? "";
                 var peerList = new List<string>();
@@ -357,9 +373,17 @@ Register-ScheduledTask -TaskName 'WarpKM-Peer' -Action $action -Trigger $trigger
                 if (!string.IsNullOrWhiteSpace(localTs)) peerList.Add($"ts:{localTs}:48890");
                 string peersArg = string.Join(",", peerList.Distinct(StringComparer.OrdinalIgnoreCase));
 
-                string launchCmd = $"-s {serial} shell \"chmod 755 /data/local/tmp/warpkm-android && setsid /data/local/tmp/warpkm-android -listen :48890 -peers {peersArg} -role client -log /data/local/tmp/warpkm-android.log </dev/null >/dev/null 2>&1 &\"";
+                int cp = clipPort is > 0 and <= 65535 ? clipPort : WkcProto.DefaultPort;
+                var clipGroups = new List<string>();
+                var macClip = new[] { macLanIp?.Trim(), macTsIp?.Trim() }.Where(s => !string.IsNullOrWhiteSpace(s)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+                var winClip = new[] { localLan, localTs }.Where(s => !string.IsNullOrWhiteSpace(s)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+                if (macClip.Count > 0) clipGroups.Add("mac=" + string.Join("|", macClip));
+                if (winClip.Count > 0) clipGroups.Add("desk=" + string.Join("|", winClip));
+                string clipPeersFlag = clipGroups.Count > 0 ? $" -clip-peers '{string.Join(",", clipGroups)}'" : "";
+                string tokFlag = !string.IsNullOrWhiteSpace(clipToken) ? " -clip-token-file /data/local/tmp/warpkm-clip.token" : "";
+                string launchCmd = $"-s {serial} shell \"chmod 755 /data/local/tmp/warpkm-android && setsid /data/local/tmp/warpkm-android -listen :48890 -clip-listen :{cp}{clipPeersFlag}{tokFlag} -peers {peersArg} -role client -log /data/local/tmp/warpkm-android.log </dev/null >/dev/null 2>&1 &\"";
                 RunProcessCapture(adb, launchCmd, 5000);
-                Log($"[pixel] StartPeer launched on {serial} (peers={peersArg})");
+                Log($"[pixel] StartPeer launched on {serial} (peers={peersArg}, clipPort={cp})");
                 return true;
             }
             catch (Exception ex)

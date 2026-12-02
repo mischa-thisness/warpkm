@@ -26,7 +26,7 @@ public sealed class UdpEngine : IDisposable
     };
     private TransportTag? _activeTag;
     private uint _lastMacSessionId;
-    private DateTime _lastMacRxUtc = DateTime.MinValue;
+    private long _lastMacRxTicks;
 
     // Secondary peer (Android UHID)
     private bool _pixelEnabled = true;
@@ -38,7 +38,8 @@ public sealed class UdpEngine : IDisposable
     };
     private TransportTag? _pixelActiveTag;
     private uint _lastPixelSessionId;
-    private DateTime _lastPixelRxUtc = DateTime.MinValue;
+    private long _lastPixelRxTicks;
+    private int _probeInFlight;
     private long _txPackets;
     private long _rxPackets;
     private int _boundPort = WkmProto.DefaultPort;
@@ -169,7 +170,7 @@ public sealed class UdpEngine : IDisposable
             };
             _recvThread.Start();
 
-            _probeIntervalMs = (_uiVisible || _remoteActive) ? 1000 : 1500;
+            _probeIntervalMs = _remoteActive ? 500 : (_uiVisible ? 1000 : 1500);
             _probeTimer = new System.Threading.Timer(_ => TickHeartbeatAndProbe(), null, 200, _probeIntervalMs);
             if (!_netChangeHooked)
             {
@@ -207,15 +208,39 @@ public sealed class UdpEngine : IDisposable
             bool becameRemote = remoteActive && !_remoteActive;
             _uiVisible = uiVisible;
             _remoteActive = remoteActive;
-            int desiredMs = (uiVisible || remoteActive) ? 1000 : 1500;
+            int desiredMs = _remoteActive ? 500 : (_uiVisible ? 1000 : 1500);
             if (desiredMs != _probeIntervalMs)
             {
                 _probeIntervalMs = desiredMs;
-                _probeTimer?.Change(becameRemote ? 100 : desiredMs, desiredMs);
+                _probeTimer?.Change(desiredMs, desiredMs);
             }
             if (becameVisible || becameRemote)
             {
                 if (becameVisible) _lastUsb4CheckUtc = DateTime.MinValue;
+                triggerNow = true;
+            }
+        }
+        if (triggerNow)
+        {
+            ThreadPool.QueueUserWorkItem(_ => TickHeartbeatAndProbe());
+        }
+    }
+
+    public void SetRemoteActiveImmediate(bool remoteActive)
+    {
+        bool triggerNow = false;
+        lock (_stateLock)
+        {
+            bool becameRemote = remoteActive && !_remoteActive;
+            _remoteActive = remoteActive;
+            int desiredMs = _remoteActive ? 500 : (_uiVisible ? 1000 : 1500);
+            if (desiredMs != _probeIntervalMs)
+            {
+                _probeIntervalMs = desiredMs;
+                _probeTimer?.Change(desiredMs, desiredMs);
+            }
+            if (becameRemote)
+            {
                 triggerNow = true;
             }
         }
@@ -399,14 +424,29 @@ public sealed class UdpEngine : IDisposable
 
     public bool IsActiveControlTargetWired() => _activeControlTargetWiredVolatile;
 
-    public TimeSpan TimeSinceLastPeerRx(RemoteTarget target = RemoteTarget.Mac)
+    public TransportTag? GetActiveTag(RemoteTarget target = RemoteTarget.Mac)
     {
         lock (_stateLock)
         {
-            var dt = target == RemoteTarget.Pixel ? _lastPixelRxUtc : _lastMacRxUtc;
-            if (dt == DateTime.MinValue) return TimeSpan.MaxValue;
-            return DateTime.UtcNow - dt;
+            return target == RemoteTarget.Pixel ? _pixelActiveTag : _activeTag;
         }
+    }
+
+    private void MarkPeerRx(bool isPixel)
+    {
+        long nowTicks = DateTime.UtcNow.Ticks;
+        if (isPixel) Volatile.Write(ref _lastPixelRxTicks, nowTicks);
+        else Volatile.Write(ref _lastMacRxTicks, nowTicks);
+    }
+
+    public TimeSpan TimeSinceLastPeerRx(RemoteTarget target = RemoteTarget.Mac)
+    {
+        long ticks = target == RemoteTarget.Pixel
+            ? Volatile.Read(ref _lastPixelRxTicks)
+            : Volatile.Read(ref _lastMacRxTicks);
+        if (ticks == 0) return TimeSpan.MaxValue;
+        long delta = DateTime.UtcNow.Ticks - ticks;
+        return delta <= 0 ? TimeSpan.Zero : TimeSpan.FromTicks(delta);
     }
 
     private uint NextSeq() => unchecked((uint)Interlocked.Increment(ref _seqCounter));
@@ -662,6 +702,19 @@ public sealed class UdpEngine : IDisposable
 
     public void TickHeartbeatAndProbe()
     {
+        if (Interlocked.Exchange(ref _probeInFlight, 1) != 0) return;
+        try
+        {
+            TickHeartbeatAndProbeCore();
+        }
+        finally
+        {
+            Volatile.Write(ref _probeInFlight, 0);
+        }
+    }
+
+    private void TickHeartbeatAndProbeCore()
+    {
         var (w, h) = ScreenDimensionsProvider?.Invoke() ?? (3840, 2160);
         WarpRole role;
         Dictionary<TransportTag, string> cfg;
@@ -683,7 +736,7 @@ public sealed class UdpEngine : IDisposable
             pxCfg = new Dictionary<TransportTag, string>(_pixelConfiguredIps);
             alivePx = _pixelPaths.Where(kv => kv.Value.IsAlive).Select(kv => (kv.Key, kv.Value.EndPoint)).ToList();
             _idleTickCount++;
-            shouldPing = true; // Keep live tray RTT color in sync every 1s (active/UI) or 2s (idle)
+            shouldPing = true; // Keep live tray RTT color & active control liveness fresh (500ms active / 1s UI / 1.5s idle)
             needUsb4Check = (DateTime.UtcNow - _lastUsb4CheckUtc).TotalSeconds >= 15.0;
             probeUsb4 = _usb4UpCached || _preference == TransportPreference.Usb4;
         }
@@ -780,12 +833,25 @@ public sealed class UdpEngine : IDisposable
             switch (_preference)
             {
                 case TransportPreference.Auto:
+                    // Prefer freshly-responding routes (<2.0s) in priority order so wireless stalls
+                    // fail over cleanly before the 4.0s expiry / safety heartbeat cutoff fires.
                     foreach (var cand in AutoPriorityOrder)
                     {
-                        if (_paths.TryGetValue(cand, out var p) && p.IsAlive)
+                        if (_paths.TryGetValue(cand, out var p) && p.IsFresh)
                         {
                             macChosen = cand;
                             break;
+                        }
+                    }
+                    if (!macChosen.HasValue)
+                    {
+                        foreach (var cand in AutoPriorityOrder)
+                        {
+                            if (_paths.TryGetValue(cand, out var p) && p.IsAlive)
+                            {
+                                macChosen = cand;
+                                break;
+                            }
                         }
                     }
                     break;
@@ -824,10 +890,21 @@ public sealed class UdpEngine : IDisposable
             {
                 foreach (var cand in PixelPriorityOrder)
                 {
-                    if (_pixelPaths.TryGetValue(cand, out var pp) && pp.IsAlive)
+                    if (_pixelPaths.TryGetValue(cand, out var pp) && pp.IsFresh)
                     {
                         pxChosen = cand;
                         break;
+                    }
+                }
+                if (!pxChosen.HasValue)
+                {
+                    foreach (var cand in PixelPriorityOrder)
+                    {
+                        if (_pixelPaths.TryGetValue(cand, out var pp) && pp.IsAlive)
+                        {
+                            pxChosen = cand;
+                            break;
+                        }
                     }
                 }
             }
@@ -906,24 +983,24 @@ public sealed class UdpEngine : IDisposable
                         {
                             if (probe.Target == RemoteTarget.Pixel)
                             {
-                                _lastPixelRxUtc = DateTime.UtcNow;
+                                MarkPeerRx(true);
                                 if (_pixelPaths.TryGetValue(probe.Tag, out var pinfo))
                                 {
                                     var prevBand = LatencyClassifier.Classify(pinfo.LastRttMs, true);
                                     var nextBand = LatencyClassifier.Classify(rttMs, true);
-                                    if (!pinfo.LastRttMs.HasValue || prevBand != nextBand || _uiVisible) needNotify = true;
+                                    if (!pinfo.LastRttMs.HasValue || prevBand != nextBand || _uiVisible || _pixelActiveTag != probe.Tag) needNotify = true;
                                     pinfo.LastRttMs = rttMs;
                                     pinfo.LastSeenUtc = DateTime.UtcNow;
                                 }
                             }
                             else
                             {
-                                _lastMacRxUtc = DateTime.UtcNow;
+                                MarkPeerRx(false);
                                 if (_paths.TryGetValue(probe.Tag, out var info))
                                 {
                                     var prevBand = LatencyClassifier.Classify(info.LastRttMs, true);
                                     var nextBand = LatencyClassifier.Classify(rttMs, true);
-                                    if (!info.LastRttMs.HasValue || prevBand != nextBand || _uiVisible) needNotify = true;
+                                    if (!info.LastRttMs.HasValue || prevBand != nextBand || _uiVisible || (_preference == TransportPreference.Auto && _activeTag != probe.Tag)) needNotify = true;
                                     info.LastRttMs = rttMs;
                                     info.LastSeenUtc = DateTime.UtcNow;
                                 }
@@ -934,6 +1011,8 @@ public sealed class UdpEngine : IDisposable
                 }
                 else
                 {
+                    uint pongSrcKey = ReadIpv4Key(rxAddr);
+                    MarkPeerRx(IsPixelSourceFast(pongSrcKey, msgType, span, n));
                     lock (_benchLock)
                     {
                         if (benchId == _activeBenchId && _benchSentTimes.Remove(seq))
@@ -957,6 +1036,8 @@ public sealed class UdpEngine : IDisposable
                 BinaryPrimitives.WriteUInt64LittleEndian(resp[24..32], sendNs);
                 BinaryPrimitives.WriteUInt32LittleEndian(resp[32..36], procUs);
                 try { sock.SendTo(resp, SocketFlags.None, rxAddr); } catch { }
+                uint pingSrcKey = ReadIpv4Key(rxAddr);
+                MarkPeerRx(IsPixelSourceFast(pingSrcKey, msgType, span, n));
                 continue;
             }
 
@@ -965,18 +1046,17 @@ public sealed class UdpEngine : IDisposable
             var senderTarget = isPixelSender ? RemoteTarget.Pixel : RemoteTarget.Mac;
 
             bool restarted = false;
+            MarkPeerRx(isPixelSender);
             lock (_stateLock)
             {
                 if (isPixelSender)
                 {
-                    _lastPixelRxUtc = DateTime.UtcNow;
                     if (_lastPixelSessionId != 0 && peerSession != _lastPixelSessionId)
                         restarted = true;
                     _lastPixelSessionId = peerSession;
                 }
                 else
                 {
-                    _lastMacRxUtc = DateTime.UtcNow;
                     if (_lastMacSessionId != 0 && peerSession != _lastMacSessionId)
                     {
                         restarted = true;

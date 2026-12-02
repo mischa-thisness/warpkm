@@ -16,6 +16,8 @@
   "BarrierMs": 40,
   "SwapCmdCtrl": true,
   "ClipboardSync": true,
+  "ClipboardPort": 48891,
+  "ClipboardToken": "",
   "LockToCurrent": false,
   "ScrollNatural": false,
   "HotkeyToggle": "Ctrl+Alt+W",

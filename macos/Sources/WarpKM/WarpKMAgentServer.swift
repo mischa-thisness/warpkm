@@ -674,26 +674,18 @@ final class WarpKMAgentServer: @unchecked Sendable {
             let text = (args["text"] as? String) ?? InputController.readLocalClipboardText()
             let setLocal = (args["set_local"] as? Bool) ?? false
             guard !text.isEmpty else { return (false, ["ok": false, "error": "empty_clipboard_text"]) }
-            if setLocal { InputController.writeLocalClipboardText(text) }
 
             if action == "push_to_peer" {
-                let peerArg = ((args["peer"] as? String) ?? "primary").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                let isPx = (peerArg == "pixel" || peerArg == "android" || peerArg == (onMain { $0.pixelPeerName.lowercased() } ?? "phone-peer"))
-                m.udp.sendClipboardText(text, target: isPx ? .pixel : .legion)
-                let peerName = onMain { isPx ? $0.pixelPeerName : $0.primaryPeerName } ?? peerArg
-                return (true, ["ok": true, "action": action, "peer": peerName, "bytes_utf8": min(1350, text.utf8.count), "set_local": setLocal])
+                let peerArg = ((args["peer"] as? String) ?? "primary").trimmingCharacters(in: .whitespacesAndNewlines)
+                let res = m.clipSync.pushTextToPeerSync(peerQuery: peerArg, text: text, setLocal: setLocal, force: true)
+                return (true, ["ok": res.ok, "action": action, "peer": res.peerName, "ip": res.ip, "transport": res.transport, "ack_status": res.ackStatus, "bytes_utf8": res.bytes, "elapsed_ms": res.elapsedMs, "set_local": setLocal])
             }
             if action == "sync_all" {
-                let names = onMain { model -> [String] in
-                    var list = [model.primaryPeerName]
-                    model.udp.sendClipboardText(text, target: .legion)
-                    if model.pixelEnabled {
-                        model.udp.sendClipboardText(text, target: .pixel)
-                        list.append(model.pixelPeerName)
-                    }
-                    return list
-                } ?? []
-                return (true, ["ok": true, "action": "sync_all", "peers_pushed": names, "bytes_utf8": min(1350, text.utf8.count), "set_local": setLocal])
+                let results = m.clipSync.syncTextAllSync(text: text, setLocal: setLocal, force: true)
+                let list: [[String: Any]] = results.map { r in
+                    ["peer": r.peerName, "ok": r.ok, "ip": r.ip, "transport": r.transport, "ack_status": r.ackStatus, "elapsed_ms": r.elapsedMs]
+                }
+                return (true, ["ok": results.contains(where: { $0.ok }), "action": "sync_all", "peers_pushed": list, "bytes_utf8": text.utf8.count, "set_local": setLocal])
             }
             return (false, ["ok": false, "error": "unknown_action", "action": action])
 

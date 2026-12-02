@@ -17,6 +17,7 @@ namespace WarpKMWin.Services;
 public sealed class Win32InputController : IDisposable
 {
     private readonly UdpEngine _udp;
+    private ClipboardSyncService? _clipSync;
     private readonly object _lock = new();
 
     // Settings
@@ -429,6 +430,7 @@ public sealed class Win32InputController : IDisposable
 
         if (wasCtrl)
         {
+            if (!wasClient) _udp.SetRemoteActiveImmediate(false);
             _udp.SendReleaseAll(wasTarget);
             if (restorePoint.HasValue)
             {
@@ -466,6 +468,7 @@ public sealed class Win32InputController : IDisposable
     {
         bool ctrl, cli, needBoundsRefresh;
         RemoteTarget ctrlTarget;
+        ulong enteredRemoteNs, clientEnteredNs;
         int? hzOut = null;
         ulong now = WkmProto.MonotonicNowNs();
 
@@ -474,6 +477,8 @@ public sealed class Win32InputController : IDisposable
             ctrl = _controllingRemote;
             ctrlTarget = _activeRemoteTarget;
             cli = _clientControlled;
+            enteredRemoteNs = _enteredRemoteNs;
+            clientEnteredNs = _clientEnteredNs;
             ulong refreshIntervalNs = (ctrl || cli) ? 5_000_000_000UL : 30_000_000_000UL;
             needBoundsRefresh = (now - _lastBoundsRefreshNs >= refreshIntervalNs);
             if (now - _lastStatTick >= 1_000_000_000UL)
@@ -493,10 +498,17 @@ public sealed class Win32InputController : IDisposable
 
         if (ctrl)
         {
+            var activeTag = _udp.GetActiveTag(ctrlTarget);
+            bool wired = ctrlTarget != RemoteTarget.Pixel && activeTag == TransportTag.Usb4;
+            double timeoutMs = wired ? 2500.0 : 4000.0;
+            double sinceEnterMs = (now >= enteredRemoteNs) ? (now - enteredRemoteNs) / 1_000_000.0 : 0.0;
+            bool inEnterGrace = !wired && sinceEnterMs < 1500.0;
             var sinceRx = _udp.TimeSinceLastPeerRx(ctrlTarget);
-            if (!_udp.IsPeerAlive(ctrlTarget) || sinceRx.TotalMilliseconds > 2500)
+            bool alive = _udp.IsPeerAlive(ctrlTarget);
+            if (!inEnterGrace && (!alive || sinceRx.TotalMilliseconds > timeoutMs))
             {
-                SystemHelpers.Log($"[safety] {ctrlTarget.Label()} heartbeat timeout while controlling — auto-releasing to Legion");
+                string pathBadge = activeTag?.ShortBadge() ?? "none";
+                SystemHelpers.Log($"[safety] {ctrlTarget.Label()} heartbeat timeout while controlling (sinceRx={sinceRx.TotalMilliseconds:F0}ms, limit={timeoutMs:F0}ms, alive={alive}, path={pathBadge}) — auto-releasing to Legion");
                 ForceReleaseToLocal();
             }
             else if (now - Volatile.Read(ref _lastHookRearmNs) >= 500_000_000UL)
@@ -509,10 +521,14 @@ public sealed class Win32InputController : IDisposable
         }
         if (cli)
         {
+            bool wired = _udp.GetActiveTag(RemoteTarget.Mac) == TransportTag.Usb4;
+            double timeoutMs = wired ? 2500.0 : 4000.0;
+            double sinceClientEnterMs = (now >= clientEnteredNs) ? (now - clientEnteredNs) / 1_000_000.0 : 0.0;
+            bool inEnterGrace = !wired && sinceClientEnterMs < 1500.0;
             var sinceMacRx = _udp.TimeSinceLastPeerRx(RemoteTarget.Mac);
-            if (sinceMacRx.TotalMilliseconds > 2500)
+            if (!inEnterGrace && sinceMacRx.TotalMilliseconds > timeoutMs)
             {
-                SystemHelpers.Log("[safety] Remote host heartbeat timeout while controlled — releasing all injected inputs");
+                SystemHelpers.Log($"[safety] Remote host heartbeat timeout while controlled (sinceRx={sinceMacRx.TotalMilliseconds:F0}ms, limit={timeoutMs:F0}ms) — releasing all injected inputs");
                 HandleClientReleaseAll();
             }
         }
@@ -562,6 +578,7 @@ public sealed class Win32InputController : IDisposable
         // re-armed their own hooks on prior foreground switches (e.g. Windows Hex) cannot steal keys.
         RequestHostHookRearm();
         _udp.SetActiveControlTarget(target);
+        _udp.SetRemoteActiveImmediate(true);
         _udp.SendEnter(target, edge, normPos);
         SystemHelpers.Log($"[host] ENTER -> {target.Label()} edge={edge} norm={normPos}");
 
@@ -1461,6 +1478,7 @@ public sealed class Win32InputController : IDisposable
             _stuckMoves = 0;
             _stuckStartNs = 0;
         }
+        _udp.SetRemoteActiveImmediate(true);
         SystemHelpers.Log($"[client] ENTER hostEdge={hostEdge} -> ourEdge={ourEdge} pos=({ex},{ey}) frac={hostFrac:0.00} disp={outer.W}x{outer.H}");
         ControlledByRemoteChanged?.Invoke(true);
     }
@@ -1723,9 +1741,11 @@ public sealed class Win32InputController : IDisposable
     private void HandleClientReleaseAll()
     {
         bool wasClient;
+        bool stillCtrl;
         lock (_lock)
         {
             wasClient = _clientControlled || _clientHeldKeys.Count > 0 || _clientHeldBtns.Count > 0;
+            stillCtrl = _controllingRemote;
             _clientControlled = false;
             _canHostVolatile = _enabled && (_role == WarpRole.Host || _role == WarpRole.Dual);
             _clientEdgePushAccum = 0;
@@ -1738,6 +1758,7 @@ public sealed class Win32InputController : IDisposable
         }
         if (wasClient)
         {
+            if (!stillCtrl) _udp.SetRemoteActiveImmediate(false);
             ReleaseAllInjected();
             ControlledByRemoteChanged?.Invoke(false);
         }
@@ -1760,18 +1781,28 @@ public sealed class Win32InputController : IDisposable
 
     // MARK: - Clipboard Helpers
 
-    public static string ReadLocalClipboardText() => GetClipboardText();
+    public void AttachClipboardSync(ClipboardSyncService clipSync)
+    {
+        _clipSync = clipSync;
+    }
+
+    public static string ReadLocalClipboardText() => ClipboardSyncService.ReadWin32UnicodeText();
 
     public static void WriteLocalClipboardText(string text)
     {
-        if (text != null) SetClipboardText(text);
+        if (text != null) ClipboardSyncService.WriteWin32UnicodeText(text);
     }
 
     private void PushLocalClipboardAsync(RemoteTarget target)
     {
+        if (_clipSync != null)
+        {
+            _clipSync.EnsureSyncedOnCrossAsync(target);
+            return;
+        }
         ThreadPool.QueueUserWorkItem(_ =>
         {
-            string txt = GetClipboardText();
+            string txt = ClipboardSyncService.ReadWin32UnicodeText();
             if (string.IsNullOrEmpty(txt)) return;
             if (txt.Length > 1350)
             {
@@ -1780,13 +1811,11 @@ public sealed class Win32InputController : IDisposable
                     txt = txt[..^1];
             }
             if (string.IsNullOrEmpty(txt)) return;
-            bool changed;
-            lock (_lock)
-            {
-                changed = !_lastClipSentByTarget.TryGetValue(target, out var prev) || !string.Equals(txt, prev, StringComparison.Ordinal);
-                if (changed) _lastClipSentByTarget[target] = txt;
-            }
-            if (changed) _udp.SendClipboardText(txt, target);
+            _udp.SendClipboardText(txt, target);
+            Thread.Sleep(2);
+            _udp.SendClipboardText(txt, target);
+            Thread.Sleep(5);
+            _udp.SendClipboardText(txt, target);
         });
     }
 
@@ -1796,10 +1825,15 @@ public sealed class Win32InputController : IDisposable
         lock (_lock)
         {
             sync = _clipboardSync;
-            if (sync) _lastClipSentByTarget[fromTarget] = text;
         }
         if (!sync || string.IsNullOrEmpty(text)) return;
-        SetClipboardText(text);
+
+        // Guard against legacy 1350-byte truncated UDP packets clobbering full WKC1 clipboard
+        if (_clipSync != null && (_clipSync.HasRecentWkc1Peer(fromTarget) || _clipSync.MatchesCurrentOrPrefixText(text)))
+        {
+            return;
+        }
+        ClipboardSyncService.WriteWin32UnicodeText(text);
     }
 
     // MARK: - Win32 SendInput & Geometry Helpers

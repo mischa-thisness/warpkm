@@ -817,60 +817,45 @@ public sealed class WarpKMAgentServer : IDisposable
                 if (string.IsNullOrEmpty(text))
                     return (false, new { ok = false, error = "empty_clipboard_text" });
 
-                if (setLocal) Win32InputController.WriteLocalClipboardText(text);
-
                 if (action == "push_to_peer")
                 {
-                    string peerArg = GetString(args, "peer").Trim().ToLowerInvariant();
-                    var resolved = string.IsNullOrEmpty(peerArg) ? RemoteTarget.Mac : ResolveBuiltInTarget(peerArg, cfg);
-                    if (resolved.HasValue)
+                    string peerArg = GetString(args, "peer").Trim();
+                    var res = await _vm.ClipboardSyncEngine.PushTextToPeerAsync(peerArg, text, setLocal: setLocal, force: true).ConfigureAwait(false);
+                    if (res.Error == "unknown_peer")
+                        return (false, new { ok = false, error = "unknown_peer", peer = peerArg });
+                    return (true, new
                     {
-                        _vm.Udp.SendClipboardText(text, resolved.Value);
-                        return (true, new
-                        {
-                            ok = true,
-                            action,
-                            peer = resolved.Value == RemoteTarget.Pixel ? cfg.PixelPeerName : cfg.PrimaryPeerName,
-                            bytes_utf8 = Math.Min(1350, Encoding.UTF8.GetByteCount(text)),
-                            set_local = setLocal
-                        });
-                    }
-                    var extra = FindExtraPeer(cfg, peerArg);
-                    if (extra != null)
-                    {
-                        string ip = FirstNonEmpty(extra.Usb4Ip, extra.LanIp, extra.TailscaleIp);
-                        if (string.IsNullOrEmpty(ip)) return (false, new { ok = false, error = "peer_has_no_route", peer = extra.Name });
-                        _vm.Udp.SendClipboardToIp(ip, extra.Port, text);
-                        return (true, new { ok = true, action, peer = extra.Name, ip, bytes_utf8 = Math.Min(1350, Encoding.UTF8.GetByteCount(text)) });
-                    }
-                    return (false, new { ok = false, error = "unknown_peer", peer = peerArg });
+                        ok = res.Ok,
+                        action,
+                        peer = res.PeerName,
+                        ip = res.Ip,
+                        transport = res.Transport,
+                        ack_status = res.AckStatus,
+                        bytes_utf8 = res.Bytes,
+                        elapsed_ms = res.ElapsedMs,
+                        error = res.Error,
+                        set_local = setLocal
+                    });
                 }
 
                 if (action == "sync_all")
                 {
-                    var pushed = new List<string>();
-                    _vm.Udp.SendClipboardText(text, RemoteTarget.Mac);
-                    pushed.Add(cfg.PrimaryPeerName);
-                    if (cfg.PixelEnabled)
-                    {
-                        _vm.Udp.SendClipboardText(text, RemoteTarget.Pixel);
-                        pushed.Add(cfg.PixelPeerName);
-                    }
-                    foreach (var ep in cfg.ExtraPeers.Where(p => p.Enabled))
-                    {
-                        string ip = FirstNonEmpty(ep.Usb4Ip, ep.LanIp, ep.TailscaleIp);
-                        if (!string.IsNullOrEmpty(ip))
-                        {
-                            _vm.Udp.SendClipboardToIp(ip, ep.Port, text);
-                            pushed.Add(string.IsNullOrEmpty(ep.Name) ? ep.Id : ep.Name);
-                        }
-                    }
+                    var results = await _vm.ClipboardSyncEngine.SyncTextAllAsync(text, setLocal: setLocal, force: true).ConfigureAwait(false);
                     return (true, new
                     {
-                        ok = true,
+                        ok = results.Any(r => r.Ok),
                         action = "sync_all",
-                        peers_pushed = pushed,
-                        bytes_utf8 = Math.Min(1350, Encoding.UTF8.GetByteCount(text)),
+                        peers_pushed = results.Select(r => new
+                        {
+                            peer = r.PeerName,
+                            ok = r.Ok,
+                            ip = r.Ip,
+                            transport = r.Transport,
+                            ack_status = r.AckStatus,
+                            elapsed_ms = r.ElapsedMs,
+                            error = r.Error
+                        }).ToList(),
+                        bytes_utf8 = Encoding.UTF8.GetByteCount(text),
                         set_local = setLocal
                     });
                 }
@@ -1421,6 +1406,8 @@ public sealed class WarpKMAgentServer : IDisposable
         barrier_ms = cfg.BarrierMs,
         swap_cmd_ctrl = cfg.SwapCmdCtrl,
         clipboard_sync = cfg.ClipboardSync,
+        clipboard_port = cfg.ClipboardPort,
+        clipboard_token = string.IsNullOrEmpty(cfg.ClipboardToken) ? "" : "***REDACTED***",
         lock_to_current = cfg.LockToCurrent,
         scroll_natural = cfg.ScrollNatural,
         hotkey_toggle = cfg.HotkeyToggle,

@@ -7,6 +7,7 @@ final class InputController {
     private static let injectedEventTag: Int64 = 0x574B4D31 // "WKM1"
 
     private let udp: UDPEngine
+    private weak var clipSync: ClipboardSyncService?
     private let lock = NSLock()
 
     // Configuration (updated from main thread)
@@ -746,23 +747,26 @@ final class InputController {
         if Thread.isMainThread { block() } else { DispatchQueue.main.sync { block() } }
     }
 
+    func attachClipboardSync(_ service: ClipboardSyncService) {
+        lock.lock()
+        clipSync = service
+        lock.unlock()
+    }
+
     private func pushLocalClipboard(target: RemoteTarget? = nil) {
         lock.lock()
         let resolvedTarget = target ?? activeRemoteTarget
+        let cs = clipSync
         lock.unlock()
+        if let cs = cs {
+            cs.ensureSyncedOnCross(target: resolvedTarget)
+            return
+        }
         DispatchQueue.main.async { [weak self] in
             guard let self = self else { return }
             let pb = NSPasteboard.general
             guard let str = pb.string(forType: .string), !str.isEmpty else { return }
-            self.lock.lock()
-            let alreadySent = (self.lastClipSentByTarget[resolvedTarget] == str)
-            if !alreadySent {
-                self.lastClipSentByTarget[resolvedTarget] = str
-            }
-            self.lock.unlock()
-            if !alreadySent {
-                self.udp.sendClipboardText(str, target: resolvedTarget)
-            }
+            self.udp.sendClipboardText(str, target: resolvedTarget)
         }
     }
 
@@ -804,11 +808,12 @@ final class InputController {
     private func handleRemoteClipboard(from sourceTarget: RemoteTarget, text: String) {
         lock.lock()
         let syncClip = clipboardSync
-        if syncClip && !text.isEmpty {
-            lastClipSentByTarget[sourceTarget] = text
-        }
+        let cs = clipSync
         lock.unlock()
         guard syncClip, !text.isEmpty else { return }
+        if let cs = cs, cs.hasRecentWkc1Peer(sourceTarget) || cs.matchesCurrentOrPrefixText(text) {
+            return
+        }
         DispatchQueue.main.async {
             let pb = NSPasteboard.general
             pb.clearContents()

@@ -159,6 +159,7 @@ final class AppModel: ObservableObject {
     @Published var uiShowUSB4Help: Bool = false
 
     let udp: UDPEngine
+    let clipSync: ClipboardSyncService
     let input: InputController
     private(set) var agentServer: WarpKMAgentServer?
     var onMenuBarNeedsUpdate: (() -> Void)?
@@ -225,7 +226,9 @@ final class AppModel: ObservableObject {
         self.startAtLogin = FileManager.default.fileExists(atPath: Self.launchAgentPath)
 
         self.udp = UDPEngine()
+        self.clipSync = ClipboardSyncService(udp: udp)
         self.input = InputController(udp: udp)
+        self.input.attachClipboardSync(self.clipSync)
 
         udp.onPathsUpdated = { [weak self] newPaths, active in
             DispatchQueue.main.async {
@@ -337,6 +340,7 @@ final class AppModel: ObservableObject {
 
         applyAll()
         udp.start()
+        clipSync.start()
         input.start()
         refreshHardwareStatus()
         startControlSocket()
@@ -351,6 +355,7 @@ final class AppModel: ObservableObject {
         agentServer?.stop()
         agentServer = nil
         input.stop()
+        clipSync.stop()
         udp.stop()
         if controlServerFD >= 0 {
             Darwin.close(controlServerFD)
@@ -713,6 +718,23 @@ final class AppModel: ObservableObject {
             lanIP: lanPeerIP,
             tsIP: tailscalePeerIP,
             serialDevice: selectedSerialDevice,
+            pixelEnabled: pixelEnabled,
+            pixelLanIP: pixelLanIP,
+            pixelTsIP: pixelTailscaleIP
+        )
+        let shared = WarpKMAgentServer.loadSharedConfig()
+        let clipPort = UInt16((shared["ClipboardPort"] as? Int).flatMap { ($0 > 0 && $0 <= 65535) ? $0 : nil } ?? Int(WkcProto.defaultPort))
+        let clipTok = (shared["ClipboardToken"] as? String) ?? ""
+        clipSync.updateConfig(
+            enabled: enabled,
+            clipboardSync: clipboardSync,
+            port: clipPort,
+            token: clipTok,
+            primaryName: primaryPeerName,
+            pixelName: pixelPeerName,
+            usb4IP: usb4PeerIP,
+            lanIP: lanPeerIP,
+            tsIP: tailscalePeerIP,
             pixelEnabled: pixelEnabled,
             pixelLanIP: pixelLanIP,
             pixelTsIP: pixelTailscaleIP

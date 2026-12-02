@@ -3,7 +3,11 @@
 package main
 
 import (
+	"bufio"
+	_ "embed"
+	"encoding/base64"
 	"encoding/binary"
+	"io"
 	"log"
 	"math"
 	"os"
@@ -15,6 +19,9 @@ import (
 	"syscall"
 	"time"
 )
+
+//go:embed warpkm_clip.dex
+var embeddedClipDex []byte
 
 type ScreenBounds struct {
 	X, Y, W, H int32
@@ -271,7 +278,10 @@ func platformInit() func() {
 	parkCursorAtOrigin()
 	log.Printf("[uhid] Registered WarpKM Mouse & WarpKM Keyboard on /dev/uhid (screen=%dx%d scale=%.3f)", cachedBounds.W, cachedBounds.H, getCursorScale())
 
+	startAndroidClipBridge()
+
 	return func() {
+		stopAndroidClipBridge()
 		releaseAllInjected()
 		mouseDev.close()
 		kbdDev.close()
@@ -545,22 +555,211 @@ func releaseAllInjected() {
 	hidMu.Unlock()
 }
 
+var (
+	clipBridgeMu      sync.Mutex
+	clipBridgeStdin   io.WriteCloser
+	clipBridgeCmd     *exec.Cmd
+	clipBridgeStop    chan struct{}
+	clipBridgeStarted bool
+	clipValCh         chan string
+	localClipCb       func(string)
+)
+
+const androidClipDexPath = "/data/local/tmp/warpkm-clip.dex"
+
+func setLocalClipboardCallback(cb func(string)) {
+	clipBridgeMu.Lock()
+	localClipCb = cb
+	clipBridgeMu.Unlock()
+}
+
+func startAndroidClipBridge() {
+	clipBridgeMu.Lock()
+	if clipBridgeStarted {
+		clipBridgeMu.Unlock()
+		return
+	}
+	clipBridgeStarted = true
+	clipBridgeStop = make(chan struct{})
+	clipValCh = make(chan string, 1)
+	stopCh := clipBridgeStop
+	clipBridgeMu.Unlock()
+
+	if len(embeddedClipDex) > 0 {
+		_ = os.Remove(androidClipDexPath)
+		if err := os.WriteFile(androidClipDexPath, embeddedClipDex, 0444); err != nil {
+			log.Printf("[clip-android] failed to write %s: %v", androidClipDexPath, err)
+			return
+		}
+	}
+
+	go func() {
+		for {
+			select {
+			case <-stopCh:
+				return
+			default:
+			}
+			runAndroidClipBridgeOnce(stopCh)
+			select {
+			case <-stopCh:
+				return
+			case <-time.After(2 * time.Second):
+			}
+		}
+	}()
+}
+
+func runAndroidClipBridgeOnce(stopCh <-chan struct{}) {
+	appProc := "/system/bin/app_process64"
+	if _, err := os.Stat(appProc); err != nil {
+		appProc = "/system/bin/app_process"
+	}
+	cmd := exec.Command(appProc, "/system/bin", "WarpKMClipBridge")
+	cmd.Env = append(os.Environ(), "CLASSPATH="+androidClipDexPath)
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		log.Printf("[clip-android] stdin pipe error: %v", err)
+		return
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		_ = stdin.Close()
+		log.Printf("[clip-android] stdout pipe error: %v", err)
+		return
+	}
+	if err := cmd.Start(); err != nil {
+		_ = stdin.Close()
+		log.Printf("[clip-android] app_process start error: %v", err)
+		return
+	}
+
+	clipBridgeMu.Lock()
+	clipBridgeCmd = cmd
+	clipBridgeStdin = stdin
+	clipBridgeMu.Unlock()
+
+	scanner := bufio.NewScanner(stdout)
+	// Allow up to 6 MiB base64 line (~4 MiB UTF-8 clipboard text)
+	scanner.Buffer(make([]byte, 64*1024), 6*1024*1024)
+	for scanner.Scan() {
+		line := scanner.Text()
+		if line == "READY" {
+			log.Printf("[clip-android] WarpKMClipBridge ready (Android IClipboard background listener active)")
+		} else if strings.HasPrefix(line, "CLIP ") {
+			raw, decErr := base64.StdEncoding.DecodeString(strings.TrimSpace(line[5:]))
+			if decErr == nil && len(raw) > 0 {
+				text := string(raw)
+				clipBridgeMu.Lock()
+				cb := localClipCb
+				clipBridgeMu.Unlock()
+				if cb != nil {
+					go cb(text)
+				}
+			}
+		} else if strings.HasPrefix(line, "VAL ") {
+			raw, decErr := base64.StdEncoding.DecodeString(strings.TrimSpace(line[4:]))
+			val := ""
+			if decErr == nil {
+				val = string(raw)
+			}
+			select {
+			case clipValCh <- val:
+			default:
+			}
+		} else if strings.HasPrefix(line, "ERR ") {
+			log.Printf("[clip-android] bridge %s", line)
+		}
+	}
+
+	_ = cmd.Wait()
+	clipBridgeMu.Lock()
+	if clipBridgeCmd == cmd {
+		clipBridgeCmd = nil
+		clipBridgeStdin = nil
+	}
+	clipBridgeMu.Unlock()
+	select {
+	case <-stopCh:
+	default:
+		log.Printf("[clip-android] WarpKMClipBridge exited; restarting in 2s")
+	}
+}
+
+func stopAndroidClipBridge() {
+	clipBridgeMu.Lock()
+	if !clipBridgeStarted {
+		clipBridgeMu.Unlock()
+		return
+	}
+	clipBridgeStarted = false
+	close(clipBridgeStop)
+	stdin := clipBridgeStdin
+	cmd := clipBridgeCmd
+	clipBridgeStdin = nil
+	clipBridgeCmd = nil
+	clipBridgeMu.Unlock()
+
+	if stdin != nil {
+		_, _ = io.WriteString(stdin, "QUIT\n")
+		_ = stdin.Close()
+	}
+	if cmd != nil && cmd.Process != nil {
+		_ = cmd.Process.Kill()
+	}
+}
+
 func setClipboardText(text string) {
 	if text == "" {
 		return
 	}
-	// Run asynchronously so clipboard sync never adds jitter to UDP input loop.
-	// Uses Mobilerun Portal ContentProvider if installed (works reliably on Android 14-17).
+	b64 := base64.StdEncoding.EncodeToString([]byte(text))
+	clipBridgeMu.Lock()
+	stdin := clipBridgeStdin
+	if stdin != nil {
+		_, err := io.WriteString(stdin, "SET "+b64+"\n")
+		clipBridgeMu.Unlock()
+		if err == nil {
+			return
+		}
+	} else {
+		clipBridgeMu.Unlock()
+	}
+	// Fallback if bridge is still booting
 	go func(s string) {
 		_ = exec.Command("/system/bin/content", "call",
-			"--uri", "content://com.droidrun.portal/",
+			"--uri", "content://com.mobilerun.portal/",
 			"--method", "set_clipboard",
 			"--arg", s,
 		).Run()
 	}(text)
 }
 
-func getClipboardText() string { return "" }
+func getClipboardText() string {
+	clipBridgeMu.Lock()
+	stdin := clipBridgeStdin
+	ch := clipValCh
+	if stdin == nil || ch == nil {
+		clipBridgeMu.Unlock()
+		return ""
+	}
+	// Drain any stale value
+	select {
+	case <-ch:
+	default:
+	}
+	_, err := io.WriteString(stdin, "GET\n")
+	clipBridgeMu.Unlock()
+	if err != nil {
+		return ""
+	}
+	select {
+	case val := <-ch:
+		return val
+	case <-time.After(1200 * time.Millisecond):
+		return ""
+	}
+}
 
 func startHostCapture(edge uint8, cb hostEventHandler) {
 	// Android peer operates in Client mode only

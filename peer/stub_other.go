@@ -28,6 +28,7 @@ func injectKey(hidUsage uint16, down bool)       {}
 func releaseAllInjected()                        {}
 func setClipboardText(text string)               {}
 func getClipboardText() string                   { return "" }
+func setLocalClipboardCallback(cb func(string))  {}
 func startHostCapture(edge uint8, cb hostEventHandler) {
 	log.Println("[linux] evdev/uinput host capture ready for Phase 2 build")
 }
