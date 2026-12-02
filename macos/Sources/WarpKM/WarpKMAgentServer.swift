@@ -47,22 +47,165 @@ final class WarpKMAgentServer: @unchecked Sendable {
         return xdg
     }
 
-    static func loadSharedConfig() -> [String: Any] {
-        let path = configPath()
-        guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
-              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
-            return [:]
-        }
-        return obj
+    // Rules shared with WarpKMWin, warpkm-peer and mcp/warpkm_mcp.py (config/schema.json,
+    // docs/config.md): an unreadable file is never overwritten, keys this app does not write
+    // survive a save, writers hold config.json.lock and keep config.json.bak.
+
+    /// config.json schema version this build writes.
+    static let configVersion = 1
+    private static let configLockWait: TimeInterval = 2
+    private static let configLockStale: TimeInterval = 10
+    private static let configLogLock = NSLock()
+    private static var lastConfigLog = ""
+
+    enum SharedConfigRead {
+        case missing
+        case object([String: Any], Data)
+        case unreadable(String)
     }
 
-    static func saveSharedConfig(_ cfg: [String: Any]) {
+    static func readSharedConfig(path: String) -> SharedConfigRead {
+        guard FileManager.default.fileExists(atPath: path) else { return .missing }
+        let data: Data
+        do {
+            data = try Data(contentsOf: URL(fileURLWithPath: path))
+        } catch {
+            return .unreadable(error.localizedDescription)
+        }
+        do {
+            guard let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                return .unreadable("the top level is not a JSON object")
+            }
+            return .object(obj, data)
+        } catch {
+            return .unreadable(error.localizedDescription)
+        }
+    }
+
+    /// Logs a config problem once instead of on every reload of the file.
+    static func logConfigOnce(_ msg: String) {
+        configLogLock.lock()
+        defer { configLogLock.unlock() }
+        guard msg != lastConfigLog else { return }
+        lastConfigLog = msg
+        if !msg.isEmpty { NSLog("[config] %@", msg) }
+    }
+
+    /// Why config.json cannot be read right now, or nil.
+    static func configProblem() -> String? {
+        let path = configPath()
+        if case .unreadable(let reason) = readSharedConfig(path: path) {
+            return "\(path) could not be read (\(reason)); nothing is saved until it is fixed"
+        }
+        return nil
+    }
+
+    /// The parsed config.json, or [:] when it is missing or unreadable (the problem is logged and
+    /// every save is refused until the file is fixed).
+    static func loadSharedConfig() -> [String: Any] {
+        let path = configPath()
+        switch readSharedConfig(path: path) {
+        case .missing:
+            return [:]
+        case .unreadable(let reason):
+            logConfigOnce("\(path) could not be read (\(reason)); nothing is saved until it is fixed")
+            return [:]
+        case .object(let obj, _):
+            if let v = obj["config_version"] as? Int, v > configVersion {
+                logConfigOnce("\(path): config_version \(v) is newer than this build (\(configVersion)); unknown keys are kept as they are")
+            }
+            return obj
+        }
+    }
+
+    /// Applies `mutate` to the current config.json under config.json.lock and writes the result,
+    /// keeping config.json.bak. Returns false, leaving the file unchanged, when it cannot be read,
+    /// the lock is not free, or the write fails.
+    @discardableResult
+    static func updateSharedConfig(_ mutate: (inout [String: Any]) -> Void) -> Bool {
         let path = configPath()
         let url = URL(fileURLWithPath: path)
         try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        if let data = try? JSONSerialization.data(withJSONObject: cfg, options: [.prettyPrinted, .sortedKeys]) {
-            try? data.write(to: url, options: .atomic)
+        guard let unlock = lockConfigFile(path: path) else {
+            logConfigOnce("\(path).lock is held by another writer; this change was not saved")
+            return false
         }
+        defer { unlock() }
+        var cfg: [String: Any] = [:]
+        var previous: Data? = nil
+        switch readSharedConfig(path: path) {
+        case .missing:
+            break
+        case .unreadable(let reason):
+            logConfigOnce("\(path) could not be read (\(reason)); it was left unchanged and this change was not saved")
+            return false
+        case .object(let obj, let data):
+            cfg = obj
+            previous = data
+        }
+        mutate(&cfg)
+        if cfg["config_version"] == nil { cfg["config_version"] = configVersion }
+        guard JSONSerialization.isValidJSONObject(cfg),
+              let data = try? JSONSerialization.data(withJSONObject: cfg, options: [.prettyPrinted, .sortedKeys]) else {
+            logConfigOnce("\(path) was not saved: the new content is not valid JSON")
+            return false
+        }
+        do {
+            if let previous = previous {
+                try previous.write(to: URL(fileURLWithPath: path + ".bak"), options: .atomic)
+            }
+            try data.write(to: url, options: .atomic)
+            return true
+        } catch {
+            logConfigOnce("\(path) was not saved (\(error.localizedDescription))")
+            return false
+        }
+    }
+
+    /// Writes the keys in `cfg` into config.json and keeps every other key already in the file.
+    @discardableResult
+    static func saveSharedConfig(_ cfg: [String: Any]) -> Bool {
+        updateSharedConfig { disk in
+            for (key, value) in cfg {
+                let stale = disk.keys.filter { $0 != key && $0.lowercased() == key.lowercased() }
+                for k in stale { disk.removeValue(forKey: k) }
+                disk[key] = value
+            }
+        }
+    }
+
+    /// Takes config.json.lock, shared with the other WarpKM writers. Returns the release closure,
+    /// or nil when another writer still holds it after the wait.
+    private static func lockConfigFile(path: String) -> (() -> Void)? {
+        let lockPath = path + ".lock"
+        let deadline = Date().addingTimeInterval(configLockWait)
+        while true {
+            let fd = Darwin.open(lockPath, O_CREAT | O_EXCL | O_WRONLY, 0o600)
+            if fd >= 0 {
+                let pid = "\(getpid())\n"
+                _ = pid.withCString { Darwin.write(fd, $0, strlen($0)) }
+                Darwin.close(fd)
+                return { _ = Darwin.unlink(lockPath) }
+            }
+            guard errno == EEXIST else { return nil }
+            if let attrs = try? FileManager.default.attributesOfItem(atPath: lockPath),
+               let mtime = attrs[.modificationDate] as? Date,
+               Date().timeIntervalSince(mtime) > configLockStale {
+                _ = Darwin.unlink(lockPath)
+                continue
+            }
+            if Date() > deadline { return nil }
+            usleep(50_000)
+        }
+    }
+
+    static func configUnreadableResult() -> (Bool, [String: Any]) {
+        (false, [
+            "ok": false,
+            "error": "config_unreadable",
+            "detail": configProblem() ?? "config.json could not be saved",
+            "hint": "Fix the JSON error in config.json (or restore config.json.bak); nothing was written."
+        ])
     }
 
     static func resolvePort(cfg: [String: Any]? = nil) -> UInt16 {
@@ -698,6 +841,7 @@ final class WarpKMAgentServer: @unchecked Sendable {
             return (false, ["ok": false, "error": "unknown_action", "action": action])
 
         case "warp_peers_config":
+            if Self.configProblem() != nil { return Self.configUnreadableResult() }
             let res = executePeersConfig(args: args)
             if res.0 { broadcastStatusEvent() }
             return res
@@ -708,6 +852,7 @@ final class WarpKMAgentServer: @unchecked Sendable {
                 return (true, buildPreferencesSnapshot())
             }
             guard action == "set" else { return (false, ["ok": false, "error": "unknown_action", "action": action]) }
+            if Self.configProblem() != nil { return Self.configUnreadableResult() }
             var updated: [String: Any] = [:]
             onMain { model in
                 if let ln = args["local_name"] as? String, !ln.trimmingCharacters(in: .whitespaces).isEmpty {
@@ -1073,8 +1218,10 @@ final class WarpKMAgentServer: @unchecked Sendable {
 
     private func buildDiagnosticsSnapshot(includeInterfaces: Bool) -> [String: Any] {
         let stats: (listening: Bool, port: UInt16, txPackets: Int64, rxPackets: Int64) = model?.udp.socketStats() ?? (false, WKMProto.defaultPort, 0, 0)
+        let configProblem = Self.configProblem()
         return onMain { model -> [String: Any] in
             var issues: [String] = []
+            if let problem = configProblem { issues.append(problem) }
             if !stats.listening { issues.append("UDP WKM1 socket is not bound on port 48890.") }
             if !model.hasAccessibility { issues.append("macOS Accessibility permission is not granted for WarpKM.app.") }
             if model.portalsConflict { issues.append("Primary peer and Android peer edge portals overlap on the same screen edge.") }
@@ -1095,7 +1242,7 @@ final class WarpKMAgentServer: @unchecked Sendable {
                 "mcp_server": ["listening": self.isListening, "port": Int(self.port)],
                 "permissions": ["accessibility_trusted": model.hasAccessibility, "launch_agent_installed": model.startAtLogin],
                 "usb4": ["bridge_up": model.usb4Status.bridgeUp, "local_ip": model.usb4Status.localIP ?? "", "interface": model.usb4Status.interfaceName],
-                "config": ["path": Self.configPath(), "exists": FileManager.default.fileExists(atPath: Self.configPath()), "portal_conflict": model.portalsConflict],
+                "config": ["path": Self.configPath(), "exists": FileManager.default.fileExists(atPath: Self.configPath()), "readable": configProblem == nil, "portal_conflict": model.portalsConflict],
                 "peers_reachable": (model.activeTransport != nil ? 1 : 0) + (model.pixelActiveTransport != nil ? 1 : 0),
                 "issues": issues,
                 "network_interfaces": ifaces

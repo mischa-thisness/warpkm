@@ -701,28 +701,30 @@ final class AppModel: ObservableObject {
         }
         defaults.set(pixelLanIP, forKey: "pixelLanIP")
         defaults.set(pixelTailscaleIP, forKey: "pixelTailscaleIP")
-        var shared = WarpKMAgentServer.loadSharedConfig()
-        shared["LocalName"] = localName
-        shared["PrimaryPeerName"] = primaryPeerName
-        shared["PixelPeerName"] = pixelPeerName
-        shared["Enabled"] = enabled
-        shared["Role"] = role.rawValue
-        shared["Transport"] = transportPreference.rawValue
-        shared["CrossingEdge"] = crossingEdge.label
-        shared["PollingRateHz"] = pollingRate.rawValue
-        shared["Sensitivity"] = (sensitivity * 100).rounded() / 100.0
-        shared["BarrierMs"] = barrierMs
-        shared["SwapCmdCtrl"] = swapCmdCtrl
-        shared["ClipboardSync"] = clipboardSync
-        shared["LockToCurrent"] = lockToCurrent
-        shared["Usb4PeerIp"] = usb4PeerIP
-        shared["LanPeerIp"] = lanPeerIP
-        shared["TailscalePeerIp"] = tailscalePeerIP
-        shared["PixelEnabled"] = pixelEnabled
-        shared["PixelEdge"] = pixelEdge.label
-        shared["PixelLanIp"] = pixelLanIP
-        shared["PixelTailscaleIp"] = pixelTailscaleIP
-        WarpKMAgentServer.saveSharedConfig(shared)
+        // Patch only the keys this app owns into the file as it is on disk now, so keys written by
+        // the other components survive; nothing is written while config.json cannot be read.
+        WarpKMAgentServer.updateSharedConfig { shared in
+            shared["LocalName"] = localName
+            shared["PrimaryPeerName"] = primaryPeerName
+            shared["PixelPeerName"] = pixelPeerName
+            shared["Enabled"] = enabled
+            shared["Role"] = role.configName
+            shared["Transport"] = transportPreference.configName
+            shared["CrossingEdge"] = crossingEdge.configName
+            shared["PollingRateHz"] = pollingRate.rawValue
+            shared["Sensitivity"] = (sensitivity * 100).rounded() / 100.0
+            shared["BarrierMs"] = barrierMs
+            shared["SwapCmdCtrl"] = swapCmdCtrl
+            shared["ClipboardSync"] = clipboardSync
+            shared["LockToCurrent"] = lockToCurrent
+            shared["Usb4PeerIp"] = usb4PeerIP
+            shared["LanPeerIp"] = lanPeerIP
+            shared["TailscalePeerIp"] = tailscalePeerIP
+            shared["PixelEnabled"] = pixelEnabled
+            shared["PixelEdge"] = pixelEdge.configName
+            shared["PixelLanIp"] = pixelLanIP
+            shared["PixelTailscaleIp"] = pixelTailscaleIP
+        }
         applyAll()
     }
 
