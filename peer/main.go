@@ -83,8 +83,10 @@ type Agent struct {
 	// CLIPBOARD_TEXT (SEC-8) is accepted only from the peer of a current control session (the
 	// host controlling us, or the client our host mode is sending input to) or from the client
 	// that handed control back less than clipboardSessionGrace ago, at most once per
-	// clipboardMinInterval. Guarded by mu.
+	// clipboardMinInterval. hostSessionPeer and hostSessionID identify the client of the current
+	// host-mode capture: its address when the ENTER went out and its session ID. Guarded by mu.
 	hostSessionPeer net.IP
+	hostSessionID   uint32
 	hostCapturing   bool
 	clipGracePeer   net.IP
 	clipGraceUntil  time.Time
@@ -143,14 +145,25 @@ const (
 	clipboardMinInterval  = 200 * time.Millisecond
 )
 
+// fromHostClientLocked reports whether a datagram from src carrying session belongs to the client
+// of the current host-mode capture. The client may answer over another of its configured routes
+// than the one the ENTER went to, so its session ID counts as well as its address. Caller holds mu.
+func (a *Agent) fromHostClientLocked(src *net.UDPAddr, session uint32) bool {
+	if src == nil {
+		return false
+	}
+	return (a.hostSessionPeer != nil && a.hostSessionPeer.Equal(src.IP)) ||
+		(session != 0 && session == a.hostSessionID)
+}
+
 // clipboardAllowedLocked reports whether src may set the local clipboard now and, if so, starts
 // the rate-limit interval. Caller holds mu.
-func (a *Agent) clipboardAllowedLocked(src *net.UDPAddr, now time.Time) bool {
+func (a *Agent) clipboardAllowedLocked(src *net.UDPAddr, session uint32, now time.Time) bool {
 	if src == nil {
 		return false
 	}
 	inSession := (a.controlled && a.controllingPeer != nil && a.controllingPeer.IP.Equal(src.IP)) ||
-		(a.hostCapturing && a.hostSessionPeer != nil && a.hostSessionPeer.Equal(src.IP)) ||
+		(a.hostCapturing && a.fromHostClientLocked(src, session)) ||
 		(a.clipGracePeer != nil && a.clipGracePeer.Equal(src.IP) && now.Before(a.clipGraceUntil))
 	if !inSession {
 		return false
@@ -583,9 +596,9 @@ func (a *Agent) handlePacket(raw []byte, src *net.UDPAddr) {
 		a.noteTargetFlags(src, h.SessionID, data)
 
 	case MsgEnterAck:
-		// The client took our ENTER (COR-1).
+		// The client took our ENTER (COR-1), possibly answering over another of its routes.
 		a.mu.Lock()
-		if a.hostCapturing && a.hostSessionPeer != nil && a.hostSessionPeer.Equal(src.IP) {
+		if a.hostCapturing && a.fromHostClientLocked(src, h.SessionID) {
 			a.hostAwaitAck = false
 		}
 		a.mu.Unlock()
@@ -660,14 +673,18 @@ func (a *Agent) handlePacket(raw []byte, src *net.UDPAddr) {
 			normPos := binary.LittleEndian.Uint16(data[22:24])
 			rejected := data[21]&LeaveFlagRejected != 0
 			a.mu.Lock()
-			if a.hostSessionPeer != nil && a.hostSessionPeer.Equal(src.IP) {
+			// hostReleaseToLocal below ends the hook's capture whoever sent the LEAVE, so the
+			// capture state must end with it; a stale flag would later refuse ENTERs and let the
+			// safety loop warp the cursor back to the edge.
+			a.hostCapturing = false
+			a.hostAwaitAck = false
+			if a.fromHostClientLocked(src, h.SessionID) {
 				// The client pushes its clipboard around LEAVE: keep its window open briefly.
-				a.hostCapturing = false
-				a.hostAwaitAck = false
 				a.clipGracePeer = src.IP
 				a.clipGraceUntil = recvStart.Add(clipboardSessionGrace)
 			}
-			if rejected && a.activePeer != nil && a.activePeer.IP.Equal(src.IP) {
+			if rejected && a.activePeer != nil &&
+				(a.activePeer.IP.Equal(src.IP) || (h.SessionID != 0 && h.SessionID == a.activePeerSession)) {
 				// The client refused our ENTER (COR-1): do not cross again until its next HELLO
 				// says it accepts control.
 				a.activePeerFlags = HelloFlagAdvertised
@@ -882,7 +899,7 @@ func (a *Agent) handlePacket(raw []byte, src *net.UDPAddr) {
 			}
 			txt := string(data[HeaderSize:])
 			a.mu.Lock()
-			allowed := a.clipboardAllowedLocked(src, recvStart)
+			allowed := a.clipboardAllowedLocked(src, h.SessionID, recvStart)
 			if allowed {
 				a.lastClipSent = txt
 			}
@@ -1023,6 +1040,7 @@ func (a *Agent) enableHostMode(edge uint8) {
 			dst := a.activePeer
 			if dst != nil {
 				a.hostSessionPeer = dst.IP
+				a.hostSessionID = a.activePeerSession
 				a.hostCapturing = true
 				a.hostAwaitAck = peerAcksEnter(a.activePeerFlags)
 				a.hostEnterAt = now

@@ -168,3 +168,44 @@ func TestHostModeCapturesOnlyTowardLiveAcceptingPeer(t *testing.T) {
 		t.Fatal("capture allowed right after the peer refused ENTER")
 	}
 }
+
+// COR-1/COR-2: the client may answer over another of its configured routes than the one the ENTER
+// went to. Its session still acknowledges the ENTER, and its LEAVE ends the capture state (which
+// would otherwise stay set and later refuse ENTERs or warp the cursor on a heartbeat timeout).
+func TestHostCaptureFollowsClientSessionAcrossRoutes(t *testing.T) {
+	lan := &net.UDPAddr{IP: net.IPv4(192, 0, 2, 20), Port: DefaultPort}
+	usb4 := &net.UDPAddr{IP: net.IPv4(198, 51, 100, 20), Port: DefaultPort}
+	a := &Agent{endpoints: []PeerEndpoint{{Addr: lan, Tag: TransportLAN}, {Addr: usb4, Tag: TransportLAN}}}
+	a.setAllowedPeers(a.endpoints)
+	a.role.Store(uint32(RoleHost))
+	setPairingKey(nil)
+	defer setPairingKey(nil)
+
+	a.mu.Lock()
+	a.hostCapturing = true
+	a.hostAwaitAck = true
+	a.hostSessionPeer = lan.IP
+	a.hostSessionID = 0xA1
+	a.mu.Unlock()
+
+	a.handlePacket(handoffPacket(MsgEnterAck, 1, 0xA1, 4), usb4)
+	a.mu.Lock()
+	awaiting := a.hostAwaitAck
+	a.mu.Unlock()
+	if awaiting {
+		t.Fatal("ENTER_ACK from the client's other route was not taken as the acknowledgement")
+	}
+
+	leave := handoffPacket(MsgLeave, 2, 0xA1, 4)
+	leave[20] = EdgeLeft
+	a.handlePacket(leave, usb4)
+	a.mu.Lock()
+	capturing, grace := a.hostCapturing, a.clipGracePeer
+	a.mu.Unlock()
+	if capturing {
+		t.Fatal("LEAVE from the client's other route left the capture state set")
+	}
+	if !grace.Equal(usb4.IP) {
+		t.Fatalf("clipboard grace window not opened for the returning client: %v", grace)
+	}
+}
