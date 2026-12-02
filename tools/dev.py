@@ -352,9 +352,13 @@ def scan_hygiene(files: Sequence[Path]) -> List[str]:
         if path.suffix.lower() in BINARY_SUFFIXES:
             continue
         try:
-            text = path.read_text(encoding="utf-8", errors="ignore")
+            raw = path.read_bytes()
         except OSError:
             continue
+        # Windows tools (PowerShell 5 `>`, Notepad "Unicode") write UTF-16 with a BOM; read as
+        # UTF-8 its NUL bytes would hide every match.
+        encoding = "utf-16" if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8"
+        text = raw.decode(encoding, errors="ignore")
         for lineno, line in enumerate(text.splitlines(), 1):
             if HYGIENE_RE.search(line):
                 try:

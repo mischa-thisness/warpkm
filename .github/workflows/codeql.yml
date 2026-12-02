@@ -40,6 +40,10 @@ jobs:
             build-mode: none
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # This job holds a security-events: write token; do not leave it in .git/config
+          # for the autobuild step (which runs repository build code) to read.
+          persist-credentials: false
       - name: Initialize CodeQL
         uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
