@@ -257,7 +257,7 @@ open /Applications/WarpKM.app
 
 For day-to-day development, `cd macos && swift build` and `swift test` use `macos/Package.swift` and never install anything; opening `macos/` in Xcode gives indexing and a test target.
 
-> **macOS Accessibility TCC Note:** By default the bundle is signed ad hoc, so every rebuild changes its CDHash and each `./build.sh install` requires re-enabling `WarpKM.app` in **System Settings → Privacy & Security → Accessibility**. To keep the grant across rebuilds, sign with a stable identity:
+> **macOS Accessibility TCC Note:** By default the bundle is signed ad hoc, so every rebuild changes its CDHash and each `./build.sh install` requires re-enabling `WarpKM.app` in **System Settings → Privacy & Security → Accessibility**. Until it is re-enabled the Mac tells its peers it is not accepting control, so the pointer stays on the other machine instead of crossing onto a Mac that cannot inject input. To keep the grant across rebuilds, sign with a stable identity:
 > 1. Open **Keychain Access → Certificate Assistant → Create a Certificate…**, name it e.g. `WarpKM Dev`, Identity Type **Self-Signed Root**, Certificate Type **Code Signing**.
 > 2. Build with it: `SIGN_ID="WarpKM Dev" ./build.sh install` (grant Accessibility once more after the first install with the new identity).
 >

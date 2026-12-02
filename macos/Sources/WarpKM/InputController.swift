@@ -107,6 +107,9 @@ final class InputController {
     private var safetyTimer: DispatchSourceTimer?
     private var safetyFastMode: Bool = false
     private var lastAxCheckNs: UInt64 = 0
+    // Last known Accessibility trust. Without it CGEvent.post drops injected input silently, so the
+    // Mac neither advertises nor accepts client control (COR-29). Guarded by lock.
+    private var axTrusted: Bool = false
 
     // Callbacks to UI
     var onControlStateChanged: ((Bool, RemoteTarget) -> Void)?
@@ -175,7 +178,13 @@ final class InputController {
     private func acceptsControlNow() -> Bool {
         lock.lock()
         defer { lock.unlock() }
-        return enabled && (role == .macClient || role == .dual) && !controllingRemote
+        return enabled && (role == .macClient || role == .dual) && !controllingRemote && axTrusted
+    }
+
+    private func setAxTrusted(_ trusted: Bool) {
+        lock.lock()
+        axTrusted = trusted
+        lock.unlock()
     }
 
     private func handleEnterAcked(from target: RemoteTarget) {
@@ -295,6 +304,7 @@ final class InputController {
         }
 
         let trusted = Self.hasAccessibilityPermission(prompt: false)
+        setAxTrusted(trusted)
         onAccessibilityChanged?(trusted)
         if trusted {
             installEventTap()
@@ -343,6 +353,7 @@ final class InputController {
 
     func retryInstallTapIfTrusted() -> Bool {
         let trusted = Self.hasAccessibilityPermission(prompt: false)
+        setAxTrusted(trusted)
         onAccessibilityChanged?(trusted)
         lock.lock()
         let tap = eventTap
@@ -491,6 +502,7 @@ final class InputController {
 
         if shouldCheckAx {
             let trusted = Self.hasAccessibilityPermission(prompt: false)
+            setAxTrusted(trusted)
             if trusted && !hasTap {
                 installEventTap()
                 onAccessibilityChanged?(true)
@@ -498,6 +510,15 @@ final class InputController {
                 if hasTap {
                     WarpLog.write("Accessibility permission revoked — tearing down CGEventTap and releasing local input")
                     uninstallEventTap()
+                }
+                if cliPre {
+                    // Injected input would now be dropped silently: hand control back (COR-29).
+                    WarpLog.write("Accessibility permission missing while controlled — handing control back to the host")
+                    lock.lock()
+                    let rEdge = clientReturnEdge
+                    lock.unlock()
+                    handleClientReleaseAll()
+                    udp.sendLeave(target: .legion, edge: rEdge, normPos: 32768)
                 }
                 onAccessibilityChanged?(false)
             }
@@ -1573,13 +1594,21 @@ final class InputController {
 
     private func handleClientEnter(hostEdge: CrossingEdge, normPos: UInt16) {
         let now = monotonicNowNs()
+        // Without Accessibility trust (reset by every ad hoc rebuild) CGEvent.post drops injected
+        // events silently, so the Mac must not take control (COR-29). Checked live, once per ENTER.
+        let trusted = Self.hasAccessibilityPermission(prompt: false)
         lock.lock()
-        let canClient = enabled && (role == .macClient || role == .dual) && !controllingRemote
+        axTrusted = trusted
+        let canClient = enabled && (role == .macClient || role == .dual) && !controllingRemote && trusted
         let ourEdge = hostEdge.opposite
         guard canClient else {
             lock.unlock()
             // Refuse out loud so the host releases at once instead of capturing into the void (COR-1).
-            WarpLog.write("[client] ENTER refused: paused, Host-only role, or controlling another peer")
+            if trusted {
+                WarpLog.write("[client] ENTER refused: paused, Host-only role, or controlling another peer")
+            } else {
+                WarpLog.write("[client] ENTER refused: WarpKM has no Accessibility permission, so injected input would be dropped")
+            }
             udp.sendEnterReject(ourEdge: ourEdge, normPos: normPos)
             return
         }
