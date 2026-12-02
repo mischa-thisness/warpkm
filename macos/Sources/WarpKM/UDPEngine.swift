@@ -983,6 +983,14 @@ final class UDPEngine {
         return Date().timeIntervalSince(lastLegionRxDate)
     }
 
+    /// Seconds since any packet from the primary peer, over any route and regardless of the
+    /// transport preference: the client-side heartbeat (COR-10).
+    func timeSinceLastPrimaryPacket() -> TimeInterval {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return Date().timeIntervalSince(lastLegionRxDate)
+    }
+
     private func recomputeActivePath() {
         stateLock.lock()
         let pref = preference

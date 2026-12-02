@@ -577,7 +577,11 @@ public sealed class Win32InputController : IDisposable
             if (sinceMacRx.TotalMilliseconds > 2500)
             {
                 SystemHelpers.Log("[safety] Remote host heartbeat timeout while controlled — releasing all injected inputs");
+                CrossingEdge rEdge;
+                lock (_lock) rEdge = _clientReturnEdge;
                 HandleClientReleaseAll();
+                // Tell the host, in case only its packets to us are lost, so it stops capturing too.
+                _udp.SendLeave(RemoteTarget.Mac, rEdge, 32768);
             }
         }
     }

@@ -529,9 +529,17 @@ final class InputController {
             WarpLog.write("Peer heartbeat lost while controlling \(ctrlTarget.label) — auto-releasing to Mac")
             forceReleaseToLocal()
         }
-        if cli && (!udp.isPeerAlive(target: .legion) || udp.timeSinceLastPeerRx(target: .legion) > 2.5) {
+        // Client side: only silence from the host counts. isPeerAlive follows the transport
+        // preference, so a pinned USB4/LAN path that is down released control every tick while
+        // the host kept reaching us over another route (COR-10).
+        if cli && udp.timeSinceLastPrimaryPacket() > 2.5 {
             WarpLog.write("Remote host heartbeat lost while controlled — releasing injected inputs")
+            lock.lock()
+            let rEdge = clientReturnEdge
+            lock.unlock()
             handleClientReleaseAll()
+            // Tell the host, in case only its packets to us are lost, so it stops capturing too.
+            udp.sendLeave(target: .legion, edge: rEdge, normPos: 32768)
         }
 
         updateSafetyTimerCadence(fast: !hasTapNow || ctrl || cli)
