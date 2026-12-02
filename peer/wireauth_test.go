@@ -213,6 +213,24 @@ func TestAgentAdmitsOnlyConfiguredAuthenticatedPeers(t *testing.T) {
 	}
 }
 
+func TestAgentDropsReflectedOwnDatagrams(t *testing.T) {
+	key, pkt := vectorKeyAndPacket() // session 0xCAFEBABE
+	peer := &net.UDPAddr{IP: net.IPv4(192, 0, 2, 10), Port: DefaultPort}
+	a := &Agent{sessionID: 0xCAFEBABE}
+	a.setAllowedPeers([]PeerEndpoint{{Addr: &net.UDPAddr{IP: net.IPv4(192, 0, 2, 10), Port: DefaultPort}, Tag: TransportLAN}})
+
+	setPairingKey(key)
+	defer setPairingKey(nil)
+	sealed := sealPacket(pkt, key, vectorWallMs)
+	if _, ok := a.admitPacket(append([]byte(nil), sealed...), peer, vectorWallMs); ok {
+		t.Fatalf("authenticated datagram carrying this agent's own session was admitted")
+	}
+	a.sessionID = 0x12345678
+	if _, ok := a.admitPacket(append([]byte(nil), sealed...), peer, vectorWallMs); !ok {
+		t.Fatalf("authenticated datagram from another session was dropped")
+	}
+}
+
 func TestAgentDropsDatagramsFromThisMachine(t *testing.T) {
 	_, pkt := vectorKeyAndPacket()
 	loopback := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: DefaultPort}

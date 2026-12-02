@@ -1101,11 +1101,19 @@ final class UDPEngine {
                 continue
             }
             n = plainLength
-            // PONG echoes the PING's sequence number, so it is not part of the sender's sequence space.
-            if key != nil && buf[3] != WKMProto.msgPong {
-                let seqNo = UInt32(buf[4]) | (UInt32(buf[5]) << 8) | (UInt32(buf[6]) << 16) | (UInt32(buf[7]) << 24)
+            if key != nil {
                 let session = UInt32(buf[16]) | (UInt32(buf[17]) << 8) | (UInt32(buf[18]) << 16) | (UInt32(buf[19]) << 24)
-                if !replayGuard.accept(session: session, seq: seqNo, nowMs: nowMs) { continue }
+                // Every peer shares one key, so an authenticated datagram this engine sent could be
+                // reflected back to it from a peer's address (e.g. its own ROLE_SYNC). Its session ID gives it away.
+                if session == sessionID {
+                    noteDrop(senderAddr, reason: "datagram carries this engine's own session (reflected)")
+                    continue
+                }
+                // PONG echoes the PING's sequence number, so it is not part of the sender's sequence space.
+                if buf[3] != WKMProto.msgPong {
+                    let seqNo = UInt32(buf[4]) | (UInt32(buf[5]) << 8) | (UInt32(buf[6]) << 16) | (UInt32(buf[7]) << 24)
+                    if !replayGuard.accept(session: session, seq: seqNo, nowMs: nowMs) { continue }
+                }
             }
             let authenticated = key != nil
 

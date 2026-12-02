@@ -407,6 +407,12 @@ func (a *Agent) admitPacket(raw []byte, src *net.UDPAddr, nowMs int64) ([]byte, 
 		a.noteDrop(src, err.Error(), time.UnixMilli(nowMs))
 		return nil, false
 	}
+	// Every peer shares one key, so an authenticated datagram this agent sent could be reflected
+	// back to it from a peer's address (e.g. its own ROLE_SYNC). Its session ID gives it away.
+	if len(key) != 0 && a.sessionID != 0 && binary.LittleEndian.Uint32(data[16:20]) == a.sessionID {
+		a.noteDrop(src, "datagram carries this agent's own session (reflected)", time.UnixMilli(nowMs))
+		return nil, false
+	}
 	// PONG echoes the PING's sequence number, so it is not part of the sender's sequence space.
 	if len(key) != 0 && data[3] != MsgPong {
 		if !a.replay.accept(binary.LittleEndian.Uint32(data[16:20]), binary.LittleEndian.Uint32(data[4:8]), nowMs) {

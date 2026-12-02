@@ -1166,6 +1166,13 @@ public sealed class UdpEngine : IDisposable
             ReadOnlySpan<byte> span = buf.AsSpan(0, n);
             if (!WkmProto.TryDecodeHeader(span, out byte msgType, out uint seq, out _, out uint peerSession))
                 continue;
+            // Every peer shares one key, so an authenticated datagram this engine sent could be
+            // reflected back to it from a peer's address (e.g. its own ROLE_SYNC). Its session ID gives it away.
+            if (pairingKey != null && peerSession == SessionId)
+            {
+                NoteDrop(rxAddr, "datagram carries this engine's own session (reflected)");
+                continue;
+            }
             // PONG echoes the PING's sequence number, so it is not part of the sender's sequence space.
             if (pairingKey != null && msgType != WkmProto.MsgPong && !_replay.Accept(peerSession, seq, nowMs))
                 continue;
