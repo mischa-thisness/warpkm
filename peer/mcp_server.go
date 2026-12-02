@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -100,7 +101,7 @@ func defaultWarpPeerConfig() warpPeerConfig {
 		PrimaryPeerName:          "studio-mac",
 		PixelPeerName:            "phone-peer",
 		Enabled:                  true,
-		Role:                     "Client",
+		Role:                     "Dual",
 		Transport:                "Auto",
 		CrossingEdge:             "Right",
 		MacPortal:                edgePortalCfg{Position: 0.5, Span: 0.54, PhysicalInches: 16.0},
@@ -145,54 +146,6 @@ func resolveConfigPath() string {
 		return legacy
 	}
 	return xdg
-}
-
-func loadWarpPeerConfig(path string) warpPeerConfig {
-	cfg := defaultWarpPeerConfig()
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return cfg
-	}
-	_ = json.Unmarshal(raw, &cfg)
-	if cfg.AgentMcpEnabled == nil {
-		cfg.AgentMcpEnabled = boolPtr(true)
-	}
-	if cfg.AgentMcpPort <= 0 || cfg.AgentMcpPort > 65535 {
-		cfg.AgentMcpPort = mcpDefaultPort
-	}
-	if cfg.LocalName == "" {
-		h, _ := os.Hostname()
-		if h == "" {
-			h = "warpkm-peer"
-		}
-		cfg.LocalName = h
-	}
-	if cfg.PrimaryPeerName == "" {
-		cfg.PrimaryPeerName = "studio-mac"
-	}
-	if cfg.PixelPeerName == "" {
-		cfg.PixelPeerName = "phone-peer"
-	}
-	if cfg.ExtraPeers == nil {
-		cfg.ExtraPeers = []extraPeerCfg{}
-	}
-	return cfg
-}
-
-func saveWarpPeerConfig(path string, cfg warpPeerConfig) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
-		return err
-	}
-	data, err := json.MarshalIndent(cfg, "", "  ")
-	if err != nil {
-		return err
-	}
-	data = append(data, '\n')
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
 }
 
 func loadEndpointsFromConfig(path string) []PeerEndpoint {
@@ -739,6 +692,10 @@ func (s *MCPServer) executeTool(name string, args map[string]any) (bool, map[str
 		if action == "" {
 			return false, map[string]any{"ok": false, "error": "missing_action"}
 		}
+		role, transport, bad := roleTransportArgs(args)
+		if bad != nil {
+			return false, bad
+		}
 		applied := map[string]any{"action": action}
 		switch action {
 		case "pause":
@@ -777,8 +734,9 @@ func (s *MCPServer) executeTool(name string, args map[string]any) (bool, map[str
 		default:
 			return false, map[string]any{"ok": false, "error": "unknown_action", "action": action}
 		}
-		if r := strings.ToLower(strings.TrimSpace(getArgStr(args, "role"))); r == "host" || r == "client" || r == "dual" {
-			cfg.Role = strings.ToUpper(r[:1]) + r[1:]
+		if role != "" {
+			r := strings.ToLower(role)
+			cfg.Role = role
 			applied["role"] = r
 			if s.agent != nil {
 				if r == "host" {
@@ -788,11 +746,15 @@ func (s *MCPServer) executeTool(name string, args map[string]any) (bool, map[str
 				}
 			}
 		}
-		if t := strings.ToLower(strings.TrimSpace(getArgStr(args, "transport"))); t != "" {
-			cfg.Transport = t
-			applied["transport"] = t
+		if transport != "" {
+			cfg.Transport = transport
+			applied["transport"] = strings.ToLower(transport)
 		}
-		_ = saveWarpPeerConfig(s.cfgPath, cfg)
+		if err := saveWarpPeerConfig(s.cfgPath, cfg); err != nil {
+			res := configSaveError(err)
+			res["applied"] = applied
+			return false, res
+		}
 		s.broadcastStatus()
 		return true, map[string]any{"ok": true, "applied": applied, "status": s.buildStatus()}
 
@@ -880,18 +842,22 @@ func (s *MCPServer) executeTool(name string, args map[string]any) (bool, map[str
 		if action != "set" {
 			return false, map[string]any{"ok": false, "error": "unknown_action", "action": action}
 		}
+		role, transport, bad := roleTransportArgs(args)
+		if bad != nil {
+			return false, bad
+		}
 		updated := map[string]any{}
 		if v := strings.TrimSpace(getArgStr(args, "local_name")); v != "" {
 			cfg.LocalName = v
 			updated["local_name"] = v
 		}
-		if v := strings.ToLower(strings.TrimSpace(getArgStr(args, "role"))); v == "dual" || v == "host" || v == "client" {
-			cfg.Role = strings.ToUpper(v[:1]) + v[1:]
-			updated["role"] = v
+		if role != "" {
+			cfg.Role = role
+			updated["role"] = strings.ToLower(role)
 		}
-		if v := strings.ToLower(strings.TrimSpace(getArgStr(args, "transport"))); v != "" {
-			cfg.Transport = v
-			updated["transport"] = v
+		if transport != "" {
+			cfg.Transport = transport
+			updated["transport"] = strings.ToLower(transport)
 		}
 		if raw, ok := args["polling_rate_hz"]; ok {
 			hz := toInt(raw, cfg.PollingRateHz)
@@ -943,7 +909,9 @@ func (s *MCPServer) executeTool(name string, args map[string]any) (bool, map[str
 			cfg.AgentAllowInputInjection = v
 			updated["agent_allow_input_injection"] = v
 		}
-		_ = saveWarpPeerConfig(s.cfgPath, cfg)
+		if err := saveWarpPeerConfig(s.cfgPath, cfg); err != nil {
+			return false, configSaveError(err)
+		}
 		s.broadcastStatus()
 		return true, map[string]any{"ok": true, "updated": updated, "preferences": s.buildPreferences(cfg)}
 
@@ -975,6 +943,41 @@ func (s *MCPServer) executeTool(name string, args map[string]any) (bool, map[str
 	}
 }
 
+// roleTransportArgs validates the optional role and transport tool arguments against the
+// config.json schema and returns their canonical spellings ("" when absent), or an error result.
+func roleTransportArgs(args map[string]any) (string, string, map[string]any) {
+	role, transport := "", ""
+	if r := strings.TrimSpace(getArgStr(args, "role")); r != "" {
+		v, ok := canonicalEnum(r, cfgRoles)
+		if !ok {
+			return "", "", map[string]any{"ok": false, "error": "invalid_role", "role": r, "allowed": lowerAll(cfgRoles)}
+		}
+		role = v
+	}
+	if t := strings.TrimSpace(getArgStr(args, "transport")); t != "" {
+		v, ok := canonicalTransportArg(t)
+		if !ok {
+			return "", "", map[string]any{"ok": false, "error": "invalid_transport", "transport": t, "allowed": lowerAll(cfgTransports)}
+		}
+		transport = v
+	}
+	return role, transport, nil
+}
+
+// configSaveError is the tool result for a config.json save that did not happen.
+func configSaveError(err error) map[string]any {
+	code := "config_save_failed"
+	if errors.Is(err, errConfigUnreadable) {
+		code = "config_unreadable"
+	}
+	return map[string]any{
+		"ok":     false,
+		"error":  code,
+		"detail": err.Error(),
+		"hint":   "Fix the JSON error in config.json (or restore config.json.bak); nothing was written.",
+	}
+}
+
 func (s *MCPServer) executePeersConfig(args map[string]any, cfg warpPeerConfig) (bool, map[string]any) {
 	action := strings.ToLower(strings.TrimSpace(getArgStr(args, "action")))
 	peerKey := strings.ToLower(strings.TrimSpace(getArgStr(args, "peer")))
@@ -986,6 +989,19 @@ func (s *MCPServer) executePeersConfig(args map[string]any, cfg warpPeerConfig) 
 	}
 	isPrimary := peerKey == "primary" || peerKey == "mac" || peerKey == "legion" || strings.EqualFold(peerKey, cfg.PrimaryPeerName)
 	isPixel := peerKey == "pixel" || peerKey == "android" || peerKey == "secondary" || strings.EqualFold(peerKey, cfg.PixelPeerName)
+
+	edge := ""
+	if e := strings.TrimSpace(getArgStr(args, "edge")); e != "" {
+		allowed := cfgOptionalEdges
+		if isPrimary {
+			allowed = cfgEdges
+		}
+		v, ok := canonicalEnum(e, allowed)
+		if !ok {
+			return false, map[string]any{"ok": false, "error": "invalid_edge", "edge": e, "allowed": lowerAll(allowed)}
+		}
+		edge = v
+	}
 
 	normFrac := func(v float64) float64 {
 		if v > 1.0 {
@@ -1015,7 +1031,9 @@ func (s *MCPServer) executePeersConfig(args map[string]any, cfg warpPeerConfig) 
 			}
 			cfg.ExtraPeers = kept
 		}
-		_ = saveWarpPeerConfig(s.cfgPath, cfg)
+		if err := saveWarpPeerConfig(s.cfgPath, cfg); err != nil {
+			return false, configSaveError(err)
+		}
 		s.broadcastStatus()
 		return true, map[string]any{"ok": true, "action": action, "peer": peerKey}
 	}
@@ -1034,8 +1052,8 @@ func (s *MCPServer) executePeersConfig(args map[string]any, cfg warpPeerConfig) 
 			if _, ok := args["tailscale_ip"]; ok {
 				cfg.TailscalePeerIP = strings.TrimSpace(getArgStr(args, "tailscale_ip"))
 			}
-			if e := strings.TrimSpace(getArgStr(args, "edge")); e != "" {
-				cfg.CrossingEdge = strings.ToUpper(e[:1]) + strings.ToLower(e[1:])
+			if edge != "" {
+				cfg.CrossingEdge = edge
 			}
 			if raw, ok := args["position"]; ok {
 				cfg.MacPortal.Position = clampFloat(normFrac(toFloat(raw, cfg.MacPortal.Position)), 0, 1)
@@ -1059,8 +1077,8 @@ func (s *MCPServer) executePeersConfig(args map[string]any, cfg warpPeerConfig) 
 			if _, ok := args["tailscale_ip"]; ok {
 				cfg.PixelTailscaleIP = strings.TrimSpace(getArgStr(args, "tailscale_ip"))
 			}
-			if e := strings.TrimSpace(getArgStr(args, "edge")); e != "" {
-				cfg.PixelEdge = strings.ToUpper(e[:1]) + strings.ToLower(e[1:])
+			if edge != "" {
+				cfg.PixelEdge = edge
 			}
 			if raw, ok := args["position"]; ok {
 				cfg.PixelPortal.Position = clampFloat(normFrac(toFloat(raw, cfg.PixelPortal.Position)), 0, 1)
@@ -1109,8 +1127,8 @@ func (s *MCPServer) executePeersConfig(args map[string]any, cfg warpPeerConfig) 
 			if raw, ok := args["port"]; ok {
 				ep.Port = int(clampInt32(int32(toInt(raw, DefaultPort)), 1, 65535))
 			}
-			if e := strings.TrimSpace(getArgStr(args, "edge")); e != "" {
-				ep.Edge = strings.ToLower(e)
+			if edge != "" {
+				ep.Edge = strings.ToLower(edge)
 			}
 			if raw, ok := args["position"]; ok {
 				ep.Portal.Position = clampFloat(normFrac(toFloat(raw, ep.Portal.Position)), 0, 1)
@@ -1122,7 +1140,9 @@ func (s *MCPServer) executePeersConfig(args map[string]any, cfg warpPeerConfig) 
 				ep.Portal.PhysicalInches = math.Max(0, toFloat(raw, ep.Portal.PhysicalInches))
 			}
 		}
-		_ = saveWarpPeerConfig(s.cfgPath, cfg)
+		if err := saveWarpPeerConfig(s.cfgPath, cfg); err != nil {
+			return false, configSaveError(err)
+		}
 		s.broadcastStatus()
 		return true, map[string]any{"ok": true, "action": action, "peer": peerKey, "peers": s.buildPeers(true)}
 	}
@@ -1455,6 +1475,15 @@ func (s *MCPServer) buildSanitizedConfig() map[string]any {
 
 func (s *MCPServer) buildDiagnostics(includeInterfaces bool) map[string]any {
 	_, statErr := os.Stat(s.cfgPath)
+	configInfo := map[string]any{"path": s.cfgPath, "exists": statErr == nil, "readable": true}
+	_, cfgWarn, cfgErr := loadWarpPeerConfigErr(s.cfgPath)
+	if cfgErr != nil {
+		configInfo["readable"] = false
+		configInfo["error"] = cfgErr.Error()
+	}
+	if len(cfgWarn) > 0 {
+		configInfo["warnings"] = cfgWarn
+	}
 	uhidReady := false
 	if _, err := os.Stat("/dev/uhid"); err == nil {
 		uhidReady = true
@@ -1480,7 +1509,7 @@ func (s *MCPServer) buildDiagnostics(includeInterfaces bool) map[string]any {
 		}
 	}
 	return map[string]any{
-		"ok":       true,
+		"ok":       cfgErr == nil,
 		"platform": runtime.GOOS,
 		"arch":     runtime.GOARCH,
 		"version":  mcpServerVersion,
@@ -1489,7 +1518,7 @@ func (s *MCPServer) buildDiagnostics(includeInterfaces bool) map[string]any {
 			"port":      DefaultPort,
 		},
 		"uhid_available":     uhidReady,
-		"config":             map[string]any{"path": s.cfgPath, "exists": statErr == nil},
+		"config":             configInfo,
 		"network_interfaces": ifaces,
 	}
 }
