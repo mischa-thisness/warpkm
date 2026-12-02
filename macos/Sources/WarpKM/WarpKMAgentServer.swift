@@ -1121,13 +1121,14 @@ final class WarpKMAgentServer: @unchecked Sendable {
         } ?? []
 
         var outPeers: [[String: Any]] = []
+        let pairingKey = WireAuth.keyFromSecret(Self.loadSharedConfig()[WireAuth.configKey] as? String).key
         for (id, name, routes) in targets {
             if !peerFilter.isEmpty && peerFilter != "all" && peerFilter != id && peerFilter != name.lowercased() { continue }
             var routeRows: [[String: Any]] = []
             var bestLabel = "none"
             var bestRtt: Double? = nil
             for (label, ip) in routes {
-                let res = UDPEngine.probeUdpRoute(ip: ip, port: WKMProto.defaultPort, samples: samples, timeoutMs: timeoutMs)
+                let res = UDPEngine.probeUdpRoute(ip: ip, port: WKMProto.defaultPort, samples: samples, timeoutMs: timeoutMs, key: pairingKey)
                 if res.reachable, let p50 = res.p50Ms, (bestRtt == nil || p50 < bestRtt!) {
                     bestRtt = p50; bestLabel = label
                 }

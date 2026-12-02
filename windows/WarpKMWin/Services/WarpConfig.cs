@@ -60,6 +60,10 @@ public sealed class WarpConfig
     // Optional additional peers configured via MCP/config
     public List<ExtraPeerConfig> ExtraPeers { get; set; } = new();
 
+    // Shared WKM1 pairing key: 64 hex characters, identical on every peer (see SECURITY.md).
+    // Empty keeps the unauthenticated protocol, limited to the configured peer addresses.
+    public string PairingSecret { get; set; } = "";
+
     // AI Agent & Embedded MCP Guardrails
     [JsonPropertyName("agent_mcp_enabled")]
     public bool AgentMcpEnabled { get; set; } = true;
@@ -287,7 +291,7 @@ Register-ScheduledTask -TaskName 'WarpKM-Peer' -Action $action -Trigger $trigger
         return "adb";
     }
 
-    public static Task<bool> StartPixelPeerDaemonAsync(string pixelLanIp, string pixelTsIp, string macLanIp, string macTsIp)
+    public static Task<bool> StartPixelPeerDaemonAsync(string pixelLanIp, string pixelTsIp, string macLanIp, string macTsIp, string pairingSecret = "")
     {
         return Task.Run(() =>
         {
@@ -357,7 +361,31 @@ Register-ScheduledTask -TaskName 'WarpKM-Peer' -Action $action -Trigger $trigger
                 if (!string.IsNullOrWhiteSpace(localTs)) peerList.Add($"ts:{localTs}:48890");
                 string peersArg = string.Join(",", peerList.Distinct(StringComparer.OrdinalIgnoreCase));
 
-                string launchCmd = $"-s {serial} shell \"chmod 755 /data/local/tmp/warpkm-android && setsid /data/local/tmp/warpkm-android -listen :48890 -peers {peersArg} -role client -log /data/local/tmp/warpkm-android.log </dev/null >/dev/null 2>&1 &\"";
+                // The pairing secret travels as a file (pushed, then chmod 600) rather than on a command
+                // line, where other processes on either device could read it.
+                const string remoteSecret = "/data/local/tmp/warpkm-pairing.secret";
+                string secretArg = "";
+                if (!string.IsNullOrWhiteSpace(pairingSecret))
+                {
+                    string tmpSecret = Path.GetTempFileName();
+                    try
+                    {
+                        File.WriteAllText(tmpSecret, pairingSecret.Trim());
+                        RunProcessCapture(adb, $"-s {serial} push \"{tmpSecret}\" {remoteSecret}", 15000);
+                    }
+                    finally
+                    {
+                        try { File.Delete(tmpSecret); } catch { }
+                    }
+                    RunProcessCapture(adb, $"-s {serial} shell \"chmod 600 {remoteSecret}\"", 4000);
+                    secretArg = $"-pairing-secret-file {remoteSecret} ";
+                }
+                else
+                {
+                    RunProcessCapture(adb, $"-s {serial} shell \"rm -f {remoteSecret}\"", 4000);
+                }
+
+                string launchCmd = $"-s {serial} shell \"chmod 755 /data/local/tmp/warpkm-android && setsid /data/local/tmp/warpkm-android -listen :48890 -peers {peersArg} -role client {secretArg}-log /data/local/tmp/warpkm-android.log </dev/null >/dev/null 2>&1 &\"";
                 RunProcessCapture(adb, launchCmd, 5000);
                 Log($"[pixel] StartPeer launched on {serial} (peers={peersArg})");
                 return true;

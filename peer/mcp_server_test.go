@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -16,6 +17,7 @@ func TestMCPHandshakeToolsResourcesPromptsAndGuardrails(t *testing.T) {
 	cfgPath := filepath.Join(t.TempDir(), "config.json")
 	cfg := defaultWarpPeerConfig()
 	cfg.AgentRemoteToken = "super-secret-token"
+	cfg.PairingSecret = strings.Repeat("ab", 32)
 	if err := saveWarpPeerConfig(cfgPath, cfg); err != nil {
 		t.Fatalf("saveWarpPeerConfig: %v", err)
 	}
@@ -65,6 +67,9 @@ func TestMCPHandshakeToolsResourcesPromptsAndGuardrails(t *testing.T) {
 			_ = json.NewDecoder(r.Body).Decode(&c)
 			if c["agent_remote_token"] != "***REDACTED***" {
 				t.Fatalf("expected agent_remote_token redacted, got %v", c["agent_remote_token"])
+			}
+			if c["PairingSecret"] != "***REDACTED***" {
+				t.Fatalf("expected PairingSecret redacted, got %v", c["PairingSecret"])
 			}
 		}
 		r.Body.Close()

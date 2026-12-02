@@ -101,6 +101,17 @@ final class UDPEngine {
     private var benchSentTimes: [UInt32: UInt64] = [:]
     private var benchSamples: [(Double, UInt32)] = []
 
+    // Peer authentication (see WireAuth.swift): WKM1 is accepted only from configured peer addresses
+    // and, with a PairingSecret, only when authenticated and not replayed. pairingKey and
+    // allowedSourceAddrs are guarded by stateLock; replayGuard and the drop counters belong to the
+    // receive loop.
+    private var pairingKey: [UInt8]? = nil
+    private var pairingSecretRaw: String? = nil
+    private var allowedSourceAddrs: Set<in_addr_t> = []
+    private let replayGuard = ReplayGuard()
+    private var lastDropLog: Date = .distantPast
+    private var droppedSinceLog = 0
+
     // Serial USB-HID bridge FD (Phase 2)
     private var serialFD: Int32 = -1
     private var serialPath: String = ""
@@ -227,6 +238,16 @@ final class UDPEngine {
         self.pixelEnabled = pixelEnabled
         self.pixelConfiguredIPs[.lan] = pixelLanIP
         self.pixelConfiguredIPs[.tailscale] = pixelTsIP
+        var allowed = Set<in_addr_t>()
+        var candidates = [usb4IP, lanIP, tsIP]
+        if pixelEnabled { candidates += [pixelLanIP, pixelTsIP] }
+        for ip in candidates {
+            let trimmed = ip.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty, let a = makeSockAddr(ip: trimmed, port: WKMProto.defaultPort) {
+                allowed.insert(a.sin_addr.s_addr)
+            }
+        }
+        self.allowedSourceAddrs = allowed
         let needSerial = (preference == .usbHID && !serialDevice.isEmpty)
         stateLock.unlock()
 
@@ -240,6 +261,44 @@ final class UDPEngine {
         ioQueue.async { [weak self] in
             self?.tickHeartbeatAndProbe()
         }
+    }
+
+    /// Applies the PairingSecret from config.json. Empty keeps the unauthenticated version-1 protocol
+    /// (still limited to the configured peer addresses); a malformed value disables WKM1 traffic.
+    func setPairingSecret(_ secret: String) {
+        let raw = secret.trimmingCharacters(in: .whitespacesAndNewlines)
+        stateLock.lock()
+        if raw == pairingSecretRaw && (pairingKey != nil || raw.isEmpty) {
+            stateLock.unlock()
+            return
+        }
+        pairingSecretRaw = raw
+        let resolved = WireAuth.keyFromSecret(raw)
+        pairingKey = resolved.key
+        stateLock.unlock()
+        if resolved.malformed {
+            WarpLog.write("[auth] PairingSecret must be exactly 64 hexadecimal characters; WKM1 traffic is disabled until it is fixed")
+        } else if resolved.key != nil {
+            WarpLog.write("[auth] PairingSecret set: WKM1 datagrams are authenticated")
+        } else {
+            WarpLog.write("[auth] No PairingSecret: WKM1 is accepted from the configured peer addresses without authentication")
+        }
+    }
+
+    func currentPairingKey() -> [UInt8]? {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return pairingKey
+    }
+
+    // Logs dropped datagrams at most every 10 s so a flood cannot fill the log. Receive loop only.
+    private func noteDrop(_ src: sockaddr_in, reason: String) {
+        droppedSinceLog += 1
+        let now = Date()
+        guard now.timeIntervalSince(lastDropLog) >= 10 else { return }
+        WarpLog.write("[auth] dropped WKM1 datagram from \(ipString(from: src)): \(reason) (\(droppedSinceLog) dropped since last report)")
+        lastDropLog = now
+        droppedSinceLog = 0
     }
 
     func setActiveControlTarget(_ target: RemoteTarget) {
@@ -428,7 +487,7 @@ final class UDPEngine {
         let lossPct: Double
     }
 
-    static func probeUdpRoute(ip: String, port: UInt16 = WKMProto.defaultPort, samples: Int = 3, timeoutMs: Int = 400) -> RouteProbeResult {
+    static func probeUdpRoute(ip: String, port: UInt16 = WKMProto.defaultPort, samples: Int = 3, timeoutMs: Int = 400, key: [UInt8]? = nil) -> RouteProbeResult {
         let trimmed = ip.trimmingCharacters(in: .whitespacesAndNewlines)
         let nSamples = max(1, min(10, samples))
         let toMs = max(100, min(2000, timeoutMs))
@@ -471,20 +530,29 @@ final class UDPEngine {
             writeU64LE(&pkt, 24, t0)
 
             var dstCopy = dst
-            pkt.withUnsafeBytes { raw in
+            let wire = WireAuth.seal(pkt, key: key)
+            wire.withUnsafeBytes { raw in
                 guard let base = raw.baseAddress else { return }
                 withUnsafePointer(to: &dstCopy) {
                     $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
-                        _ = Darwin.sendto(fd, base, 32, 0, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
+                        _ = Darwin.sendto(fd, base, wire.count, 0, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
                     }
                 }
             }
 
-            let nr = rx.withUnsafeMutableBytes { raw -> Int in
+            let received = rx.withUnsafeMutableBytes { raw -> Int in
                 guard let base = raw.baseAddress else { return -1 }
                 return Darwin.recv(fd, base, 128, 0)
             }
             let t1 = monotonicNowNs()
+            var nr = -1
+            if received > 0 {
+                let opened = rx.withUnsafeMutableBufferPointer { bp -> WireAuth.OpenResult in
+                    guard let p = bp.baseAddress else { return .truncated }
+                    return WireAuth.open(p, count: received, key: key, nowMs: WireAuth.nowMs())
+                }
+                if case .ok(let plainLength) = opened { nr = plainLength }
+            }
             if nr >= 36 {
                 rx.withUnsafeBufferPointer { bp in
                     guard let p = bp.baseAddress else { return }
@@ -641,13 +709,22 @@ final class UDPEngine {
         }
     }
 
+    // Every datagram leaves through here: authenticated when a PairingSecret is set.
     @inline(__always)
     private func rawSendUnsafe(_ base: UnsafeRawPointer, count: Int, fd: Int32, to addr: sockaddr_in) {
         guard fd >= 0 else { return }
+        stateLock.lock(); let key = pairingKey; stateLock.unlock()
         var dst = addr
         withUnsafePointer(to: &dst) {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
-                _ = Darwin.sendto(fd, base, count, 0, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
+                if let key = key, count >= WKMProto.headerSize {
+                    let sealed = WireAuth.seal(base, count: count, key: key, nowMs: WireAuth.nowMs())
+                    sealed.withUnsafeBytes { raw in
+                        _ = Darwin.sendto(fd, raw.baseAddress, sealed.count, 0, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
+                    }
+                } else {
+                    _ = Darwin.sendto(fd, base, count, 0, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
+                }
             }
         }
         stateLock.lock(); txPacketsCount &+= 1; stateLock.unlock()
@@ -850,7 +927,7 @@ final class UDPEngine {
             if !stillRunning || fd < 0 { break }
 
             srcLen = socklen_t(MemoryLayout<sockaddr_in>.size)
-            let n = buf.withUnsafeMutableBytes { rawBuf -> Int in
+            var n = buf.withUnsafeMutableBytes { rawBuf -> Int in
                 guard let base = rawBuf.baseAddress else { return -1 }
                 return withUnsafeMutablePointer(to: &srcAddr) {
                     $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
@@ -862,6 +939,33 @@ final class UDPEngine {
             if n < WKMProto.headerSize { continue }
             let recvNs = monotonicNowNs()
             let senderAddr = srcAddr
+
+            // Gate: configured peer address, then PairingSecret authentication, then replay check.
+            stateLock.lock()
+            let allowedSource = allowedSourceAddrs.contains(senderAddr.sin_addr.s_addr)
+            let key = pairingKey
+            stateLock.unlock()
+            if !allowedSource {
+                noteDrop(senderAddr, reason: "source address is not a configured peer")
+                continue
+            }
+            let nowMs = WireAuth.nowMs()
+            let received = n
+            let opened = buf.withUnsafeMutableBufferPointer { bp -> WireAuth.OpenResult in
+                guard let p = bp.baseAddress else { return .truncated }
+                return WireAuth.open(p, count: received, key: key, nowMs: nowMs)
+            }
+            guard case .ok(let plainLength) = opened else {
+                noteDrop(senderAddr, reason: WireAuth.describe(opened))
+                continue
+            }
+            n = plainLength
+            // PONG echoes the PING's sequence number, so it is not part of the sender's sequence space.
+            if key != nil && buf[3] != WKMProto.msgPong {
+                let seqNo = UInt32(buf[4]) | (UInt32(buf[5]) << 8) | (UInt32(buf[6]) << 16) | (UInt32(buf[7]) << 24)
+                let session = UInt32(buf[16]) | (UInt32(buf[17]) << 8) | (UInt32(buf[18]) << 16) | (UInt32(buf[19]) << 24)
+                if !replayGuard.accept(session: session, seq: seqNo, nowMs: nowMs) { continue }
+            }
 
             buf.withUnsafeBufferPointer { bp in
                 guard let ptr = bp.baseAddress else { return }
@@ -1088,6 +1192,7 @@ final class UDPEngine {
                     }
                     self.stateLock.unlock()
                     if !dupEnter {
+                        WarpLog.write("[client] ENTER from \(ipString(from: senderAddr)) session=\(String(format: "%08x", peerSession)) edge=\(edge.rawValue)")
                         self.onClientEnter?(edge, norm)
                     }
 

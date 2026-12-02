@@ -17,6 +17,10 @@ Usage:
   python3 mcp/warpkm_mcp.py --http --port 18433            # Start Streamable HTTP MCP + REST + SSE server
   python3 mcp/warpkm_mcp.py --print-config http            # Print MCP client JSON snippet
   python3 mcp/warpkm_mcp.py --self-test                    # Run isolated zero-mutation end-to-end test suite
+  python3 mcp/warpkm_mcp.py --generate-pairing-secret      # Print a new PairingSecret for config.json on every peer
+
+Standalone WKM1 packets are authenticated with the PairingSecret from config.json when one is set
+(see wkm_seal / wkm_open and SECURITY.md).
 """
 from __future__ import annotations
 
@@ -54,6 +58,14 @@ WKM_MAGIC = 0x574B  # "WK"
 WKM_VERSION = 1
 WKM_HEADER_SIZE = 20
 WKM_DEFAULT_PORT = 48890
+# Authenticated WKM1 framing (used whenever PairingSecret is configured): header version byte 2,
+# then the unchanged version-1 payload, then a 24-byte trailer = sender wall clock (u64 LE, Unix ms)
+# + the first 16 bytes of HMAC-SHA256(pairing secret, every preceding byte).
+WKM_VERSION_AUTH = 2
+WKM_AUTH_TAG_SIZE = 16
+WKM_AUTH_TRAILER_SIZE = 8 + WKM_AUTH_TAG_SIZE
+WKM_AUTH_MAX_SKEW_MS = 30_000
+WKM_PAIRING_SECRET_KEY = "PairingSecret"
 
 MSG_HELLO = 0x01
 MSG_HELLO_ACK = 0x02
@@ -128,6 +140,7 @@ def default_config() -> Dict[str, Any]:
         "PixelLanIp": "",
         "PixelTailscaleIp": "",
         "ExtraPeers": [],
+        WKM_PAIRING_SECRET_KEY: "",
         "agent_mcp_enabled": True,
         "agent_mcp_port": DEFAULT_MCP_PORT,
         "agent_remote_token": "",
@@ -224,13 +237,74 @@ def wkm_decode_header(data: bytes) -> Optional[Tuple[int, int, int, int]]:
     return mtype, seq, ts_ns, sid
 
 
-def wkm_send_udp(ip: str, port: int, payload: bytes) -> bool:
+def parse_pairing_secret(raw: Any) -> Optional[bytes]:
+    """Return the 32-byte key for a PairingSecret value, None when unset; ValueError when malformed."""
+    text = str(raw or "").strip()
+    if not text:
+        return None
+    try:
+        key = bytes.fromhex(text)
+    except ValueError:
+        key = b""
+    if len(key) != 32 or len(text) != 64:
+        raise ValueError("PairingSecret must be exactly 64 hexadecimal characters (32 bytes)")
+    return key
+
+
+def resolve_pairing_secret(cfg: Optional[Dict[str, Any]] = None) -> Optional[bytes]:
+    """Pairing key from config.json. A malformed value fails closed: a random key that no peer shares."""
+    c = cfg if cfg is not None else load_config()
+    try:
+        return parse_pairing_secret(c.get(WKM_PAIRING_SECRET_KEY, ""))
+    except ValueError as exc:
+        sys.stderr.write(f"[warpkm-mcp] {exc}; WKM1 packets will not be accepted by any peer until it is fixed\n")
+        return os.urandom(32)
+
+
+def wkm_seal(pkt: bytes, key: Optional[bytes], now_ms: Optional[int] = None) -> bytes:
+    """Frame a version-1 WKM1 datagram for the wire: unchanged without a key, authenticated with one."""
+    if not key or len(pkt) < WKM_HEADER_SIZE:
+        return pkt
+    wall_ms = int(time.time() * 1000) if now_ms is None else int(now_ms)
+    body = pkt[:2] + bytes([WKM_VERSION_AUTH]) + pkt[3:] + struct.pack("<Q", wall_ms & 0xFFFFFFFFFFFFFFFF)
+    return body + hmac.new(key, body, "sha256").digest()[:WKM_AUTH_TAG_SIZE]
+
+
+def wkm_open(data: bytes, key: Optional[bytes], now_ms: Optional[int] = None) -> Optional[bytes]:
+    """Verify a received datagram and return it as a version-1 datagram, or None when it must be dropped.
+
+    With a key only authenticated (version 2) datagrams with a valid tag and a sender clock within
+    WKM_AUTH_MAX_SKEW_MS are accepted; without a key only version-1 datagrams are accepted.
+    """
+    if len(data) < WKM_HEADER_SIZE or struct.unpack_from("<H", data, 0)[0] != WKM_MAGIC:
+        return None
+    if not key:
+        return data if data[2] == WKM_VERSION else None
+    if data[2] != WKM_VERSION_AUTH or len(data) < WKM_HEADER_SIZE + WKM_AUTH_TRAILER_SIZE:
+        return None
+    body, tag = data[:-WKM_AUTH_TAG_SIZE], data[-WKM_AUTH_TAG_SIZE:]
+    if not hmac.compare_digest(hmac.new(key, body, "sha256").digest()[:WKM_AUTH_TAG_SIZE], tag):
+        return None
+    wall_ms = struct.unpack_from("<Q", body, len(body) - 8)[0]
+    now = int(time.time() * 1000) if now_ms is None else int(now_ms)
+    if abs(now - wall_ms) > WKM_AUTH_MAX_SKEW_MS:
+        return None
+    return data[:2] + bytes([WKM_VERSION]) + data[3:len(body) - 8]
+
+
+_KEY_FROM_CONFIG: Any = object()
+
+
+def wkm_send_udp(ip: str, port: int, payload: bytes, key: Any = _KEY_FROM_CONFIG) -> bool:
+    """Send one WKM1 datagram, authenticated with `key` (default: the configured PairingSecret)."""
     ip = (ip or "").strip()
     if not ip:
         return False
+    if key is _KEY_FROM_CONFIG:
+        key = resolve_pairing_secret()
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
-        sock.sendto(payload, (ip, int(port or WKM_DEFAULT_PORT)))
+        sock.sendto(wkm_seal(payload, key), (ip, int(port or WKM_DEFAULT_PORT)))
         return True
     except Exception:
         return False
@@ -238,8 +312,10 @@ def wkm_send_udp(ip: str, port: int, payload: bytes) -> bool:
         sock.close()
 
 
-def wkm_probe_route(transport: str, ip: str, port: int = WKM_DEFAULT_PORT, samples: int = 3, timeout_ms: int = 400) -> Dict[str, Any]:
+def wkm_probe_route(transport: str, ip: str, port: int = WKM_DEFAULT_PORT, samples: int = 3, timeout_ms: int = 400, key: Any = _KEY_FROM_CONFIG) -> Dict[str, Any]:
     ip = (ip or "").strip()
+    if key is _KEY_FROM_CONFIG:
+        key = resolve_pairing_secret()
     samples = max(1, min(10, int(samples)))
     timeout_sec = max(0.1, min(2.0, int(timeout_ms) / 1000.0))
     if not ip:
@@ -260,10 +336,11 @@ def wkm_probe_route(transport: str, ip: str, port: int = WKM_DEFAULT_PORT, sampl
             t0 = time.monotonic_ns()
             hdr = wkm_encode_header(MSG_PING, seq, t0, sid)
             pkt = hdr + struct.pack("<IQ", bench_id, t0)
-            sock.sendto(pkt, (ip, int(port or WKM_DEFAULT_PORT)))
+            sock.sendto(wkm_seal(pkt, key), (ip, int(port or WKM_DEFAULT_PORT)))
             try:
-                rx, _ = sock.recvfrom(128)
+                raw_rx, _ = sock.recvfrom(256)
                 t1 = time.monotonic_ns()
+                rx = wkm_open(raw_rx, key) or b""
                 dec = wkm_decode_header(rx)
                 if dec and dec[0] == MSG_PONG and len(rx) >= 36:
                     _, sent_ns, proc_us = struct.unpack_from("<IQI", rx, 20)
@@ -835,6 +912,15 @@ class WarpKMStandaloneEngine:
             issues.append("Primary peer and Android peer portals overlap on the same edge.")
         if not any(str(cfg.get(k, "")).strip() for k in ("Usb4PeerIp", "LanPeerIp", "TailscalePeerIp")):
             issues.append("No routes configured for primary peer.")
+        pairing = "unauthenticated"
+        try:
+            if parse_pairing_secret(cfg.get(WKM_PAIRING_SECRET_KEY, "")):
+                pairing = "authenticated"
+            else:
+                issues.append("PairingSecret is not set: WKM1 packets are accepted from any configured peer IP without authentication.")
+        except ValueError as exc:
+            pairing = "invalid_secret"
+            issues.append(str(exc))
 
         ifaces: List[str] = []
         if include_interfaces:
@@ -854,6 +940,7 @@ class WarpKMStandaloneEngine:
                 "bound_by_daemon": udp_in_use,
                 "available_for_bind": not udp_in_use,
             },
+            "wkm1_pairing": pairing,
             "uhid_available": Path("/dev/uhid").exists(),
             "adb_found": bool(shutil.which("adb")),
             "config": {
@@ -1256,8 +1343,9 @@ class WarpKMStandaloneEngine:
                 add(str(ep.get("Id", "")), str(ep.get("Name") or ep.get("Id")), int(ep.get("Port") or WKM_DEFAULT_PORT), str(ep.get("Usb4Ip", "")), str(ep.get("LanIp", "")), str(ep.get("TailscaleIp", "")))
 
         out_peers: List[Dict[str, Any]] = []
+        key = resolve_pairing_secret(cfg)
         for pid, pname, port, rts in targets:
-            rows = [wkm_probe_route(label, ip, port, samples, timeout_ms) for label, ip in rts]
+            rows = [wkm_probe_route(label, ip, port, samples, timeout_ms, key) for label, ip in rts]
             reachable = [r for r in rows if r["reachable"] and r["p50_ms"] is not None]
             reachable.sort(key=lambda r: float(r["p50_ms"]))
             best = reachable[0] if reachable else None
@@ -1277,9 +1365,13 @@ class WarpKMStandaloneEngine:
         if not ip:
             return False, {"ok": False, "error": "unknown_or_unrouted_peer", "target": target}
         sid = random.randint(1, 0xFFFFFFFF)
+        key = resolve_pairing_secret(cfg)
+
+        def send(pkt: bytes) -> bool:
+            return wkm_send_udp(ip, port, pkt, key)
 
         if action == "release_all":
-            wkm_send_udp(ip, port, wkm_encode_header(MSG_RELEASE_ALL, 1, time.monotonic_ns(), sid))
+            send(wkm_encode_header(MSG_RELEASE_ALL, 1, time.monotonic_ns(), sid))
             self.tx_packets += 1
             return True, {"ok": True, "action": action, "target": peer_name}
 
@@ -1287,15 +1379,15 @@ class WarpKMStandaloneEngine:
             dx = max(-2000, min(2000, int(args.get("dx", 0))))
             dy = max(-2000, min(2000, int(args.get("dy", 0))))
             pkt = wkm_encode_header(MSG_MOUSE_REL, 1, time.monotonic_ns(), sid) + struct.pack("<hhBB", dx, dy, 0, 0)
-            wkm_send_udp(ip, port, pkt)
+            send(pkt)
             self.tx_packets += 1
             return True, {"ok": True, "action": action, "target": peer_name, "dx": dx, "dy": dy}
 
         if action == "mouse_click":
             btn = BTN_MAP.get(str(args.get("button", "left")).strip().lower(), 0)
-            wkm_send_udp(ip, port, wkm_encode_header(MSG_MOUSE_BTN, 1, time.monotonic_ns(), sid) + struct.pack("<BB", btn, 1))
+            send(wkm_encode_header(MSG_MOUSE_BTN, 1, time.monotonic_ns(), sid) + struct.pack("<BB", btn, 1))
             time.sleep(0.015)
-            wkm_send_udp(ip, port, wkm_encode_header(MSG_MOUSE_BTN, 2, time.monotonic_ns(), sid) + struct.pack("<BB", btn, 0))
+            send(wkm_encode_header(MSG_MOUSE_BTN, 2, time.monotonic_ns(), sid) + struct.pack("<BB", btn, 0))
             self.tx_packets += 2
             return True, {"ok": True, "action": action, "target": peer_name, "button": btn}
 
@@ -1303,7 +1395,7 @@ class WarpKMStandaloneEngine:
             dx = max(-1200, min(1200, int(args.get("dx", 0))))
             dy = max(-1200, min(1200, int(args.get("dy", 0))))
             pkt = wkm_encode_header(MSG_MOUSE_WHEEL, 1, time.monotonic_ns(), sid) + struct.pack("<hhB", dx, dy, 0)
-            wkm_send_udp(ip, port, pkt)
+            send(pkt)
             self.tx_packets += 1
             return True, {"ok": True, "action": action, "target": peer_name, "dx": dx, "dy": dy}
 
@@ -1320,11 +1412,11 @@ class WarpKMStandaloneEngine:
             seq = 0
             for h in hids:
                 seq += 1
-                wkm_send_udp(ip, port, wkm_encode_header(MSG_KEY, seq, time.monotonic_ns(), sid) + struct.pack("<HBB", h, 1, 0))
+                send(wkm_encode_header(MSG_KEY, seq, time.monotonic_ns(), sid) + struct.pack("<HBB", h, 1, 0))
             time.sleep(0.015)
             for h in reversed(hids):
                 seq += 1
-                wkm_send_udp(ip, port, wkm_encode_header(MSG_KEY, seq, time.monotonic_ns(), sid) + struct.pack("<HBB", h, 0, 0))
+                send(wkm_encode_header(MSG_KEY, seq, time.monotonic_ns(), sid) + struct.pack("<HBB", h, 0, 0))
             self.tx_packets += seq
             return True, {"ok": True, "action": action, "target": peer_name, "hids_sent": [f"0x{h:02X}" for h in hids]}
 
@@ -1341,15 +1433,15 @@ class WarpKMStandaloneEngine:
                 hid, shift = mapped
                 if shift:
                     seq += 1
-                    wkm_send_udp(ip, port, wkm_encode_header(MSG_KEY, seq, time.monotonic_ns(), sid) + struct.pack("<HBB", 0xE1, 1, 0))
+                    send(wkm_encode_header(MSG_KEY, seq, time.monotonic_ns(), sid) + struct.pack("<HBB", 0xE1, 1, 0))
                 seq += 1
-                wkm_send_udp(ip, port, wkm_encode_header(MSG_KEY, seq, time.monotonic_ns(), sid) + struct.pack("<HBB", hid, 1, 0))
+                send(wkm_encode_header(MSG_KEY, seq, time.monotonic_ns(), sid) + struct.pack("<HBB", hid, 1, 0))
                 time.sleep(0.003)
                 seq += 1
-                wkm_send_udp(ip, port, wkm_encode_header(MSG_KEY, seq, time.monotonic_ns(), sid) + struct.pack("<HBB", hid, 0, 0))
+                send(wkm_encode_header(MSG_KEY, seq, time.monotonic_ns(), sid) + struct.pack("<HBB", hid, 0, 0))
                 if shift:
                     seq += 1
-                    wkm_send_udp(ip, port, wkm_encode_header(MSG_KEY, seq, time.monotonic_ns(), sid) + struct.pack("<HBB", 0xE1, 0, 0))
+                    send(wkm_encode_header(MSG_KEY, seq, time.monotonic_ns(), sid) + struct.pack("<HBB", 0xE1, 0, 0))
                 emitted += 1
             self.tx_packets += seq
             return True, {"ok": True, "action": action, "target": peer_name, "chars_sent": emitted}
@@ -1802,6 +1894,37 @@ def run_self_test() -> int:
                 and unsupported_python_warning((MIN_PYTHON[0], MIN_PYTHON[1] + 3)) is None,
             )
 
+            # 0b. Authenticated WKM1 framing: shared cross-language vector, tamper, skew and key checks
+            vec_key = bytes(range(32))
+            vec_plain = wkm_encode_header(MSG_ENTER, 7, 0x0102030405060708, 0xCAFEBABE) + struct.pack("<BBH", 1, 0, 0x8000)
+            vec_sealed = wkm_seal(vec_plain, vec_key, 1767225600000)
+            check(
+                "WKM1 auth vector matches the Go/Swift/C# test vector",
+                vec_sealed.hex() == "4b570203070000000807060504030201bebafeca0100008000a8da769b01000005b20fcd9172eda01f6b34faf33e89aa",
+                vec_sealed.hex(),
+            )
+            check("WKM1 auth open round-trips within the skew window", wkm_open(vec_sealed, vec_key, 1767225600000 + WKM_AUTH_MAX_SKEW_MS) == vec_plain)
+            tampered = bytearray(vec_sealed)
+            tampered[22] ^= 0x01
+            check(
+                "WKM1 auth rejects tampering, stale clocks, wrong keys and plain packets",
+                wkm_open(bytes(tampered), vec_key, 1767225600000) is None
+                and wkm_open(vec_sealed, vec_key, 1767225600000 + WKM_AUTH_MAX_SKEW_MS + 1) is None
+                and wkm_open(vec_sealed, bytes(32), 1767225600000) is None
+                and wkm_open(vec_plain, vec_key, 1767225600000) is None
+                and wkm_open(vec_sealed, None) is None
+                and wkm_open(vec_plain, None) == vec_plain,
+            )
+            bad_secret = False
+            try:
+                parse_pairing_secret("abc123")
+            except ValueError:
+                bad_secret = True
+            check(
+                "PairingSecret parsing (unset, valid, malformed)",
+                parse_pairing_secret("") is None and parse_pairing_secret(vec_key.hex().upper()) == vec_key and bad_secret,
+            )
+
             # 1. Discovery & Cache-Control
             st, hdrs, manifest = http_call("GET", "/.well-known/agent.json")
             check("GET /.well-known/agent.json", st == 200 and manifest.get("name") == "warpkm" and hdrs.get("Cache-Control") == "no-store", (st, hdrs, manifest))
@@ -1875,6 +1998,48 @@ def run_self_test() -> int:
                 "params": {"name": "warp_clipboard", "arguments": {"action": "push_to_peer", "peer": "loopback-node", "text": "hello-warpkm"}},
             })
             check("warp_clipboard push_to_peer", st == 200 and not r_clip["result"]["isError"], r_clip)
+
+            # 5b. With a PairingSecret, probes are authenticated end to end and plain peers stop answering
+            auth_key = os.urandom(32)
+            auth_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            auth_sock.bind(("127.0.0.1", 0))
+            auth_port = auth_sock.getsockname()[1]
+
+            def auth_pong_loop() -> None:
+                auth_sock.settimeout(0.2)
+                while not udp_stop.is_set():
+                    try:
+                        data, addr = auth_sock.recvfrom(256)
+                        opened = wkm_open(data, auth_key)
+                        dec = wkm_decode_header(opened) if opened else None
+                        if opened and dec and dec[0] == MSG_PING and len(opened) >= 32:
+                            bench_id, send_ns = struct.unpack_from("<IQ", opened, 20)
+                            resp = wkm_encode_header(MSG_PONG, dec[1], time.monotonic_ns(), 43) + struct.pack("<IQI", bench_id, send_ns, 15)
+                            auth_sock.sendto(wkm_seal(resp, auth_key), addr)
+                    except socket.timeout:
+                        continue
+                    except OSError:
+                        break
+
+            threading.Thread(target=auth_pong_loop, daemon=True).start()
+            cfg_auth = load_config()
+            cfg_auth[WKM_PAIRING_SECRET_KEY] = auth_key.hex()
+            save_config(cfg_auth)
+            auth_ok = wkm_probe_route("lan", "127.0.0.1", auth_port, 2, 400)
+            plain_peer = wkm_probe_route("lan", "127.0.0.1", udp_port, 1, 200)
+            wrong_key = wkm_probe_route("lan", "127.0.0.1", auth_port, 1, 200, os.urandom(32))
+            no_key = wkm_probe_route("lan", "127.0.0.1", auth_port, 1, 200, None)
+            check(
+                "Authenticated WKM1 probe works; plain, wrong-key and keyless exchanges are dropped",
+                auth_ok["reachable"] and auth_ok["received"] == 2 and not plain_peer["reachable"]
+                and not wrong_key["reachable"] and not no_key["reachable"],
+                (auth_ok, plain_peer, wrong_key, no_key),
+            )
+            st, _, scfg_auth = http_call("GET", "/api/v1/config")
+            check("GET /api/v1/config redacts PairingSecret", st == 200 and scfg_auth.get(WKM_PAIRING_SECRET_KEY) == "***REDACTED***", scfg_auth)
+            cfg_auth[WKM_PAIRING_SECRET_KEY] = ""
+            save_config(cfg_auth)
+            auth_sock.close()
 
             # 6. Zero-Hijack Input Injection Gate: blocked by default, blocked without confirm, allowed when opted in + confirmed
             st, _, r_inj1 = http_call("POST", "/mcp", {
@@ -1953,8 +2118,13 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=resolve_mcp_port(), help="HTTP bind port (default: 18433 / WARPKM_MCP_PORT)")
     parser.add_argument("--print-config", choices=["http", "stdio", "claude", "cursor", "antigravity", "codex", "vscode"])
     parser.add_argument("--self-test", action="store_true", help="Run isolated end-to-end self-test suite")
+    parser.add_argument("--generate-pairing-secret", action="store_true",
+                        help="Print a new random PairingSecret (64 hex characters) for config.json on every peer and exit")
     args = parser.parse_args()
 
+    if args.generate_pairing_secret:
+        print(os.urandom(32).hex())
+        return
     if args.print_config:
         print_client_config(args.print_config)
         return

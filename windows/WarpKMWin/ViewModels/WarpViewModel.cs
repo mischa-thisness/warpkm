@@ -1234,7 +1234,7 @@ public sealed class WarpViewModel : INotifyPropertyChanged, IDisposable
         PixelDaemonBusy = true;
         try
         {
-            await SystemHelpers.StartPixelPeerDaemonAsync(_cfg.PixelLanIp, _cfg.PixelTailscaleIp, _cfg.LanPeerIp, _cfg.TailscalePeerIp);
+            await SystemHelpers.StartPixelPeerDaemonAsync(_cfg.PixelLanIp, _cfg.PixelTailscaleIp, _cfg.LanPeerIp, _cfg.TailscalePeerIp, _cfg.PairingSecret);
             Udp.TickHeartbeatAndProbe();
         }
         finally
@@ -1395,6 +1395,7 @@ public sealed class WarpViewModel : INotifyPropertyChanged, IDisposable
 
     private void ApplyConfig(bool syncPeerRole)
     {
+        Udp.SetPairingSecret(_cfg.PairingSecret);
         Udp.UpdateConfig(
             _cfg.Transport, _cfg.Role,
             _cfg.Usb4PeerIp, _cfg.LanPeerIp, _cfg.TailscalePeerIp,

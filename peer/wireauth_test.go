@@ -1,0 +1,167 @@
+package main
+
+import (
+	"encoding/hex"
+	"net"
+	"testing"
+)
+
+// Shared cross-language vector: the same bytes are asserted by mcp/warpkm_mcp.py --self-test
+// and macos/Tests/WarpKMTests/WireAuthTests.swift.
+const (
+	vectorWallMs = int64(1767225600000)
+	vectorSealed = "4b570203070000000807060504030201bebafeca0100008000a8da769b01000005b20fcd9172eda01f6b34faf33e89aa"
+)
+
+func vectorKeyAndPacket() ([]byte, []byte) {
+	key := make([]byte, 32)
+	for i := range key {
+		key[i] = byte(i)
+	}
+	var buf [24]byte
+	n := encodeEdgeEvent(buf[:], Header{MsgType: MsgEnter, Seq: 7, TimestampNs: 0x0102030405060708, SessionID: 0xCAFEBABE}, EdgeRight, 0x8000)
+	return key, buf[:n]
+}
+
+func TestSealPacketMatchesSharedVector(t *testing.T) {
+	key, pkt := vectorKeyAndPacket()
+	sealed := sealPacket(pkt, key, vectorWallMs)
+	if got := hex.EncodeToString(sealed); got != vectorSealed {
+		t.Fatalf("sealPacket = %s, want %s", got, vectorSealed)
+	}
+	if pkt[2] != ProtoVersion {
+		t.Fatalf("sealPacket modified its input")
+	}
+	opened, err := openPacket(append([]byte(nil), sealed...), key, vectorWallMs+AuthMaxSkewMs)
+	if err != nil {
+		t.Fatalf("openPacket: %v", err)
+	}
+	if hex.EncodeToString(opened) != hex.EncodeToString(pkt) {
+		t.Fatalf("openPacket = %x, want %x", opened, pkt)
+	}
+}
+
+func TestOpenPacketRejects(t *testing.T) {
+	key, pkt := vectorKeyAndPacket()
+	sealed := sealPacket(pkt, key, vectorWallMs)
+	cases := map[string]func() ([]byte, []byte, int64){
+		"tampered payload": func() ([]byte, []byte, int64) {
+			b := append([]byte(nil), sealed...)
+			b[22] ^= 1
+			return b, key, vectorWallMs
+		},
+		"stale clock": func() ([]byte, []byte, int64) {
+			return append([]byte(nil), sealed...), key, vectorWallMs + AuthMaxSkewMs + 1
+		},
+		"future clock": func() ([]byte, []byte, int64) {
+			return append([]byte(nil), sealed...), key, vectorWallMs - AuthMaxSkewMs - 1
+		},
+		"wrong key": func() ([]byte, []byte, int64) {
+			return append([]byte(nil), sealed...), make([]byte, 32), vectorWallMs
+		},
+		"plain packet with key": func() ([]byte, []byte, int64) {
+			return append([]byte(nil), pkt...), key, vectorWallMs
+		},
+		"sealed packet without key": func() ([]byte, []byte, int64) {
+			return append([]byte(nil), sealed...), nil, vectorWallMs
+		},
+		"truncated": func() ([]byte, []byte, int64) {
+			return append([]byte(nil), sealed[:HeaderSize+AuthTrailerSize-1]...), key, vectorWallMs
+		},
+	}
+	for name, mk := range cases {
+		data, k, now := mk()
+		if _, err := openPacket(data, k, now); err == nil {
+			t.Errorf("%s: openPacket accepted the datagram", name)
+		}
+	}
+	if out, err := openPacket(append([]byte(nil), pkt...), nil, 0); err != nil || len(out) != len(pkt) {
+		t.Fatalf("plain packet without key: out=%x err=%v", out, err)
+	}
+}
+
+func TestParsePairingSecret(t *testing.T) {
+	if k, err := parsePairingSecret("  "); k != nil || err != nil {
+		t.Fatalf("empty secret = %x, %v; want nil, nil", k, err)
+	}
+	key, _ := vectorKeyAndPacket()
+	if k, err := parsePairingSecret(hex.EncodeToString(key)); err != nil || hex.EncodeToString(k) != hex.EncodeToString(key) {
+		t.Fatalf("valid secret = %x, %v", k, err)
+	}
+	for _, bad := range []string{"abc", vectorSealed[:64] + "0", "zz" + vectorSealed[2:64]} {
+		if _, err := parsePairingSecret(bad); err == nil {
+			t.Errorf("parsePairingSecret(%q) accepted a malformed secret", bad)
+		}
+	}
+	setPairingKey(nil)
+	if currentPairingKey() != nil {
+		t.Fatalf("currentPairingKey after setPairingKey(nil) is not nil")
+	}
+}
+
+func TestReplayGuard(t *testing.T) {
+	var g replayGuard
+	steps := []struct {
+		session, seq uint32
+		want         bool
+	}{
+		{1, 100, true},
+		{1, 100, false}, // duplicate (redundant ENTER copy or replay)
+		{1, 101, true},
+		{1, 99, true}, // late but inside the window, first time seen
+		{1, 99, false},
+		{1, 101 + replayWindowBits, true},
+		{1, 101, false}, // fell out of the window
+		{2, 101, true},  // other sessions are independent
+		{1, ^uint32(0), false},
+	}
+	for i, s := range steps {
+		if got := g.accept(s.session, s.seq, 1000); got != s.want {
+			t.Fatalf("step %d accept(%d, %d) = %v, want %v", i, s.session, s.seq, got, s.want)
+		}
+	}
+	var w replayGuard
+	if !w.accept(9, ^uint32(0), 0) || !w.accept(9, 0, 0) || w.accept(9, ^uint32(0), 0) {
+		t.Fatalf("replayGuard mishandles uint32 wraparound")
+	}
+	var p replayGuard
+	for s := uint32(0); s < replayMaxSessions; s++ {
+		p.accept(s, 1, 0)
+	}
+	if !p.accept(replayMaxSessions, 1, 1) || len(p.entries) > replayMaxSessions {
+		t.Fatalf("replayGuard table grew past %d sessions: %d", replayMaxSessions, len(p.entries))
+	}
+}
+
+func TestAgentAdmitsOnlyConfiguredAuthenticatedPeers(t *testing.T) {
+	key, pkt := vectorKeyAndPacket()
+	peer := &net.UDPAddr{IP: net.IPv4(192, 0, 2, 10), Port: DefaultPort}
+	stranger := &net.UDPAddr{IP: net.IPv4(192, 0, 2, 99), Port: DefaultPort}
+	a := &Agent{}
+	a.setAllowedPeers([]PeerEndpoint{{Addr: &net.UDPAddr{IP: net.IPv4(192, 0, 2, 10), Port: DefaultPort}, Tag: TransportLAN}})
+
+	setPairingKey(nil)
+	defer setPairingKey(nil)
+	if _, ok := a.admitPacket(append([]byte(nil), pkt...), stranger, vectorWallMs); ok {
+		t.Fatalf("plain packet from an unconfigured address was admitted")
+	}
+	if _, ok := a.admitPacket(append([]byte(nil), pkt...), peer, vectorWallMs); !ok {
+		t.Fatalf("plain packet from the configured peer was dropped without a PairingSecret")
+	}
+
+	setPairingKey(key)
+	sealed := sealPacket(pkt, key, vectorWallMs)
+	if _, ok := a.admitPacket(append([]byte(nil), pkt...), peer, vectorWallMs); ok {
+		t.Fatalf("plain packet admitted although a PairingSecret is configured")
+	}
+	if _, ok := a.admitPacket(append([]byte(nil), sealed...), stranger, vectorWallMs); ok {
+		t.Fatalf("authenticated packet from an unconfigured address was admitted")
+	}
+	data, ok := a.admitPacket(append([]byte(nil), sealed...), peer, vectorWallMs)
+	if !ok || len(data) != len(pkt) || data[2] != ProtoVersion {
+		t.Fatalf("authenticated packet from the peer: ok=%v data=%x", ok, data)
+	}
+	if _, ok := a.admitPacket(append([]byte(nil), sealed...), peer, vectorWallMs); ok {
+		t.Fatalf("replayed authenticated packet was admitted")
+	}
+}

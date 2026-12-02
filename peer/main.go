@@ -36,6 +36,14 @@ type Agent struct {
 	locked    atomic.Bool
 	cfgPath   string
 
+	// allowedPeers holds the IPv4 addresses of the configured endpoints: WKM1 from any other
+	// source is dropped. replay rejects repeated authenticated (session, seq) pairs. All four
+	// are only touched by the receive loop.
+	allowedPeers map[[4]byte]struct{}
+	replay       replayGuard
+	lastDropLog  time.Time
+	droppedSince int
+
 	mu                   sync.Mutex
 	activePeer           *net.UDPAddr
 	controllingPeer      *net.UDPAddr
@@ -127,9 +135,76 @@ func (a *Agent) sendTo(addr *net.UDPAddr, pkt []byte) {
 	if addr == nil || a.conn == nil {
 		return
 	}
-	if _, err := a.conn.WriteToUDP(pkt, addr); err == nil {
+	if _, err := a.conn.WriteToUDP(sealPacket(pkt, currentPairingKey(), time.Now().UnixMilli()), addr); err == nil {
 		a.txPackets.Add(1)
 	}
+}
+
+func ipv4Key(ip net.IP) ([4]byte, bool) {
+	v4 := ip.To4()
+	if v4 == nil {
+		return [4]byte{}, false
+	}
+	return [4]byte{v4[0], v4[1], v4[2], v4[3]}, true
+}
+
+func (a *Agent) setAllowedPeers(eps []PeerEndpoint) {
+	allowed := make(map[[4]byte]struct{}, len(eps))
+	for _, ep := range eps {
+		if ep.Addr == nil {
+			continue
+		}
+		if k, ok := ipv4Key(ep.Addr.IP); ok {
+			allowed[k] = struct{}{}
+		}
+	}
+	a.allowedPeers = allowed
+}
+
+func (a *Agent) isAllowedPeer(src *net.UDPAddr) bool {
+	if src == nil {
+		return false
+	}
+	k, ok := ipv4Key(src.IP)
+	if !ok {
+		return false
+	}
+	_, allowed := a.allowedPeers[k]
+	return allowed
+}
+
+// noteDrop logs dropped datagrams at most every 10 s so a flood cannot fill the log.
+func (a *Agent) noteDrop(src *net.UDPAddr, reason string, now time.Time) {
+	a.droppedSince++
+	if now.Sub(a.lastDropLog) < 10*time.Second {
+		return
+	}
+	log.Printf("[auth] dropped WKM1 datagram from %v: %s (%d dropped since last report)", src, reason, a.droppedSince)
+	a.lastDropLog = now
+	a.droppedSince = 0
+}
+
+// admitPacket is the only way into handlePacket: it drops datagrams from addresses that are
+// not configured peers, verifies the PairingSecret framing (see wireauth.go) and rejects
+// replayed authenticated datagrams. It returns the datagram as plain version 1.
+func (a *Agent) admitPacket(raw []byte, src *net.UDPAddr, nowMs int64) ([]byte, bool) {
+	if !a.isAllowedPeer(src) {
+		a.noteDrop(src, "source address is not a configured peer", time.UnixMilli(nowMs))
+		return nil, false
+	}
+	key := currentPairingKey()
+	data, err := openPacket(raw, key, nowMs)
+	if err != nil {
+		a.noteDrop(src, err.Error(), time.UnixMilli(nowMs))
+		return nil, false
+	}
+	// PONG echoes the PING's sequence number, so it is not part of the sender's sequence space.
+	if len(key) != 0 && data[3] != MsgPong {
+		if !a.replay.accept(binary.LittleEndian.Uint32(data[16:20]), binary.LittleEndian.Uint32(data[4:8]), nowMs) {
+			return nil, false
+		}
+	}
+	return data, true
 }
 
 func (a *Agent) sendLeave(addr *net.UDPAddr, edge uint8, norm uint16) {
@@ -172,8 +247,12 @@ func (a *Agent) sendLeave(addr *net.UDPAddr, edge uint8, norm uint16) {
 	}
 }
 
-func (a *Agent) handlePacket(data []byte, src *net.UDPAddr) {
+func (a *Agent) handlePacket(raw []byte, src *net.UDPAddr) {
 	recvStart := time.Now()
+	data, ok := a.admitPacket(raw, src, recvStart.UnixMilli())
+	if !ok {
+		return
+	}
 	h, err := decodeHeader(data)
 	if err != nil {
 		return
@@ -665,6 +744,7 @@ func main() {
 	mcpHttpFlag := flag.String("mcp-http", "", "Optional embedded MCP/REST/SSE HTTP listen address (e.g. 127.0.0.1:18433)")
 	mcpStdioFlag := flag.Bool("mcp-stdio", false, "Run as stdio MCP JSON-RPC 2.0 server (zero dependencies)")
 	mcpConfigFlag := flag.String("mcp-config", "", "Print MCP client JSON config snippet (http|stdio|claude|cursor|antigravity|codex|vscode) and exit")
+	secretFileFlag := flag.String("pairing-secret-file", "", "File holding the 64-hex-digit PairingSecret (overrides WARPKM_PAIRING_SECRET and config.json)")
 	flag.Parse()
 
 	if *cfgFlag != "" {
@@ -677,6 +757,7 @@ func main() {
 	}
 
 	if *mcpStdioFlag {
+		setPairingKey(resolvePairingKey(*secretFileFlag, loadWarpPeerConfig(resolveConfigPath())))
 		srv := newMCPServer(nil, resolveConfigPath())
 		srv.serveStdio()
 		return
@@ -719,6 +800,7 @@ func main() {
 	if ua, ok := conn.LocalAddr().(*net.UDPAddr); ok {
 		boundPort = ua.Port
 	}
+	setPairingKey(resolvePairingKey(*secretFileFlag, loadWarpPeerConfig(cfgPath)))
 
 	agent := &Agent{
 		conn:      conn,
@@ -726,6 +808,13 @@ func main() {
 		endpoints: eps,
 		boundPort: boundPort,
 		cfgPath:   cfgPath,
+	}
+	agent.setAllowedPeers(eps)
+	if len(eps) == 0 {
+		log.Printf("[auth] no peers configured (-peers, WARPKM_PEERS or config.json): every WKM1 datagram will be dropped")
+	}
+	if len(currentPairingKey()) == 0 {
+		log.Printf("[auth] no PairingSecret configured: WKM1 is accepted from the configured peer addresses without authentication")
 	}
 	if strings.EqualFold(*roleFlag, "host") {
 		agent.role.Store(uint32(RoleHost))

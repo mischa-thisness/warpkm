@@ -709,7 +709,7 @@ public sealed class WarpKMAgentServer : IDisposable
                     string ip = FirstNonEmpty(extra.Usb4Ip, extra.LanIp, extra.TailscaleIp);
                     if (string.IsNullOrEmpty(ip))
                         return (false, new { ok = false, error = "peer_has_no_route", target = extra.Name });
-                    SendStandaloneEnter(ip, extra.Port > 0 ? extra.Port : WkmProto.DefaultPort, CrossingEdge.Right);
+                    SendStandaloneEnter(ip, extra.Port > 0 ? extra.Port : WkmProto.DefaultPort, CrossingEdge.Right, WireAuth.KeyFromSecret(cfg.PairingSecret, out _));
                     return (true, new { ok = true, active_target = extra.Name, ip, via = "udp_enter" });
                 }
 
@@ -1511,6 +1511,7 @@ public sealed class WarpKMAgentServer : IDisposable
     private static async Task<List<object>> ProbeAllConfiguredRoutesAsync(WarpConfig cfg, string peerFilter, int samples, int timeoutMs)
     {
         var results = new List<object>();
+        byte[]? pairingKey = WireAuth.KeyFromSecret(cfg.PairingSecret, out _);
 
         async Task ProbePeerAsync(string id, string name, string usb4, string lan, string ts, int port)
         {
@@ -1524,7 +1525,7 @@ public sealed class WarpKMAgentServer : IDisposable
             if (!string.IsNullOrWhiteSpace(lan)) routes.Add(("lan", lan.Trim()));
             if (!string.IsNullOrWhiteSpace(ts)) routes.Add(("tailscale", ts.Trim()));
 
-            var tasks = routes.Select(async r => (r.Label, Probe: await UdpEngine.ProbeUdpRouteAsync(r.Ip, port, samples, timeoutMs).ConfigureAwait(false))).ToArray();
+            var tasks = routes.Select(async r => (r.Label, Probe: await UdpEngine.ProbeUdpRouteAsync(r.Ip, port, samples, timeoutMs, pairingKey).ConfigureAwait(false))).ToArray();
             var measured = await Task.WhenAll(tasks).ConfigureAwait(false);
 
             var best = measured
@@ -2060,18 +2061,20 @@ public sealed class WarpKMAgentServer : IDisposable
         catch { return double.TryParse(node.ToString(), System.Globalization.CultureInfo.InvariantCulture, out double d) ? d : fallback; }
     }
 
-    private static void SendStandaloneEnter(string ip, int port, CrossingEdge edge)
+    private static void SendStandaloneEnter(string ip, int port, CrossingEdge edge, byte[]? pairingKey)
     {
         if (!IPAddress.TryParse(ip, out var addr)) return;
         try
         {
             using var s = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
             var pkt = new byte[24];
-            WkmProto.EncodeHeader(pkt, WkmProto.MsgEnter, 1, WkmProto.MonotonicNowNs(), 0x574B4D31);
+            // A fresh session per datagram: a fixed (session, seq) pair would be rejected as a replay.
+            uint sid = (uint)Random.Shared.NextInt64(1, uint.MaxValue);
+            WkmProto.EncodeHeader(pkt, WkmProto.MsgEnter, 1, WkmProto.MonotonicNowNs(), sid);
             pkt[20] = (byte)edge;
             pkt[21] = 0;
             System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(pkt.AsSpan(22, 2), 32768);
-            s.SendTo(pkt, new IPEndPoint(addr, port));
+            s.SendTo(WireAuth.Seal(pkt, pairingKey), new IPEndPoint(addr, port));
         }
         catch { }
     }

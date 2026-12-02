@@ -61,6 +61,16 @@ public sealed class UdpEngine : IDisposable
     private volatile uint _pixelLanIpv4Key;
     private volatile uint _pixelTsIpv4Key;
 
+    // Peer authentication (see WireAuth): WKM1 is accepted only from configured peer addresses and,
+    // with a PairingSecret, only when authenticated and not replayed. _replay and the drop counters
+    // are touched by the receive thread only.
+    private volatile uint[] _allowedIpv4Keys = Array.Empty<uint>();
+    private volatile byte[]? _pairingKey;
+    private string? _pairingSecretRaw;
+    private readonly ReplayGuard _replay = new();
+    private DateTime _lastDropLogUtc = DateTime.MinValue;
+    private int _droppedSinceLog;
+
     private Socket? _sock;
     private CancellationTokenSource? _cts;
     private Thread? _recvThread;
@@ -277,6 +287,30 @@ public sealed class UdpEngine : IDisposable
         ThreadPool.QueueUserWorkItem(_ => TickHeartbeatAndProbe());
     }
 
+    /// <summary>The active pairing key, or null when no PairingSecret is configured.</summary>
+    public byte[]? PairingKey => _pairingKey;
+
+    /// <summary>
+    /// Applies the PairingSecret from config.json. Empty keeps the unauthenticated version-1 protocol
+    /// (still limited to the configured peer addresses); a malformed value disables WKM1 traffic.
+    /// </summary>
+    public void SetPairingSecret(string? secret)
+    {
+        string raw = secret?.Trim() ?? "";
+        lock (_stateLock)
+        {
+            if (raw == _pairingSecretRaw && (_pairingKey != null || raw.Length == 0)) return;
+            _pairingSecretRaw = raw;
+            _pairingKey = WireAuth.KeyFromSecret(raw, out bool malformed);
+            if (malformed)
+                SystemHelpers.Log("[auth] PairingSecret must be exactly 64 hexadecimal characters; WKM1 traffic is disabled until it is fixed");
+            else
+                SystemHelpers.Log(_pairingKey != null
+                    ? "[auth] PairingSecret set: WKM1 datagrams are authenticated"
+                    : "[auth] No PairingSecret: WKM1 is accepted from the configured peer addresses without authentication");
+        }
+    }
+
     public void SetActiveControlTarget(RemoteTarget target)
     {
         lock (_stateLock)
@@ -321,6 +355,45 @@ public sealed class UdpEngine : IDisposable
         _fallbackPixelSockAddr = (!string.IsNullOrWhiteSpace(fallbackPx) && IPAddress.TryParse(fallbackPx, out var pip))
             ? new IPEndPoint(pip, WkmProto.DefaultPort).Serialize()
             : null;
+
+        var allowed = new List<uint>();
+        foreach (var ipStr in _configuredIps.Values)
+        {
+            if (!string.IsNullOrWhiteSpace(ipStr) && IPAddress.TryParse(ipStr, out var ip))
+            {
+                uint key = Ipv4ToKey(ip);
+                if (key != 0u && !allowed.Contains(key)) allowed.Add(key);
+            }
+        }
+        if (_pixelEnabled)
+        {
+            foreach (uint key in new[] { _pixelLanIpv4Key, _pixelTsIpv4Key })
+            {
+                if (key != 0u && !allowed.Contains(key)) allowed.Add(key);
+            }
+        }
+        _allowedIpv4Keys = allowed.ToArray();
+    }
+
+    private bool IsAllowedSource(uint srcIpv4Key)
+    {
+        if (srcIpv4Key == 0u) return false;
+        foreach (uint k in _allowedIpv4Keys)
+        {
+            if (k == srcIpv4Key) return true;
+        }
+        return false;
+    }
+
+    // Logs dropped datagrams at most every 10 s so a flood cannot fill the log.
+    private void NoteDrop(SocketAddress src, string reason)
+    {
+        _droppedSinceLog++;
+        var now = DateTime.UtcNow;
+        if ((now - _lastDropLogUtc).TotalSeconds < 10) return;
+        SystemHelpers.Log($"[auth] dropped WKM1 datagram from {SocketAddressToEndPoint(src)}: {reason} ({_droppedSinceLog} dropped since last report)");
+        _lastDropLogUtc = now;
+        _droppedSinceLog = 0;
     }
 
     private static uint Ipv4ToKey(IPAddress ip)
@@ -507,7 +580,7 @@ public sealed class UdpEngine : IDisposable
 
     public sealed record RouteProbeResult(string Ip, int Port, bool Reachable, int Sent, int Received, double? MinMs, double? P50Ms, double? MaxMs, double? PeerProcUs, double LossPct);
 
-    public static async Task<RouteProbeResult> ProbeUdpRouteAsync(string ip, int port = WkmProto.DefaultPort, int samples = 3, int timeoutMs = 400)
+    public static async Task<RouteProbeResult> ProbeUdpRouteAsync(string ip, int port = WkmProto.DefaultPort, int samples = 3, int timeoutMs = 400, byte[]? pairingKey = null)
     {
         samples = Math.Clamp(samples, 1, 10);
         timeoutMs = Math.Clamp(timeoutMs, 100, 2000);
@@ -534,13 +607,14 @@ public sealed class UdpEngine : IDisposable
                     WkmProto.EncodeHeader(pkt, WkmProto.MsgPing, i, t0, sid);
                     BinaryPrimitives.WriteUInt32LittleEndian(pkt.AsSpan(20, 4), benchId);
                     BinaryPrimitives.WriteUInt64LittleEndian(pkt.AsSpan(24, 8), t0);
-                    sock.SendTo(pkt, ep);
+                    sock.SendTo(WireAuth.Seal(pkt, pairingKey), ep);
 
                     EndPoint remote = new IPEndPoint(IPAddress.Any, 0);
                     try
                     {
-                        int n = sock.ReceiveFrom(rx, ref remote);
+                        int rn = sock.ReceiveFrom(rx, ref remote);
                         ulong t1 = WkmProto.MonotonicNowNs();
+                        if (WireAuth.Open(rx.AsSpan(0, rn), pairingKey, WireAuth.NowMs(), out int n) != WireAuth.OpenResult.Ok) continue;
                         if (n >= 36 && WkmProto.TryDecodeHeader(rx.AsSpan(0, n), out byte mtype, out _, out _, out _) && mtype == WkmProto.MsgPong)
                         {
                             ulong sentNs = BinaryPrimitives.ReadUInt64LittleEndian(rx.AsSpan(24, 8));
@@ -640,7 +714,7 @@ public sealed class UdpEngine : IDisposable
         if (sock == null) return;
         try
         {
-            sock.SendTo(pkt, SocketFlags.None, dst);
+            SendSealed(sock, pkt, dst);
             Interlocked.Increment(ref _txPackets);
         }
         catch { }
@@ -652,10 +726,34 @@ public sealed class UdpEngine : IDisposable
         if (sock == null) return;
         try
         {
-            sock.SendTo(pkt, SocketFlags.None, dst);
+            var key = _pairingKey;
+            if (key == null)
+            {
+                sock.SendTo(pkt, SocketFlags.None, dst);
+            }
+            else
+            {
+                Span<byte> sealedPkt = stackalloc byte[pkt.Length + WireAuth.TrailerSize];
+                int len = WireAuth.Seal(pkt, key, WireAuth.NowMs(), sealedPkt);
+                sock.SendTo(sealedPkt[..len], SocketFlags.None, dst);
+            }
             Interlocked.Increment(ref _txPackets);
         }
         catch { }
+    }
+
+    // Every datagram leaves through here or RawSend(EndPoint): authenticated when a PairingSecret is set.
+    private void SendSealed(Socket sock, ReadOnlySpan<byte> pkt, SocketAddress dst)
+    {
+        var key = _pairingKey;
+        if (key == null)
+        {
+            sock.SendTo(pkt, SocketFlags.None, dst);
+            return;
+        }
+        Span<byte> sealedPkt = stackalloc byte[pkt.Length + WireAuth.TrailerSize];
+        int len = WireAuth.Seal(pkt, key, WireAuth.NowMs(), sealedPkt);
+        sock.SendTo(sealedPkt[..len], SocketFlags.None, dst);
     }
 
     // MARK: - Heartbeat & Live RTT Probes
@@ -884,8 +982,28 @@ public sealed class UdpEngine : IDisposable
 
             if (n < WkmProto.HeaderSize) continue;
             ulong recvNs = WkmProto.MonotonicNowNs();
+
+            // Gate: configured peer address, then PairingSecret authentication, then replay check.
+            uint srcIpv4Key = ReadIpv4Key(rxAddr);
+            if (!IsAllowedSource(srcIpv4Key))
+            {
+                NoteDrop(rxAddr, "source address is not a configured peer");
+                continue;
+            }
+            var pairingKey = _pairingKey;
+            long nowMs = WireAuth.NowMs();
+            var openResult = WireAuth.Open(buf.AsSpan(0, n), pairingKey, nowMs, out n);
+            if (openResult != WireAuth.OpenResult.Ok)
+            {
+                NoteDrop(rxAddr, WireAuth.Describe(openResult));
+                continue;
+            }
+
             ReadOnlySpan<byte> span = buf.AsSpan(0, n);
             if (!WkmProto.TryDecodeHeader(span, out byte msgType, out uint seq, out _, out uint peerSession))
+                continue;
+            // PONG echoes the PING's sequence number, so it is not part of the sender's sequence space.
+            if (pairingKey != null && msgType != WkmProto.MsgPong && !_replay.Accept(peerSession, seq, nowMs))
                 continue;
             Interlocked.Increment(ref _rxPackets);
 
@@ -956,11 +1074,10 @@ public sealed class UdpEngine : IDisposable
                 BinaryPrimitives.WriteUInt32LittleEndian(resp[20..24], benchId);
                 BinaryPrimitives.WriteUInt64LittleEndian(resp[24..32], sendNs);
                 BinaryPrimitives.WriteUInt32LittleEndian(resp[32..36], procUs);
-                try { sock.SendTo(resp, SocketFlags.None, rxAddr); } catch { }
+                try { SendSealed(sock, resp, rxAddr); } catch { }
                 continue;
             }
 
-            uint srcIpv4Key = ReadIpv4Key(rxAddr);
             bool isPixelSender = IsPixelSourceFast(srcIpv4Key, msgType, span, n);
             var senderTarget = isPixelSender ? RemoteTarget.Pixel : RemoteTarget.Mac;
 
@@ -1056,7 +1173,7 @@ public sealed class UdpEngine : IDisposable
                         BinaryPrimitives.WriteUInt16LittleEndian(ack[22..24], (ushort)Math.Clamp(mw, 0, 65535));
                         BinaryPrimitives.WriteUInt16LittleEndian(ack[24..26], (ushort)Math.Clamp(mh, 0, 65535));
                         ack[26] = WkmProto.OsWindows;
-                        try { sock.SendTo(ack, SocketFlags.None, rxAddr); } catch { }
+                        try { SendSealed(sock, ack, rxAddr); } catch { }
                     }
                     RecomputeActivePath();
                     break;
@@ -1077,6 +1194,7 @@ public sealed class UdpEngine : IDisposable
                     }
                     if (!dupEnter)
                     {
+                        SystemHelpers.Log($"[client] ENTER from {SocketAddressToEndPoint(rxAddr)} session={peerSession:x8} edge={span[20]}");
                         ClientEnterReceived?.Invoke((CrossingEdge)span[20], BinaryPrimitives.ReadUInt16LittleEndian(span[22..24]));
                     }
                     break;

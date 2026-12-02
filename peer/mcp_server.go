@@ -81,6 +81,7 @@ type warpPeerConfig struct {
 	PixelLanIP               string          `json:"PixelLanIp"`
 	PixelTailscaleIP         string          `json:"PixelTailscaleIp"`
 	ExtraPeers               []extraPeerCfg  `json:"ExtraPeers"`
+	PairingSecret            string          `json:"PairingSecret"`
 	AgentMcpEnabled          *bool           `json:"agent_mcp_enabled"`
 	AgentMcpPort             int             `json:"agent_mcp_port"`
 	AgentRemoteToken         string          `json:"agent_remote_token"`
@@ -1521,6 +1522,7 @@ func probeUDPRoute(transport, ip string, port, samples, timeoutMs int) udpProbeR
 	defer conn.Close()
 
 	sid := randUint32()
+	key := currentPairingKey()
 	var rtts []float64
 	var procs []float64
 	var pkt [32]byte
@@ -1531,14 +1533,18 @@ func probeUDPRoute(transport, ip string, port, samples, timeoutMs int) udpProbeR
 		encodeHeader(pkt[:], Header{MsgType: MsgPing, Seq: uint32(i), TimestampNs: t0, SessionID: sid})
 		binary.LittleEndian.PutUint32(pkt[20:24], 0x50524F42)
 		binary.LittleEndian.PutUint64(pkt[24:32], t0)
-		_, _ = conn.Write(pkt[:])
+		_, _ = conn.Write(sealPacket(pkt[:], key, time.Now().UnixMilli()))
 		_ = conn.SetReadDeadline(time.Now().Add(time.Duration(timeoutMs) * time.Millisecond))
 		n, err := conn.Read(rx[:])
 		t1 := uint64(time.Now().UnixNano())
-		if err == nil && n >= 36 {
-			if h, derr := decodeHeader(rx[:n]); derr == nil && h.MsgType == MsgPong {
-				sentNs := binary.LittleEndian.Uint64(rx[24:32])
-				procUs := binary.LittleEndian.Uint32(rx[32:36])
+		var pong []byte
+		if err == nil {
+			pong, err = openPacket(rx[:n], key, time.Now().UnixMilli())
+		}
+		if err == nil && len(pong) >= 36 {
+			if h, derr := decodeHeader(pong); derr == nil && h.MsgType == MsgPong {
+				sentNs := binary.LittleEndian.Uint64(pong[24:32])
+				procUs := binary.LittleEndian.Uint32(pong[32:36])
 				var delta uint64
 				if t1 >= sentNs {
 					delta = t1 - sentNs
@@ -1790,7 +1796,7 @@ func sendStandaloneUDPPacket(ip string, port int, build func(sid uint32) []byte)
 		return err
 	}
 	defer conn.Close()
-	_, err = conn.Write(build(randUint32()))
+	_, err = conn.Write(sealPacket(build(randUint32()), currentPairingKey(), time.Now().UnixMilli()))
 	return err
 }
 

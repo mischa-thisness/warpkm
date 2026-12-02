@@ -555,6 +555,8 @@ final class AppModel: ObservableObject {
         let pxTs = pixelTailscaleIP
         let lgLan = lanPeerIP
         let lgTs = tailscalePeerIP
+        let pairingSecret = (WarpKMAgentServer.loadSharedConfig()[WireAuth.configKey] as? String ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             var peerParts: [String] = []
             var seen = Set<String>()
@@ -615,7 +617,25 @@ final class AppModel: ObservableObject {
             if [ -n "$BIN" ]; then
               "$ADB" -s "$SERIAL" push "$BIN" /data/local/tmp/warpkm-android >/dev/null 2>&1 || true
             fi
-            "$ADB" -s "$SERIAL" shell "if [ -f /data/local/tmp/warpkm-android ]; then chmod 755 /data/local/tmp/warpkm-android && setsid /data/local/tmp/warpkm-android -listen :48890 -peers '$PEERS_ARG' -role client -log /data/local/tmp/warpkm-android.log </dev/null >/dev/null 2>&1 & else exit 4; fi"
+            # The pairing secret travels as a file (pushed, then chmod 600) rather than on a command
+            # line, where other processes on either device could read it.
+            SECRET_ARG=""
+            if [ -n "$PAIRING_SECRET" ]; then
+              TMPKEY=$(mktemp -t warpkm-pairing) || exit 5
+              printf '%s' "$PAIRING_SECRET" > "$TMPKEY"
+              "$ADB" -s "$SERIAL" push "$TMPKEY" /data/local/tmp/warpkm-pairing.secret >/dev/null 2>&1
+              PUSH_RC=$?
+              rm -f "$TMPKEY"
+              if [ "$PUSH_RC" -ne 0 ]; then
+                echo "pushing the pairing secret failed" >&2
+                exit 5
+              fi
+              "$ADB" -s "$SERIAL" shell "chmod 600 /data/local/tmp/warpkm-pairing.secret"
+              SECRET_ARG="-pairing-secret-file /data/local/tmp/warpkm-pairing.secret"
+            else
+              "$ADB" -s "$SERIAL" shell "rm -f /data/local/tmp/warpkm-pairing.secret" || true
+            fi
+            "$ADB" -s "$SERIAL" shell "if [ -f /data/local/tmp/warpkm-android ]; then chmod 755 /data/local/tmp/warpkm-android && setsid /data/local/tmp/warpkm-android -listen :48890 -peers '$PEERS_ARG' -role client $SECRET_ARG -log /data/local/tmp/warpkm-android.log </dev/null >/dev/null 2>&1 & else exit 4; fi"
             """#
 
             let proc = Process()
@@ -626,6 +646,7 @@ final class AppModel: ObservableObject {
             env["PIXEL_LAN"] = pxLan
             env["PIXEL_TS"] = pxTs
             env["BUNDLE_DIR"] = Bundle.main.bundlePath
+            env["PAIRING_SECRET"] = pairingSecret
             proc.environment = env
             do {
                 try proc.run()
@@ -706,6 +727,8 @@ final class AppModel: ObservableObject {
     }
 
     private func applyAll() {
+        // The pairing secret lives only in config.json (never in UserDefaults), like the agent token.
+        udp.setPairingSecret(WarpKMAgentServer.loadSharedConfig()[WireAuth.configKey] as? String ?? "")
         udp.updateConfig(
             preference: transportPreference,
             role: role,

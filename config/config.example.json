@@ -46,6 +46,7 @@
   "PixelLanIp": "192.168.1.30",
   "PixelTailscaleIp": "100.64.0.30",
   "ExtraPeers": [],
+  "PairingSecret": "",
   "agent_mcp_enabled": true,
   "agent_mcp_port": 18433,
   "agent_remote_token": "",
