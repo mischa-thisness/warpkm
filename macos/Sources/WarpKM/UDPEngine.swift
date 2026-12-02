@@ -111,6 +111,13 @@ final class UDPEngine {
     private let replayGuard = ReplayGuard()
     private var lastDropLog: Date = .distantPast
     private var droppedSinceLog = 0
+    // WKM1 whose source is this machine (loopback or one of its own addresses) is dropped, because
+    // any local process could have sent it (SEC-3). WARPKM_ALLOW_LOCAL_PEERS=1 lifts this for
+    // development. localSourceAddrs is guarded by stateLock and refreshed on start, config and
+    // network changes.
+    private let allowLocalPeers = ProcessInfo.processInfo.environment["WARPKM_ALLOW_LOCAL_PEERS"]?
+        .trimmingCharacters(in: .whitespacesAndNewlines) == "1"
+    private var localSourceAddrs: Set<in_addr_t> = []
 
     // Serial USB-HID bridge FD (Phase 2)
     private var serialFD: Int32 = -1
@@ -176,6 +183,10 @@ final class UDPEngine {
             stateLock.lock(); boundPortVal = port; stateLock.unlock()
             WarpLog.write(String(format: "UDP listening on 0.0.0.0:%d (session=%08x, DSCP EF, dual-peer)", port, sessionID))
         }
+        refreshLocalSourceAddrs()
+        if allowLocalPeers {
+            WarpLog.write("[auth] WARPKM_ALLOW_LOCAL_PEERS=1: WKM1 from this machine's own addresses is accepted (development only)")
+        }
 
         // Start receive loop on high-priority thread
         recvQueue.async { [weak self] in
@@ -195,6 +206,7 @@ final class UDPEngine {
         let mon = NWPathMonitor()
         mon.pathUpdateHandler = { [weak self] _ in
             self?.ioQueue.asyncAfter(deadline: .now() + 0.3) {
+                self?.refreshLocalSourceAddrs()
                 self?.tickHeartbeatAndProbe()
             }
         }
@@ -257,6 +269,7 @@ final class UDPEngine {
             closeSerial()
         }
 
+        refreshLocalSourceAddrs()
         recomputeActivePath()
         ioQueue.async { [weak self] in
             self?.tickHeartbeatAndProbe()
@@ -289,6 +302,36 @@ final class UDPEngine {
         stateLock.lock()
         defer { stateLock.unlock() }
         return pairingKey
+    }
+
+    /// This machine's IPv4 interface addresses (network byte order), loopback included.
+    static func localIPv4Addresses() -> Set<in_addr_t> {
+        var out = Set<in_addr_t>()
+        var ifaddrPtr: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&ifaddrPtr) == 0, let first = ifaddrPtr else { return out }
+        defer { freeifaddrs(ifaddrPtr) }
+        var ptr: UnsafeMutablePointer<ifaddrs>? = first
+        while let cur = ptr {
+            if let sa = cur.pointee.ifa_addr, sa.pointee.sa_family == UInt8(AF_INET) {
+                let sin = sa.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee }
+                out.insert(sin.sin_addr.s_addr)
+            }
+            ptr = cur.pointee.ifa_next
+        }
+        return out
+    }
+
+    /// True for 127.0.0.0/8 and 0.0.0.0; `s` is in network byte order.
+    static func isLoopbackOrUnspecified(_ s: in_addr_t) -> Bool {
+        let host = UInt32(bigEndian: s)
+        return host == 0 || (host >> 24) == 127
+    }
+
+    private func refreshLocalSourceAddrs() {
+        let addrs = Self.localIPv4Addresses()
+        stateLock.lock()
+        localSourceAddrs = addrs
+        stateLock.unlock()
     }
 
     // Logs dropped datagrams at most every 10 s so a flood cannot fill the log. Receive loop only.
@@ -940,13 +983,20 @@ final class UDPEngine {
             let recvNs = monotonicNowNs()
             let senderAddr = srcAddr
 
-            // Gate: configured peer address, then PairingSecret authentication, then replay check.
+            // Gate: configured peer address that is not this machine, then PairingSecret
+            // authentication, then replay check.
+            let srcS = senderAddr.sin_addr.s_addr
             stateLock.lock()
-            let allowedSource = allowedSourceAddrs.contains(senderAddr.sin_addr.s_addr)
+            let allowedSource = allowedSourceAddrs.contains(srcS)
+            let localSource = !allowLocalPeers && (Self.isLoopbackOrUnspecified(srcS) || localSourceAddrs.contains(srcS))
             let key = pairingKey
             stateLock.unlock()
             if !allowedSource {
                 noteDrop(senderAddr, reason: "source address is not a configured peer")
+                continue
+            }
+            if localSource {
+                noteDrop(senderAddr, reason: "source is this machine (loopback or a local address)")
                 continue
             }
             let nowMs = WireAuth.nowMs()

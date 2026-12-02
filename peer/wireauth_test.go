@@ -166,6 +166,31 @@ func TestAgentAdmitsOnlyConfiguredAuthenticatedPeers(t *testing.T) {
 	}
 }
 
+func TestAgentDropsDatagramsFromThisMachine(t *testing.T) {
+	_, pkt := vectorKeyAndPacket()
+	loopback := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: DefaultPort}
+	own := &net.UDPAddr{IP: net.IPv4(192, 0, 2, 10), Port: DefaultPort}
+	a := &Agent{}
+	// Even a configured peer address is dropped when it is this machine (SEC-3).
+	a.setAllowedPeers([]PeerEndpoint{{Addr: loopback, Tag: TransportLAN}, {Addr: own, Tag: TransportLAN}})
+	local := map[[4]byte]struct{}{{192, 0, 2, 10}: {}}
+	a.localAddrs.Store(&local)
+
+	setPairingKey(nil)
+	defer setPairingKey(nil)
+	for _, src := range []*net.UDPAddr{loopback, own} {
+		if _, ok := a.admitPacket(append([]byte(nil), pkt...), src, vectorWallMs); ok {
+			t.Fatalf("datagram from this machine (%v) was admitted", src)
+		}
+	}
+	a.allowLocalPeers = true
+	for _, src := range []*net.UDPAddr{loopback, own} {
+		if _, ok := a.admitPacket(append([]byte(nil), pkt...), src, vectorWallMs); !ok {
+			t.Fatalf("datagram from %v was dropped although WARPKM_ALLOW_LOCAL_PEERS is set", src)
+		}
+	}
+}
+
 func TestEndpointForUsesConfiguredAddress(t *testing.T) {
 	configured := &net.UDPAddr{IP: net.IPv4(192, 0, 2, 10), Port: DefaultPort}
 	a := &Agent{endpoints: []PeerEndpoint{{Addr: configured, Tag: TransportLAN}}}

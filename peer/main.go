@@ -44,6 +44,11 @@ type Agent struct {
 	lastDropLog  time.Time
 	droppedSince int
 
+	// allowLocalPeers (WARPKM_ALLOW_LOCAL_PEERS=1, development only) admits WKM1 whose source is
+	// this machine. localAddrs holds this machine's IPv4 addresses; the beacon loop refreshes it.
+	allowLocalPeers bool
+	localAddrs      atomic.Pointer[map[[4]byte]struct{}]
+
 	mu                   sync.Mutex
 	activePeer           *net.UDPAddr
 	controllingPeer      *net.UDPAddr
@@ -187,6 +192,55 @@ func (a *Agent) isAllowedPeer(src *net.UDPAddr) bool {
 	return allowed
 }
 
+// allowLocalPeersFromEnv reports whether WARPKM_ALLOW_LOCAL_PEERS=1 asks to accept WKM1 from this
+// machine's own addresses. Development only: any local process could then inject input (SEC-3).
+func allowLocalPeersFromEnv() bool {
+	return strings.TrimSpace(os.Getenv("WARPKM_ALLOW_LOCAL_PEERS")) == "1"
+}
+
+// refreshLocalAddrs records this machine's IPv4 addresses, so a datagram that a local process
+// sends to one of them is recognised as local. On error the previous set is kept.
+func (a *Agent) refreshLocalAddrs() {
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return
+	}
+	set := make(map[[4]byte]struct{}, len(addrs))
+	for _, ad := range addrs {
+		var ip net.IP
+		switch v := ad.(type) {
+		case *net.IPNet:
+			ip = v.IP
+		case *net.IPAddr:
+			ip = v.IP
+		}
+		if k, ok := ipv4Key(ip); ok {
+			set[k] = struct{}{}
+		}
+	}
+	a.localAddrs.Store(&set)
+}
+
+// isLocalSource reports whether src is this machine: a loopback or unspecified address, or one of
+// its own interface addresses.
+func (a *Agent) isLocalSource(src *net.UDPAddr) bool {
+	if src == nil {
+		return false
+	}
+	if src.IP.IsLoopback() || src.IP.IsUnspecified() {
+		return true
+	}
+	k, ok := ipv4Key(src.IP)
+	if !ok {
+		return false
+	}
+	if set := a.localAddrs.Load(); set != nil {
+		_, local := (*set)[k]
+		return local
+	}
+	return false
+}
+
 // noteDrop logs dropped datagrams at most every 10 s so a flood cannot fill the log.
 func (a *Agent) noteDrop(src *net.UDPAddr, reason string, now time.Time) {
 	a.droppedSince++
@@ -199,11 +253,16 @@ func (a *Agent) noteDrop(src *net.UDPAddr, reason string, now time.Time) {
 }
 
 // admitPacket is the only way into handlePacket: it drops datagrams from addresses that are
-// not configured peers, verifies the PairingSecret framing (see wireauth.go) and rejects
-// replayed authenticated datagrams. It returns the datagram as plain version 1.
+// not configured peers or that belong to this machine (any local process could send those,
+// SEC-3), verifies the PairingSecret framing (see wireauth.go) and rejects replayed
+// authenticated datagrams. It returns the datagram as plain version 1.
 func (a *Agent) admitPacket(raw []byte, src *net.UDPAddr, nowMs int64) ([]byte, bool) {
 	if !a.isAllowedPeer(src) {
 		a.noteDrop(src, "source address is not a configured peer", time.UnixMilli(nowMs))
+		return nil, false
+	}
+	if !a.allowLocalPeers && a.isLocalSource(src) {
+		a.noteDrop(src, "source is this machine (loopback or a local address)", time.UnixMilli(nowMs))
 		return nil, false
 	}
 	key := currentPairingKey()
@@ -690,12 +749,18 @@ func (a *Agent) beaconLoop(stop <-chan struct{}) {
 	}
 
 	sendAll()
+	ticks := 0
 	for {
 		select {
 		case <-stop:
 			return
 		case <-ticker.C:
 			sendAll()
+			// Interface addresses change with DHCP, Wi-Fi roaming and VPNs (SEC-3 local-source check).
+			ticks++
+			if ticks%30 == 0 {
+				a.refreshLocalAddrs()
+			}
 			// Safety timeout: if remote host disappeared while controlling us, release stuck keys
 			a.mu.Lock()
 			stuck := a.controlled && !a.lastPeerRx.IsZero() && time.Since(a.lastPeerRx) > 2500*time.Millisecond
@@ -826,6 +891,17 @@ func main() {
 		cfgPath:   cfgPath,
 	}
 	agent.setAllowedPeers(eps)
+	agent.allowLocalPeers = allowLocalPeersFromEnv()
+	agent.refreshLocalAddrs()
+	if agent.allowLocalPeers {
+		log.Printf("[auth] WARPKM_ALLOW_LOCAL_PEERS=1: WKM1 from this machine's own addresses is accepted (development only)")
+	} else {
+		for _, ep := range eps {
+			if agent.isLocalSource(ep.Addr) {
+				log.Printf("[auth] configured peer %v is this machine: its WKM1 datagrams are dropped (WARPKM_ALLOW_LOCAL_PEERS=1 allows it for development)", ep.Addr)
+			}
+		}
+	}
 	if len(eps) == 0 {
 		log.Printf("[auth] no peers configured (-peers, WARPKM_PEERS or config.json): every WKM1 datagram will be dropped")
 	}

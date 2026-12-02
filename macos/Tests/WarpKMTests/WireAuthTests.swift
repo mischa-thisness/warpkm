@@ -88,6 +88,15 @@ final class WireAuthTests: XCTestCase {
         XCTAssertEqual(p.sessionCount, ReplayGuard.maxSessions)
     }
 
+    func testLocalSourceDetection() {
+        XCTAssertTrue(UDPEngine.isLoopbackOrUnspecified(inet_addr("127.0.0.1")))
+        XCTAssertTrue(UDPEngine.isLoopbackOrUnspecified(inet_addr("127.20.0.3")))
+        XCTAssertTrue(UDPEngine.isLoopbackOrUnspecified(0))
+        XCTAssertFalse(UDPEngine.isLoopbackOrUnspecified(inet_addr("192.0.2.10")))
+        XCTAssertFalse(UDPEngine.isLoopbackOrUnspecified(inet_addr("10.127.0.1")))
+        XCTAssertTrue(UDPEngine.localIPv4Addresses().contains(inet_addr("127.0.0.1")))
+    }
+
     func testPathRoutesComeFromConfiguredAddressesOnly() {
         let engine = UDPEngine()
         engine.updateConfig(preference: .auto, role: .dual, usb4IP: "198.51.100.1", lanIP: "192.0.2.20",

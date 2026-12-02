@@ -73,6 +73,12 @@ public sealed class UdpEngine : IDisposable
     private readonly ReplayGuard _replay = new();
     private DateTime _lastDropLogUtc = DateTime.MinValue;
     private int _droppedSinceLog;
+    // WKM1 whose source is this machine (loopback or one of its own addresses) is dropped, because
+    // any local process could have sent it (SEC-3). WARPKM_ALLOW_LOCAL_PEERS=1 lifts this for
+    // development. _localIpv4Keys is refreshed on start, config and network changes.
+    private static readonly bool AllowLocalPeers =
+        string.Equals(Environment.GetEnvironmentVariable("WARPKM_ALLOW_LOCAL_PEERS")?.Trim(), "1", StringComparison.Ordinal);
+    private volatile uint[] _localIpv4Keys = Array.Empty<uint>();
 
     private Socket? _sock;
     private CancellationTokenSource? _cts;
@@ -191,7 +197,10 @@ public sealed class UdpEngine : IDisposable
                 _netChangeHooked = true;
             }
             SystemHelpers.Log($"WarpKMWin UDP listening on 0.0.0.0:{port} (session={SessionId:x8}, DSCP EF, dual-peer)");
+            if (AllowLocalPeers)
+                SystemHelpers.Log("[auth] WARPKM_ALLOW_LOCAL_PEERS=1: WKM1 from this machine's own addresses is accepted (development only)");
         }
+        RefreshLocalAddresses();
     }
 
     private void OnNetworkChanged(object? sender, EventArgs e) => ScheduleNetworkReprobe();
@@ -207,6 +216,7 @@ public sealed class UdpEngine : IDisposable
         _ = Task.Run(async () =>
         {
             await Task.Delay(300);
+            RefreshLocalAddresses();
             TickHeartbeatAndProbe();
         });
     }
@@ -286,6 +296,7 @@ public sealed class UdpEngine : IDisposable
             _pixelConfiguredIps[TransportTag.Tailscale] = pixelTsIp?.Trim() ?? "";
             RefreshFallbackSockAddrsLocked();
         }
+        RefreshLocalAddresses();
         RecomputeActivePath();
         ThreadPool.QueueUserWorkItem(_ => TickHeartbeatAndProbe());
     }
@@ -387,6 +398,43 @@ public sealed class UdpEngine : IDisposable
     {
         if (srcIpv4Key == 0u) return false;
         foreach (uint k in _allowedIpv4Keys)
+        {
+            if (k == srcIpv4Key) return true;
+        }
+        return false;
+    }
+
+    // Records this machine's IPv4 addresses, so a datagram a local process sends to one of them is
+    // recognised as local. On failure the previous set is kept.
+    private void RefreshLocalAddresses()
+    {
+        var keys = new List<uint>();
+        try
+        {
+            foreach (var nic in NetworkInterface.GetAllNetworkInterfaces())
+            {
+                foreach (var ua in nic.GetIPProperties().UnicastAddresses)
+                {
+                    if (ua.Address.AddressFamily != AddressFamily.InterNetwork) continue;
+                    uint key = Ipv4ToKey(ua.Address);
+                    if (key != 0u && !keys.Contains(key)) keys.Add(key);
+                }
+            }
+        }
+        catch (NetworkInformationException ex)
+        {
+            SystemHelpers.Log($"[auth] could not list local addresses: {ex.Message}");
+            return;
+        }
+        _localIpv4Keys = keys.ToArray();
+    }
+
+    // True for loopback (127.0.0.0/8), 0.0.0.0 and this machine's own addresses. Keys hold the
+    // address bytes little-endian, so the first octet is the low byte.
+    private bool IsLocalSource(uint srcIpv4Key)
+    {
+        if (srcIpv4Key == 0u || (srcIpv4Key & 0xFFu) == 127u) return true;
+        foreach (uint k in _localIpv4Keys)
         {
             if (k == srcIpv4Key) return true;
         }
@@ -991,11 +1039,17 @@ public sealed class UdpEngine : IDisposable
             if (n < WkmProto.HeaderSize) continue;
             ulong recvNs = WkmProto.MonotonicNowNs();
 
-            // Gate: configured peer address, then PairingSecret authentication, then replay check.
+            // Gate: configured peer address that is not this machine, then PairingSecret
+            // authentication, then replay check.
             uint srcIpv4Key = ReadIpv4Key(rxAddr);
             if (!IsAllowedSource(srcIpv4Key))
             {
                 NoteDrop(rxAddr, "source address is not a configured peer");
+                continue;
+            }
+            if (!AllowLocalPeers && IsLocalSource(srcIpv4Key))
+            {
+                NoteDrop(rxAddr, "source is this machine (loopback or a local address)");
                 continue;
             }
             var pairingKey = _pairingKey;

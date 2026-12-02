@@ -304,6 +304,7 @@ All components (`WarpKMWin`, `WarpKM.app`, `warpkm-peer`, and `mcp/warpkm_mcp.py
 - `WARPKM_URL`: Target HTTP MCP base URL for stdio proxies (default `http://127.0.0.1:18433`).
 - `WARPKM_PEERS`: Default comma-separated peer list for `warpkm-peer` if `-peers` is omitted. `warpkm-peer` only accepts `WKM1` from these addresses.
 - `WARPKM_PAIRING_SECRET`: `PairingSecret` for `warpkm-peer` when it is not in `config.json` (`-pairing-secret-file <path>` takes precedence over both).
+- `WARPKM_ALLOW_LOCAL_PEERS`: Development only. `1` lets the apps and `warpkm-peer` accept `WKM1` from their own machine (loopback or a local address), which is otherwise always dropped because any local process could send it.
 
 ---
 
