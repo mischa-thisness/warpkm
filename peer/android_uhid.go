@@ -206,7 +206,6 @@ var (
 	boundsMu          sync.Mutex
 	cachedBounds      = ScreenBounds{0, 0, 1080, 2404}
 	cachedCursorScale = 1.219 // Pixel 10 Pro XL default: 390 dpi / 320.0 (auto-parsed from dumpsys input)
-	lastBoundsAt      time.Time
 	lastParkedAt      time.Time
 
 	wheelAccumV float64
@@ -337,18 +336,49 @@ func refreshAndroidBounds() {
 		if scale > 0 {
 			cachedCursorScale = scale
 		}
-		lastBoundsAt = time.Now()
+		nextBoundsRefreshAt = time.Now().Add(boundsRefreshInterval)
 		boundsMu.Unlock()
 	}
 }
 
+// boundsRefreshInterval is how long a successful `wm size` + `dumpsys input` read stays fresh.
+const boundsRefreshInterval = 15 * time.Second
+
+// boundsRetryBackoff is how long to wait before retrying after a refresh that failed
+// (wm or dumpsys errored or printed nothing parsable).
+const boundsRetryBackoff = 60 * time.Second
+
+// nextBoundsRefreshAt and boundsRefreshing are guarded by boundsMu. Together they make
+// the background refresh single-flight and rate-limited (see getScreenBounds).
+var (
+	nextBoundsRefreshAt time.Time
+	boundsRefreshing    bool
+)
+
+// getScreenBounds returns the cached bounds and never blocks on a process spawn. It is
+// called from the per-packet input path (MOUSE_REL at hundreds of Hz), so at most one
+// refresh may run at a time, and the next attempt is scheduled before the spawn: a
+// successful refresh pulls it in to boundsRefreshInterval, a failed one leaves the
+// boundsRetryBackoff in place, so a broken `wm` cannot cause a spawn per packet.
 func getScreenBounds() ScreenBounds {
 	boundsMu.Lock()
 	b := cachedBounds
-	stale := time.Since(lastBoundsAt) > 15*time.Second
+	start := false
+	if !boundsRefreshing && !time.Now().Before(nextBoundsRefreshAt) {
+		boundsRefreshing = true
+		nextBoundsRefreshAt = time.Now().Add(boundsRetryBackoff)
+		start = true
+	}
 	boundsMu.Unlock()
-	if stale {
-		go refreshAndroidBounds()
+	if start {
+		go func() {
+			defer func() {
+				boundsMu.Lock()
+				boundsRefreshing = false
+				boundsMu.Unlock()
+			}()
+			refreshAndroidBounds()
+		}()
 	}
 	return b
 }
