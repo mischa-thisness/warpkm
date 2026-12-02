@@ -89,7 +89,7 @@ python3 mcp/warpkm_mcp.py --print-config [http|stdio|claude|cursor|antigravity|c
 | `warp_status` | Yes | No | Active target node, local role, transport route (USB4/LAN/Tailscale), live RTT ms, packet stats, paused/locked state, safety flags |
 | `warp_list_peers` | Yes | No | All configured peers, routes, screen edges, portal bounds, reachability & RTT |
 | `warp_switch_target` | No | No | Switch active keyboard/mouse target to `local` or any configured peer by name/ID |
-| `warp_control` | No | No | `pause`, `resume`, `toggle_pause`, `lock_to_current`, `unlock_screen_edge`, `reconnect`, `start_android_peer` |
+| `warp_control` | No | No | `pause`, `resume`, `toggle_pause`, `lock_to_current`, `unlock_screen_edge`, `reconnect`, `start_android_peer` (macOS and Windows apps only; `warpkm-peer` and this Python server answer `unsupported_on_this_server`) |
 | `warp_clipboard` | No | No | `get`, `push_to_peer`, `sync_all` UTF-8 boundary-safe clipboard transfer across mesh peers |
 | `warp_peers_config` | No | No | `upsert_peer`, `remove_peer`, `set_routes`, `set_edge_layout` persisted to `~/.config/warpkm/config.json` |
 | `warp_preferences` | No | No | `get` (secrets redacted) or `set` role, transport, polling Hz, sensitivity, barrier ms, hotkeys, scroll direction, safety flags |

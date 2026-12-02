@@ -166,3 +166,18 @@ func TestMCPHandshakeToolsResourcesPromptsAndGuardrails(t *testing.T) {
 		t.Fatalf("expected 503 when agent_mcp_enabled=false, got %d", r503.StatusCode)
 	}
 }
+
+func TestWarpControlStartAndroidPeerIsUnsupported(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "config.json")
+	if err := saveWarpPeerConfig(cfgPath, defaultWarpPeerConfig()); err != nil {
+		t.Fatalf("saveWarpPeerConfig: %v", err)
+	}
+	srv := newMCPServer(nil, cfgPath)
+	ok, out := srv.executeTool("warp_control", map[string]any{"action": "start_android_peer", "role": "host"})
+	if ok || out["error"] != "unsupported_on_this_server" {
+		t.Fatalf("start_android_peer = (%v, %v), want unsupported_on_this_server", ok, out)
+	}
+	if got := loadWarpPeerConfig(cfgPath).Role; strings.EqualFold(got, "host") {
+		t.Fatalf("refused action still applied role %q", got)
+	}
+}

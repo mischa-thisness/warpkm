@@ -731,6 +731,9 @@ func (s *MCPServer) executeTool(name string, args map[string]any) (bool, map[str
 			applied["locked_to_current"] = false
 		case "reconnect":
 			applied["reprobed"] = true
+		case "start_android_peer":
+			// Only the desktop apps (WarpKM.app, WarpKMWin) bootstrap warpkm-android over ADB.
+			return false, unsupportedOnThisServer(action)
 		default:
 			return false, map[string]any{"ok": false, "error": "unknown_action", "action": action}
 		}
@@ -1749,7 +1752,7 @@ func mcpToolsSpec() []map[string]any {
 		mcpToolDef("warp_status", "Get WarpKM Live Status", "Inspect active target node, local role, transport route, live RTT ms, packet stats, paused/locked state, and safety flags.", map[string]any{"refresh": map[string]any{"type": "boolean"}}, nil, true, false, true),
 		mcpToolDef("warp_list_peers", "List Configured KVM Peers", "List configured peers, routes, edge assignments, portal geometry, reachability, and RTT.", map[string]any{"include_offline": map[string]any{"type": "boolean"}}, nil, true, false, true),
 		mcpToolDef("warp_switch_target", "Switch Active Keyboard & Mouse Target", "Switch active keyboard/mouse target to 'local' or any configured peer.", map[string]any{"target": map[string]any{"type": "string"}, "force": map[string]any{"type": "boolean"}}, []string{"target"}, false, false, true),
-		mcpToolDef("warp_control", "Control KVM State & Edge Lock", "Pause, resume, toggle_pause, lock_to_current, unlock_screen_edge, or reconnect.", map[string]any{"action": map[string]any{"type": "string", "enum": []string{"pause", "resume", "toggle_pause", "lock_to_current", "unlock_screen_edge", "reconnect"}}, "role": map[string]any{"type": "string"}, "transport": map[string]any{"type": "string"}}, []string{"action"}, false, false, false),
+		mcpToolDef("warp_control", "Control KVM State & Edge Lock", "Pause, resume, toggle_pause, lock_to_current, unlock_screen_edge, reconnect, or start_android_peer (desktop apps only; this server answers unsupported_on_this_server).", map[string]any{"action": map[string]any{"type": "string", "enum": []string{"pause", "resume", "toggle_pause", "lock_to_current", "unlock_screen_edge", "reconnect", "start_android_peer"}}, "role": map[string]any{"type": "string"}, "transport": map[string]any{"type": "string"}}, []string{"action"}, false, false, false),
 		mcpToolDef("warp_clipboard", "Read or Sync Mesh Clipboard", "Read local clipboard ('get'), push to one peer ('push_to_peer'), or sync_all across mesh peers.", map[string]any{"action": map[string]any{"type": "string", "enum": []string{"get", "push_to_peer", "sync_all"}}, "peer": map[string]any{"type": "string"}, "text": map[string]any{"type": "string"}, "set_local": map[string]any{"type": "boolean"}}, []string{"action"}, false, false, false),
 		mcpToolDef("warp_peers_config", "Configure Peers, Routes & Edge Portals", "Upsert/remove peers, update routes, or set screen edge layout.", map[string]any{"action": map[string]any{"type": "string", "enum": []string{"upsert_peer", "remove_peer", "set_routes", "set_edge_layout"}}, "peer": map[string]any{"type": "string"}, "name": map[string]any{"type": "string"}, "usb4_ip": map[string]any{"type": "string"}, "lan_ip": map[string]any{"type": "string"}, "tailscale_ip": map[string]any{"type": "string"}, "port": map[string]any{"type": "integer"}, "edge": map[string]any{"type": "string"}, "position": map[string]any{"type": "number"}, "span": map[string]any{"type": "number"}, "physical_inches": map[string]any{"type": "number"}}, []string{"action"}, false, false, true),
 		mcpToolDef("warp_preferences", "Read or Update KVM Preferences & Guardrails", "Get (secrets redacted) or update preferences, hotkeys, pointer scaling, edge dwell ms, and safety flags.", map[string]any{"action": map[string]any{"type": "string", "enum": []string{"get", "set"}}, "local_name": map[string]any{"type": "string"}, "role": map[string]any{"type": "string"}, "transport": map[string]any{"type": "string"}, "polling_rate_hz": map[string]any{"type": "integer"}, "sensitivity": map[string]any{"type": "number"}, "barrier_ms": map[string]any{"type": "integer"}, "swap_cmd_ctrl": map[string]any{"type": "boolean"}, "clipboard_sync": map[string]any{"type": "boolean"}, "scroll_natural": map[string]any{"type": "boolean"}, "hotkey_toggle": map[string]any{"type": "string"}, "hotkey_panic": map[string]any{"type": "string"}, "agent_mcp_enabled": map[string]any{"type": "boolean"}, "agent_allow_input_injection": map[string]any{"type": "boolean"}}, []string{"action"}, false, false, true),
@@ -1841,6 +1844,18 @@ func getArgStr(m map[string]any, key string) string {
 		return s
 	}
 	return fmt.Sprintf("%v", v)
+}
+
+// unsupportedOnThisServer is the result for a documented action that only the
+// desktop apps implement, so agents get an explicit refusal instead of a false ok.
+func unsupportedOnThisServer(action string) map[string]any {
+	return map[string]any{
+		"ok":     false,
+		"error":  "unsupported_on_this_server",
+		"action": action,
+		"server": "warpkm-peer",
+		"hint":   "start_android_peer runs only in WarpKM.app (macOS) and WarpKMWin (Windows), which bootstrap warpkm-android via ADB.",
+	}
 }
 
 func getArgBool(m map[string]any, key string, fallback bool) bool {

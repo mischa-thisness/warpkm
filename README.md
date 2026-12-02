@@ -106,7 +106,7 @@ For **VS Code** (`.vscode/mcp.json`), use:
 | `warp_status` | Yes | Active target node, local role, active transport route, live RTT ms, packet stats, paused/locked state, safety flags |
 | `warp_list_peers` | Yes | All configured peers, USB4/LAN/Tailscale routes, screen edges, portal geometry, reachability & RTT |
 | `warp_switch_target` | No | Switch active keyboard/mouse target to `local` or any configured peer by name/ID |
-| `warp_control` | No | `pause`, `resume`, `toggle_pause`, `lock_to_current`, `unlock_screen_edge`, `reconnect`, `start_android_peer` |
+| `warp_control` | No | `pause`, `resume`, `toggle_pause`, `lock_to_current`, `unlock_screen_edge`, `reconnect`, `start_android_peer` (macOS and Windows apps only; `warpkm-peer` and the Python server answer `unsupported_on_this_server`) |
 | `warp_clipboard` | No | `get`, `push_to_peer`, `sync_all` bidirectional UTF-8 clipboard transfer across mesh peers (a peer accepts pushed text only during, or within 3 s after, a control session with the sender) |
 | `warp_peers_config` | No | `upsert_peer`, `remove_peer`, `set_routes`, `set_edge_layout` in `~/.config/warpkm/config.json` |
 | `warp_preferences` | No | `get` (secrets redacted) or `set` role, transport, polling Hz, sensitivity, edge barrier ms, hotkeys, guardrails |
@@ -120,7 +120,7 @@ For **VS Code** (`.vscode/mcp.json`), use:
 ### What Your AI Agent Can Do (Example Prompts)
 
 - **Diagnose KVM latency & rank multi-transport routes (Read):** *"Probe live `WKM1` UDP latency across USB4, LAN, and Tailscale to every peer and check if my USB4 bridge or Accessibility/UIPI hooks have any issues."* → calls `warp_probe_routes(peer="all", samples=3)` and `warp_diagnostics`.
-- **Switch active target or lock screen edges (Write):** *"Lock my cursor to my current monitor while I play a fullscreen game"* or *"Switch keyboard and mouse focus to `studio-mac` and bootstrap the Android `/dev/uhid` peer."* → calls `warp_control(action="lock_to_current")`, `warp_switch_target`, or `warp_control(action="start_android_peer")`.
+- **Switch active target or lock screen edges (Write):** *"Lock my cursor to my current monitor while I play a fullscreen game"* or *"Switch keyboard and mouse focus to `studio-mac` and bootstrap the Android `/dev/uhid` peer."* → calls `warp_control(action="lock_to_current")`, `warp_switch_target`, or `warp_control(action="start_android_peer")` (served by WarpKM.app or WarpKMWin, which bootstrap the Android peer over ADB).
 - **Sync UTF-8 clipboard across all 3 nodes (Read + Write):** *"Push this command snippet from my clipboard to both my Mac and Android phone."* → calls `warp_clipboard(action="sync_all")`.
 - **Configure 3-node desk topology & edge portals (Write):** *"Add my new phone LAN/Tailscale routes and align its portal along the bottom-right edge of my primary display with a 120 ms edge barrier."* → calls `warp_peers_config` and `warp_preferences`.
 - **Zero-hijack synthetic input gate (Guardrail):** *"Type or send a hotkey to a remote peer."* → `warp_send_input` is blocked by default (`agent_allow_input_injection: false`) and requires BOTH explicit config opt-in AND `confirm: true` on every call.

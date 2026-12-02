@@ -789,7 +789,7 @@ TOOLS_SPEC: List[Dict[str, Any]] = [
     _tool(
         "warp_control",
         "Control KVM State & Edge Lock",
-        "Pause, resume, toggle_pause, lock_to_current, unlock_screen_edge, reconnect, or start_android_peer.",
+        "Pause, resume, toggle_pause, lock_to_current, unlock_screen_edge, reconnect, or start_android_peer (desktop apps only; this server answers unsupported_on_this_server).",
         {
             "action": {"type": "string", "enum": ["pause", "resume", "toggle_pause", "lock_to_current", "unlock_screen_edge", "reconnect", "start_android_peer"]},
             "role": {"type": "string", "enum": ["dual", "host", "client"]},
@@ -1325,7 +1325,14 @@ class WarpKMStandaloneEngine:
             elif action == "reconnect":
                 applied["reprobed"] = True
             elif action == "start_android_peer":
-                applied["note"] = "Run WarpKM.app or WarpKMWin.exe to auto-bootstrap warpkm-android via ADB."
+                # Only the desktop apps bootstrap warpkm-android over ADB; refuse instead of a false ok.
+                return False, {
+                    "ok": False,
+                    "error": "unsupported_on_this_server",
+                    "action": action,
+                    "server": "warpkm-mcp (Python)",
+                    "hint": "start_android_peer runs only in WarpKM.app (macOS) and WarpKMWin (Windows), which bootstrap warpkm-android via ADB.",
+                }
             else:
                 return False, {"ok": False, "error": "unknown_action", "action": action}
             if role:
@@ -2441,6 +2448,16 @@ def run_self_test() -> int:
                 (r_sfalse, bad_bools, bad_enabled),
             )
             engine.execute_tool("warp_preferences", {"action": "set", "clipboard_sync": True})
+
+            # 7d. start_android_peer is desktop-app only: an explicit refusal, nothing applied or saved (COR-36)
+            before_android = tmp_cfg.read_text(encoding="utf-8")
+            ok_android, r_android = engine.execute_tool("warp_control", {"action": "start_android_peer", "role": "client"})
+            check(
+                "warp_control start_android_peer -> unsupported_on_this_server without writing",
+                not ok_android and r_android.get("error") == "unsupported_on_this_server"
+                and tmp_cfg.read_text(encoding="utf-8") == before_android,
+                r_android,
+            )
 
             # 8. Kill switch agent_mcp_enabled=false -> 503
             http_call("POST", "/mcp", {

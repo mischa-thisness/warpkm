@@ -16,7 +16,7 @@
 - `warp_status` (read-only): Active target node, local role, active transport route (USB4/LAN/Tailscale), live RTT ms, packet stats, paused/locked state, safety flags
 - `warp_list_peers` (read-only): All configured peers, USB4/LAN/Tailscale routes, edge assignments, portal geometry, reachability & RTT
 - `warp_switch_target`: Switch active keyboard/mouse target to `local` or any configured peer by name/ID
-- `warp_control`: `pause`, `resume`, `toggle_pause`, `lock_to_current`, `unlock_screen_edge`, `reconnect`, `start_android_peer`
+- `warp_control`: `pause`, `resume`, `toggle_pause`, `lock_to_current`, `unlock_screen_edge`, `reconnect`, `start_android_peer` (macOS/Windows apps only; `warpkm-peer` and the Python server return `unsupported_on_this_server`)
 - `warp_clipboard`: `get`, `push_to_peer`, `sync_all` bidirectional UTF-8 clipboard transfer across mesh peers
 - `warp_peers_config`: `upsert_peer`, `remove_peer`, `set_routes`, `set_edge_layout` in `~/.config/warpkm/config.json`
 - `warp_preferences`: `get` (secrets redacted) or `set` role, transport, polling rate, sensitivity, barrier ms, hotkeys, scroll direction, safety flags
