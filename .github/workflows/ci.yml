@@ -16,9 +16,11 @@ permissions:
   contents: read
 
 # A newer push to the same pull request cancels the runs it supersedes.
-# Runs on main are never cancelled, so every merged commit keeps its result.
+# Runs on main are never cancelled, so every merged commit keeps its result: each push gets
+# its own group (keyed on the commit), because GitHub cancels a *pending* run in a shared
+# group even when cancel-in-progress is false.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
