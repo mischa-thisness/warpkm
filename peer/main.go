@@ -84,6 +84,34 @@ type Agent struct {
 	clipGracePeer   net.IP
 	clipGraceUntil  time.Time
 	lastClipRx      time.Time
+
+	// Session ID of the peer activePeer belongs to, and when it was last heard (COR-12).
+	// Guarded by mu.
+	activePeerSession uint32
+	activePeerSeen    time.Time
+}
+
+// hostTargetFailover is how long the current host-mode target must be silent before another
+// configured peer can take its place.
+const hostTargetFailover = 3 * time.Second
+
+// selectHostTargetLocked keeps host-mode input on one configured peer (COR-12). The target's
+// address follows that peer across its configured routes (same session ID, or same address after
+// a restart), but a different peer, such as an Android daemon that also beacons here, takes over
+// only once the current target has been silent for hostTargetFailover. Input always goes to the
+// configured endpoint, never to the datagram's source port (SEC-2). Caller holds mu.
+func (a *Agent) selectHostTargetLocked(src *net.UDPAddr, session uint32, now time.Time) {
+	ep := a.endpointFor(src)
+	if ep == nil {
+		return
+	}
+	samePeer := a.activePeer != nil &&
+		((session != 0 && session == a.activePeerSession) || a.activePeer.IP.Equal(ep.IP))
+	if a.activePeer == nil || samePeer || now.Sub(a.activePeerSeen) > hostTargetFailover {
+		a.activePeer = ep
+		a.activePeerSession = session
+		a.activePeerSeen = now
+	}
 }
 
 const (
@@ -402,9 +430,7 @@ func (a *Agent) handlePacket(raw []byte, src *net.UDPAddr) {
 	} else {
 		a.lastPeerRx = recvStart
 		a.lastPeerSessionID = h.SessionID
-		// Host-mode input goes to the configured endpoint of this peer, never to whatever
-		// address and port the last datagram came from (SEC-2).
-		a.activePeer = a.endpointFor(src)
+		a.selectHostTargetLocked(src, h.SessionID, recvStart)
 	}
 	a.mu.Unlock()
 
@@ -465,6 +491,8 @@ func (a *Agent) handlePacket(raw []byte, src *net.UDPAddr) {
 		a.controllingPeer = src
 		a.controllingSessionID = h.SessionID
 		a.activePeer = a.endpointFor(src)
+		a.activePeerSession = h.SessionID
+		a.activePeerSeen = now
 		a.lastPeerRx = now
 		a.returnEdge = ourEdge
 		a.edgePushAccum = 0

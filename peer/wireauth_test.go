@@ -277,6 +277,36 @@ func TestClipboardOnlyFromSessionPeerAndRateLimited(t *testing.T) {
 	}
 }
 
+func TestHostTargetStaysOnOnePeer(t *testing.T) {
+	macLAN := &net.UDPAddr{IP: net.IPv4(192, 0, 2, 20), Port: DefaultPort}
+	macTS := &net.UDPAddr{IP: net.IPv4(100, 64, 0, 20), Port: DefaultPort}
+	phone := &net.UDPAddr{IP: net.IPv4(192, 0, 2, 30), Port: DefaultPort}
+	a := &Agent{endpoints: []PeerEndpoint{{Addr: macLAN, Tag: TransportLAN}, {Addr: macTS, Tag: TransportTailscale}, {Addr: phone, Tag: TransportLAN}}}
+	t0 := time.Unix(1000, 0)
+	ephemeral := func(ep *net.UDPAddr) *net.UDPAddr { return &net.UDPAddr{IP: ep.IP, Port: 50123} }
+
+	a.selectHostTargetLocked(ephemeral(macLAN), 0xA1, t0)
+	if a.activePeer != macLAN {
+		t.Fatalf("first peer heard: target = %v, want %v", a.activePeer, macLAN)
+	}
+	a.selectHostTargetLocked(ephemeral(phone), 0xB2, t0.Add(time.Second))
+	if a.activePeer != macLAN {
+		t.Fatalf("another peer's beacon took the host target: %v", a.activePeer)
+	}
+	a.selectHostTargetLocked(ephemeral(macTS), 0xA1, t0.Add(2*time.Second))
+	if a.activePeer != macTS {
+		t.Fatalf("same peer on another route: target = %v, want %v", a.activePeer, macTS)
+	}
+	a.selectHostTargetLocked(ephemeral(macTS), 0xA9, t0.Add(3*time.Second))
+	if a.activePeer != macTS || a.activePeerSession != 0xA9 {
+		t.Fatalf("restarted peer (new session, same address) lost the target: %v %08x", a.activePeer, a.activePeerSession)
+	}
+	a.selectHostTargetLocked(ephemeral(phone), 0xB2, t0.Add(3*time.Second+hostTargetFailover+time.Millisecond))
+	if a.activePeer != phone {
+		t.Fatalf("silent target was not replaced after %v: %v", hostTargetFailover, a.activePeer)
+	}
+}
+
 func TestEndpointForUsesConfiguredAddress(t *testing.T) {
 	configured := &net.UDPAddr{IP: net.IPv4(192, 0, 2, 10), Port: DefaultPort}
 	a := &Agent{endpoints: []PeerEndpoint{{Addr: configured, Tag: TransportLAN}}}
