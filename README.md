@@ -269,7 +269,7 @@ cd peer
 go build -o warpkm-peer .
 ./warpkm-peer -listen :48890 -peers "usb4:10.99.99.1:48890,lan:192.168.1.20:48890,ts:100.64.0.20:48890" -mcp-http 127.0.0.1:18433
 ```
-The role is fixed at start (`-role client|host`, `-edge`). A peer's `ROLE_SYNC` can switch it only when the daemon is started with `-allow-remote-role` and a `PairingSecret` is set, because host mode installs global input hooks. On Windows, `Ctrl+Alt+Win+Esc` ends host capture locally at any time.
+The role is fixed at start (`-role client|host`, `-edge`). A peer's `ROLE_SYNC` can switch it only when the daemon is started with `-allow-remote-role` and a `PairingSecret` is set, because host mode installs global input hooks. On Windows, `Ctrl+Alt+Win+Esc` ends host capture locally at any time. Host mode only starts capturing toward a configured peer that was heard within the last 2 s and accepts control, sends `ENTER` three times, and gives input back to Windows (with `RELEASE_ALL` to the peer) when the `ENTER` is refused or not acknowledged within 300 ms, or when the peer has been silent for 2.5 s.
 
 Without cloning: `go install github.com/mischa-thisness/warpkm/peer@latest` builds the same program into `$(go env GOPATH)/bin`, where Go names the binary `peer` after the module's last path element.
 

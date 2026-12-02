@@ -94,7 +94,26 @@ type Agent struct {
 	// Guarded by mu.
 	activePeerSession uint32
 	activePeerSeen    time.Time
+
+	// Host-mode capture safety (COR-1, COR-2). activePeerFlags is the HELLO flags byte of the
+	// host target; hostEdge is the crossing edge; hostAwaitAck is set while an ENTER to a peer
+	// that advertises flags has not been acknowledged since hostEnterAt. Guarded by mu.
+	activePeerFlags uint8
+	hostEdge        uint8
+	hostAwaitAck    bool
+	hostEnterAt     time.Time
+	hostSafetyOnce  sync.Once
 }
+
+const (
+	// hostPeerFresh: capture starts only if the host target was heard this recently.
+	hostPeerFresh = 2 * time.Second
+	// hostPeerTimeout: capture ends when the host target has been silent this long.
+	hostPeerTimeout = 2500 * time.Millisecond
+	// hostEnterAckTimeout: capture ends when a peer that advertises flags has not acknowledged
+	// the ENTER within this time.
+	hostEnterAckTimeout = 300 * time.Millisecond
+)
 
 // hostTargetFailover is how long the current host-mode target must be silent before another
 // configured peer can take its place.
@@ -502,6 +521,10 @@ func (a *Agent) handlePacket(raw []byte, src *net.UDPAddr) {
 		if a.controlled && a.controllingSessionID != 0 && h.SessionID == a.controllingSessionID {
 			a.lastPeerRx = recvStart
 		}
+		// Likewise for the host-mode target's liveness (COR-2).
+		if !a.controlled && a.activePeer != nil && h.SessionID != 0 && h.SessionID == a.activePeerSession {
+			a.activePeerSeen = recvStart
+		}
 		a.mu.Unlock()
 		return
 	}
@@ -553,9 +576,19 @@ func (a *Agent) handlePacket(raw []byte, src *net.UDPAddr) {
 			SessionID:   a.sessionID,
 		}, uint8(a.role.Load()), tag, uint16(b.W), uint16(b.H), platformOSCode(), helloFlags(a.acceptsControl()))
 		a.sendTo(src, resp[:n])
+		a.noteTargetFlags(src, h.SessionID, data)
 
 	case MsgHelloAck:
-		// Peer alive; nothing else required
+		// Peer alive; remember whether it takes control.
+		a.noteTargetFlags(src, h.SessionID, data)
+
+	case MsgEnterAck:
+		// The client took our ENTER (COR-1).
+		a.mu.Lock()
+		if a.hostCapturing && a.hostSessionPeer != nil && a.hostSessionPeer.Equal(src.IP) {
+			a.hostAwaitAck = false
+		}
+		a.mu.Unlock()
 
 	case MsgEnter:
 		if len(data) < 24 {
@@ -625,14 +658,24 @@ func (a *Agent) handlePacket(raw []byte, src *net.UDPAddr) {
 		if a.role.Load() == uint32(RoleHost) && len(data) >= 24 {
 			remoteEdge := data[20]
 			normPos := binary.LittleEndian.Uint16(data[22:24])
+			rejected := data[21]&LeaveFlagRejected != 0
 			a.mu.Lock()
 			if a.hostSessionPeer != nil && a.hostSessionPeer.Equal(src.IP) {
 				// The client pushes its clipboard around LEAVE: keep its window open briefly.
 				a.hostCapturing = false
+				a.hostAwaitAck = false
 				a.clipGracePeer = src.IP
 				a.clipGraceUntil = recvStart.Add(clipboardSessionGrace)
 			}
+			if rejected && a.activePeer != nil && a.activePeer.IP.Equal(src.IP) {
+				// The client refused our ENTER (COR-1): do not cross again until its next HELLO
+				// says it accepts control.
+				a.activePeerFlags = HelloFlagAdvertised
+			}
 			a.mu.Unlock()
+			if rejected {
+				log.Printf("[host] %v refused ENTER (not accepting control): input stays here", src)
+			}
 			hostReleaseToLocal(oppositeEdge(remoteEdge), normPos)
 		}
 
@@ -875,30 +918,127 @@ func (a *Agent) handlePacket(raw []byte, src *net.UDPAddr) {
 				log.Printf("[role] Switched to HOST mode (edge=%d)", newEdge)
 			} else if oldRole == RoleHost {
 				a.mu.Lock()
+				wasCapturing := a.hostCapturing
+				dst := a.activePeer
 				a.hostCapturing = false
+				a.hostAwaitAck = false
 				a.mu.Unlock()
 				stopHostCapture()
+				if wasCapturing {
+					a.sendReleaseAll(dst)
+				}
 				log.Printf("[role] Switched to CLIENT mode")
 			}
 		}
 	}
 }
 
+// noteTargetFlags records the HELLO / HELLO_ACK flags byte when it comes from the host-mode
+// target, so host mode crosses only to a peer that accepts control (COR-1).
+func (a *Agent) noteTargetFlags(src *net.UDPAddr, session uint32, data []byte) {
+	if len(data) < 28 || src == nil {
+		return
+	}
+	a.mu.Lock()
+	if a.activePeer != nil && (a.activePeer.IP.Equal(src.IP) || (session != 0 && session == a.activePeerSession)) {
+		a.activePeerFlags = data[27]
+	}
+	a.mu.Unlock()
+}
+
+func (a *Agent) sendReleaseAll(dst *net.UDPAddr) {
+	var buf [HeaderSize]byte
+	encodeHeader(buf[:], Header{
+		MsgType: MsgReleaseAll, Seq: a.nextSeq(), TimestampNs: uint64(time.Now().UnixNano()), SessionID: a.sessionID,
+	})
+	a.sendTo(dst, buf[:])
+}
+
+// hostCanEnter reports whether host mode may start capturing now (COR-2): not paused, not
+// controlled ourselves, and the host target was heard within hostPeerFresh and accepts control.
+func (a *Agent) hostCanEnter(now time.Time) bool {
+	if a.paused.Load() {
+		return false
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.activePeer != nil && !a.controlled &&
+		!a.activePeerSeen.IsZero() && now.Sub(a.activePeerSeen) < hostPeerFresh &&
+		peerAcceptsControl(a.activePeerFlags)
+}
+
+// hostReleaseCapture ends host-mode capture from this side: input goes back to this machine and
+// the peer is told to release whatever it still holds (COR-2).
+func (a *Agent) hostReleaseCapture(reason string) {
+	a.mu.Lock()
+	if !a.hostCapturing {
+		a.mu.Unlock()
+		return
+	}
+	dst := a.activePeer
+	edge := a.hostEdge
+	a.hostCapturing = false
+	a.hostAwaitAck = false
+	a.mu.Unlock()
+	log.Printf("[host] %s — input returned to this machine", reason)
+	hostReleaseToLocal(edge, 32768)
+	releaseAllInjected()
+	a.sendReleaseAll(dst)
+}
+
+// hostSafetyLoop ends a capture whose ENTER was never acknowledged or whose peer went silent, so
+// host mode can never keep this machine's mouse and keyboard with nobody on the other end (COR-2).
+func (a *Agent) hostSafetyLoop() {
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	for now := range ticker.C {
+		a.mu.Lock()
+		capturing := a.hostCapturing
+		noAck := capturing && a.hostAwaitAck && now.Sub(a.hostEnterAt) > hostEnterAckTimeout
+		silent := capturing && now.Sub(a.activePeerSeen) > hostPeerTimeout
+		if noAck {
+			a.activePeerFlags = HelloFlagAdvertised // do not cross again before its next HELLO
+		}
+		a.mu.Unlock()
+		switch {
+		case noAck:
+			a.hostReleaseCapture("peer did not acknowledge ENTER")
+		case silent:
+			a.hostReleaseCapture("peer heartbeat timeout while capturing")
+		}
+	}
+}
+
 func (a *Agent) enableHostMode(edge uint8) {
+	a.mu.Lock()
+	a.hostEdge = edge
+	a.mu.Unlock()
+	a.hostSafetyOnce.Do(func() { go a.hostSafetyLoop() })
 	startHostCapture(edge, hostEventHandler{
+		canEnter: func() bool { return a.hostCanEnter(time.Now()) },
 		onEnter: func(e uint8, norm uint16) {
+			now := time.Now()
+			seq := a.nextSeq()
 			a.mu.Lock()
 			dst := a.activePeer
 			if dst != nil {
 				a.hostSessionPeer = dst.IP
 				a.hostCapturing = true
+				a.hostAwaitAck = peerAcksEnter(a.activePeerFlags)
+				a.hostEnterAt = now
 			}
 			a.mu.Unlock()
+			if dst == nil {
+				// No peer to send to: never keep the capture the hook just started.
+				hostReleaseToLocal(e, norm)
+				return
+			}
 			var buf [24]byte
 			n := encodeEdgeEvent(buf[:], Header{
-				MsgType: MsgEnter, Seq: a.nextSeq(), TimestampNs: uint64(time.Now().UnixNano()), SessionID: a.sessionID,
+				MsgType: MsgEnter, Seq: seq, TimestampNs: uint64(now.UnixNano()), SessionID: a.sessionID,
 			}, e, norm)
-			a.sendTo(dst, buf[:n])
+			// Three copies like the other engines, so one lost datagram does not strand the capture.
+			a.sendThrice(dst, buf[:n])
 		},
 		onRel: func(dx, dy int16) {
 			a.mu.Lock()
@@ -945,12 +1085,9 @@ func (a *Agent) enableHostMode(edge uint8) {
 			a.mu.Lock()
 			dst := a.activePeer
 			a.hostCapturing = false
+			a.hostAwaitAck = false
 			a.mu.Unlock()
-			var buf [HeaderSize]byte
-			encodeHeader(buf[:], Header{
-				MsgType: MsgReleaseAll, Seq: a.nextSeq(), TimestampNs: uint64(time.Now().UnixNano()), SessionID: a.sessionID,
-			})
-			a.sendTo(dst, buf[:])
+			a.sendReleaseAll(dst)
 		},
 	})
 }

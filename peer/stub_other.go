@@ -17,6 +17,9 @@ type hostEventHandler struct {
 
 	// onRelease runs when the local panic chord ends capture (Windows host mode only).
 	onRelease func()
+	// canEnter reports whether a capture may start now: a configured peer answered recently and
+	// accepts control (COR-2). nil means always (Windows host mode only).
+	canEnter func() bool
 }
 
 func platformOSCode() uint8                      { return 3 } // Linux

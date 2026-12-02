@@ -119,3 +119,52 @@ func TestControlledHeartbeatFollowsSession(t *testing.T) {
 		t.Fatal("another peer's packet refreshed the controlling host's heartbeat")
 	}
 }
+
+// COR-2: host mode starts capturing only toward a peer that was heard recently and accepts
+// control, and a refused ENTER stops further crossings until the peer says it accepts again.
+func TestHostModeCapturesOnlyTowardLiveAcceptingPeer(t *testing.T) {
+	peer := &net.UDPAddr{IP: net.IPv4(192, 0, 2, 20), Port: DefaultPort}
+	a := &Agent{endpoints: []PeerEndpoint{{Addr: peer, Tag: TransportLAN}}}
+	a.setAllowedPeers(a.endpoints)
+	a.role.Store(uint32(RoleHost))
+	setPairingKey(nil)
+	defer setPairingKey(nil)
+	helloAck := func(seq uint32, flags uint8) []byte {
+		buf := handoffPacket(MsgHelloAck, seq, 0xA1, 12)
+		buf[27] = flags
+		return buf
+	}
+
+	if a.hostCanEnter(time.Now()) {
+		t.Fatal("capture allowed before any peer was heard")
+	}
+	a.handlePacket(helloAck(1, helloFlags(true)), peer)
+	if !a.hostCanEnter(time.Now()) {
+		t.Fatal("capture refused toward a live peer that accepts control")
+	}
+	if a.hostCanEnter(time.Now().Add(hostPeerFresh + time.Second)) {
+		t.Fatal("capture allowed toward a peer that has been silent")
+	}
+	a.handlePacket(helloAck(2, helloFlags(false)), peer)
+	if a.hostCanEnter(time.Now()) {
+		t.Fatal("capture allowed toward a peer that is not accepting control")
+	}
+	a.handlePacket(helloAck(3, 0), peer)
+	if !a.hostCanEnter(time.Now()) {
+		t.Fatal("capture refused toward a peer that does not advertise flags (older version)")
+	}
+	a.paused.Store(true)
+	if a.hostCanEnter(time.Now()) {
+		t.Fatal("capture allowed while paused")
+	}
+	a.paused.Store(false)
+
+	a.handlePacket(helloAck(4, helloFlags(true)), peer)
+	leave := handoffPacket(MsgLeave, 5, 0xA1, 4)
+	leave[20] = EdgeLeft
+	leave[21] = LeaveFlagRejected
+	a.handlePacket(leave, peer)
+	if a.hostCanEnter(time.Now()) {
+		t.Fatal("capture allowed right after the peer refused ENTER")
+	}
+}

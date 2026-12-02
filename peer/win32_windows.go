@@ -543,6 +543,9 @@ type hostEventHandler struct {
 
 	// onRelease runs when the local panic chord ends capture (Windows host mode only).
 	onRelease func()
+	// canEnter reports whether a capture may start now: a configured peer answered recently and
+	// accepts control (COR-2). nil means always (Windows host mode only).
+	canEnter func() bool
 }
 
 var winVKToHID = map[uint32]uint16{}
@@ -620,7 +623,9 @@ func startHostCapture(edge uint8, cb hostEventHandler) {
 								norm = clampNorm(info.Pt.X-b.X, b.W)
 							}
 						}
-						if hit {
+						// Start capturing only toward a peer that answered recently and accepts
+						// control; otherwise the edge stays an edge (COR-2).
+						if hit && (hcb.canEnter == nil || hcb.canEnter()) {
 							cx, cy := b.X+b.W/2, b.Y+b.H/2
 							winHostMu.Lock()
 							winHostCapturing = true
