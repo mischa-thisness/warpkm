@@ -161,6 +161,20 @@ func (a *Agent) setAllowedPeers(eps []PeerEndpoint) {
 	a.allowedPeers = allowed
 }
 
+// endpointFor returns the configured endpoint with src's address. admitPacket only lets
+// configured addresses through, so the fallback to src is never taken for admitted datagrams.
+func (a *Agent) endpointFor(src *net.UDPAddr) *net.UDPAddr {
+	if src == nil {
+		return nil
+	}
+	for _, ep := range a.endpoints {
+		if ep.Addr != nil && ep.Addr.IP.Equal(src.IP) {
+			return ep.Addr
+		}
+	}
+	return src
+}
+
 func (a *Agent) isAllowedPeer(src *net.UDPAddr) bool {
 	if src == nil {
 		return false
@@ -292,7 +306,9 @@ func (a *Agent) handlePacket(raw []byte, src *net.UDPAddr) {
 	} else {
 		a.lastPeerRx = recvStart
 		a.lastPeerSessionID = h.SessionID
-		a.activePeer = src
+		// Host-mode input goes to the configured endpoint of this peer, never to whatever
+		// address and port the last datagram came from (SEC-2).
+		a.activePeer = a.endpointFor(src)
 	}
 	a.mu.Unlock()
 
@@ -352,7 +368,7 @@ func (a *Agent) handlePacket(raw []byte, src *net.UDPAddr) {
 		a.controlled = true
 		a.controllingPeer = src
 		a.controllingSessionID = h.SessionID
-		a.activePeer = src
+		a.activePeer = a.endpointFor(src)
 		a.lastPeerRx = now
 		a.returnEdge = ourEdge
 		a.edgePushAccum = 0

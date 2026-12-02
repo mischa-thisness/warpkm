@@ -1054,13 +1054,19 @@ final class UDPEngine {
                     let w = Int(readU16LE(ptr, 22))
                     let h = Int(readU16LE(ptr, 24))
                     let osCode = ptr[26]
-                    let tag = self.classifyTransport(ip: srcIP, wireTag: wireTag)
                     let now = Date()
 
                     var restartedTarget: RemoteTarget? = nil
                     self.stateLock.lock()
-                    let isPixel = (osCode == 4)
-                        || (!srcIP.isEmpty && (srcIP == self.pixelConfiguredIPs[.lan] || srcIP == self.pixelConfiguredIPs[.tailscale]))
+                    // The sender's role in the mesh and the path's transport come from which configured
+                    // address it matched; the OS and tag bytes in a HELLO are sender-controlled.
+                    guard let route = self.classifyConfiguredSourceLocked(ip: srcIP) else {
+                        self.stateLock.unlock()
+                        WarpLog.write("[auth] ignoring HELLO from \(srcIP) (wire tag \(wireTag)): address matches no configured route")
+                        return
+                    }
+                    let isPixel = route.isPixel
+                    let tag = route.tag
                     if isPixel {
                         if self.lastPixelSessionID != 0 && peerSession != 0 && self.lastPixelSessionID != peerSession {
                             restartedTarget = .pixel
@@ -1292,11 +1298,25 @@ final class UDPEngine {
         }
     }
 
-    private func classifyTransport(ip: String, wireTag: UInt8) -> TransportTag {
-        if ip.hasPrefix("100.") { return .tailscale }
-        if ip.hasPrefix("10.99.99.") || ip.hasPrefix("169.254.") { return .usb4 }
-        if let t = TransportTag(rawValue: wireTag) { return t }
-        return .lan
+    /// Locking wrapper around classifyConfiguredSourceLocked (used by tests).
+    func classifyConfiguredSource(ip: String) -> (isPixel: Bool, tag: TransportTag)? {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return classifyConfiguredSourceLocked(ip: ip)
+    }
+
+    /// Which configured route an address belongs to: the Android peer's routes when it is enabled,
+    /// then the primary peer's USB4, LAN and Tailscale routes. Caller holds stateLock.
+    private func classifyConfiguredSourceLocked(ip: String) -> (isPixel: Bool, tag: TransportTag)? {
+        guard !ip.isEmpty else { return nil }
+        if pixelEnabled {
+            if ip == pixelConfiguredIPs[.lan]?.trimmingCharacters(in: .whitespacesAndNewlines) { return (true, .lan) }
+            if ip == pixelConfiguredIPs[.tailscale]?.trimmingCharacters(in: .whitespacesAndNewlines) { return (true, .tailscale) }
+        }
+        for tag in [TransportTag.usb4, .lan, .tailscale] {
+            if ip == configuredIPs[tag]?.trimmingCharacters(in: .whitespacesAndNewlines) { return (false, tag) }
+        }
+        return nil
     }
 
     // MARK: - Precision Latency & Jitter Benchmark

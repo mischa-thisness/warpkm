@@ -87,4 +87,23 @@ final class WireAuthTests: XCTestCase {
         XCTAssertTrue(p.accept(session: UInt32(ReplayGuard.maxSessions), seq: 1, nowMs: 1))
         XCTAssertEqual(p.sessionCount, ReplayGuard.maxSessions)
     }
+
+    func testPathRoutesComeFromConfiguredAddressesOnly() {
+        let engine = UDPEngine()
+        engine.updateConfig(preference: .auto, role: .dual, usb4IP: "198.51.100.1", lanIP: "192.0.2.20",
+                            tsIP: "100.64.0.20", serialDevice: "", pixelEnabled: true,
+                            pixelLanIP: "192.0.2.30", pixelTsIP: "")
+        XCTAssertEqual(engine.classifyConfiguredSource(ip: "198.51.100.1")?.tag, .usb4)
+        XCTAssertEqual(engine.classifyConfiguredSource(ip: "192.0.2.20")?.tag, .lan)
+        XCTAssertEqual(engine.classifyConfiguredSource(ip: "192.0.2.20")?.isPixel, false)
+        XCTAssertEqual(engine.classifyConfiguredSource(ip: "100.64.0.20")?.tag, .tailscale)
+        XCTAssertEqual(engine.classifyConfiguredSource(ip: "192.0.2.30")?.isPixel, true)
+        XCTAssertNil(engine.classifyConfiguredSource(ip: "192.0.2.99"))
+        XCTAssertNil(engine.classifyConfiguredSource(ip: "100.64.0.99"))
+
+        engine.updateConfig(preference: .auto, role: .dual, usb4IP: "198.51.100.1", lanIP: "192.0.2.20",
+                            tsIP: "100.64.0.20", serialDevice: "", pixelEnabled: false,
+                            pixelLanIP: "192.0.2.30", pixelTsIP: "")
+        XCTAssertNil(engine.classifyConfiguredSource(ip: "192.0.2.30"))
+    }
 }

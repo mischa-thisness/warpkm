@@ -165,3 +165,11 @@ func TestAgentAdmitsOnlyConfiguredAuthenticatedPeers(t *testing.T) {
 		t.Fatalf("replayed authenticated packet was admitted")
 	}
 }
+
+func TestEndpointForUsesConfiguredAddress(t *testing.T) {
+	configured := &net.UDPAddr{IP: net.IPv4(192, 0, 2, 10), Port: DefaultPort}
+	a := &Agent{endpoints: []PeerEndpoint{{Addr: configured, Tag: TransportLAN}}}
+	if got := a.endpointFor(&net.UDPAddr{IP: net.IPv4(192, 0, 2, 10), Port: 50123}); got != configured {
+		t.Fatalf("endpointFor(ephemeral port) = %v, want the configured endpoint %v", got, configured)
+	}
+}

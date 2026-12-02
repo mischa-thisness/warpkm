@@ -65,6 +65,9 @@ public sealed class UdpEngine : IDisposable
     // with a PairingSecret, only when authenticated and not replayed. _replay and the drop counters
     // are touched by the receive thread only.
     private volatile uint[] _allowedIpv4Keys = Array.Empty<uint>();
+    // Transport of each configured primary-peer address. A path's tag comes from which configured
+    // address it matched, never from the tag byte a sender puts in its HELLO.
+    private volatile (uint Key, TransportTag Tag)[] _primaryIpTags = Array.Empty<(uint, TransportTag)>();
     private volatile byte[]? _pairingKey;
     private string? _pairingSecretRaw;
     private readonly ReplayGuard _replay = new();
@@ -357,14 +360,19 @@ public sealed class UdpEngine : IDisposable
             : null;
 
         var allowed = new List<uint>();
-        foreach (var ipStr in _configuredIps.Values)
+        var primaryTags = new List<(uint Key, TransportTag Tag)>();
+        foreach (var tag in AutoPriorityOrder)
         {
+            string? ipStr = _configuredIps.GetValueOrDefault(tag);
             if (!string.IsNullOrWhiteSpace(ipStr) && IPAddress.TryParse(ipStr, out var ip))
             {
                 uint key = Ipv4ToKey(ip);
-                if (key != 0u && !allowed.Contains(key)) allowed.Add(key);
+                if (key == 0u) continue;
+                if (!allowed.Contains(key)) allowed.Add(key);
+                if (!primaryTags.Exists(p => p.Key == key)) primaryTags.Add((key, tag));
             }
         }
+        _primaryIpTags = primaryTags.ToArray();
         if (_pixelEnabled)
         {
             foreach (uint key in new[] { _pixelLanIpv4Key, _pixelTsIpv4Key })
@@ -1078,7 +1086,7 @@ public sealed class UdpEngine : IDisposable
                 continue;
             }
 
-            bool isPixelSender = IsPixelSourceFast(srcIpv4Key, msgType, span, n);
+            bool isPixelSender = IsPixelSourceFast(srcIpv4Key);
             var senderTarget = isPixelSender ? RemoteTarget.Pixel : RemoteTarget.Mac;
 
             bool restarted = false;
@@ -1116,7 +1124,11 @@ public sealed class UdpEngine : IDisposable
                     int sw = BinaryPrimitives.ReadUInt16LittleEndian(span[22..24]);
                     int sh = BinaryPrimitives.ReadUInt16LittleEndian(span[24..26]);
                     byte osCode = span[26];
-                    var tag = ClassifyTransport(srcIp, wireTag);
+                    if (!TryClassifyTransport(srcIpv4Key, isPixelSender, out var tag))
+                    {
+                        SystemHelpers.Log($"[auth] ignoring HELLO from {srcIp} (wire tag {wireTag}): address matches no configured route");
+                        break;
+                    }
 
                     WarpRole myRole;
                     lock (_stateLock)
@@ -1138,8 +1150,6 @@ public sealed class UdpEngine : IDisposable
                                 RoleByte = peerRole,
                                 SessionId = peerSession
                             };
-                            if (tag == TransportTag.Lan) _pixelLanIpv4Key = srcIpv4Key;
-                            else if (tag == TransportTag.Tailscale) _pixelTsIpv4Key = srcIpv4Key;
                         }
                         else
                         {
@@ -1284,21 +1294,30 @@ public sealed class UdpEngine : IDisposable
         }
     }
 
-    private bool IsPixelSourceFast(uint srcIpv4Key, byte msgType, ReadOnlySpan<byte> span, int n)
+    // The Android peer is recognised by its configured addresses only; the OS byte in a HELLO is
+    // sender-controlled and never reclassifies a source.
+    private bool IsPixelSourceFast(uint srcIpv4Key)
     {
-        if ((msgType == WkmProto.MsgHello || msgType == WkmProto.MsgHelloAck) && n >= 27 && span[26] == WkmProto.OsAndroid)
-            return true;
         if (srcIpv4Key == 0u) return false;
         return srcIpv4Key == _pixelLanIpv4Key || srcIpv4Key == _pixelTsIpv4Key;
     }
 
-    private static TransportTag ClassifyTransport(string ip, byte wireTag)
+    // Derives a path's transport from the configured address the sender matched.
+    private bool TryClassifyTransport(uint srcIpv4Key, bool isPixelSender, out TransportTag tag)
     {
-        if (ip.StartsWith("100.", StringComparison.Ordinal)) return TransportTag.Tailscale;
-        if (ip.StartsWith("10.99.99.", StringComparison.Ordinal) || ip.StartsWith("169.254.", StringComparison.Ordinal))
-            return TransportTag.Usb4;
-        if (wireTag is >= 1 and <= 3) return (TransportTag)wireTag;
-        return TransportTag.Lan;
+        tag = TransportTag.Lan;
+        if (srcIpv4Key == 0u) return false;
+        if (isPixelSender)
+        {
+            if (srcIpv4Key == _pixelLanIpv4Key) { tag = TransportTag.Lan; return true; }
+            if (srcIpv4Key == _pixelTsIpv4Key) { tag = TransportTag.Tailscale; return true; }
+            return false;
+        }
+        foreach (var (key, t) in _primaryIpTags)
+        {
+            if (key == srcIpv4Key) { tag = t; return true; }
+        }
+        return false;
     }
 
     // MARK: - Precision Paced Latency & Jitter Benchmark (200 packets)
