@@ -496,12 +496,29 @@ func (a *Agent) handlePacket(raw []byte, src *net.UDPAddr) {
 			SessionID:   a.sessionID,
 		}, benchID, clientSendNs, procUs)
 		a.sendTo(src, resp[:n])
+		// The controlling host's once-a-second PINGs are a heartbeat too: without them two lost
+		// HELLOs while the user is idle released control (COR-8).
+		a.mu.Lock()
+		if a.controlled && a.controllingSessionID != 0 && h.SessionID == a.controllingSessionID {
+			a.lastPeerRx = recvStart
+		}
+		a.mu.Unlock()
 		return
 	}
 
 	a.mu.Lock()
 	if a.controlled && a.controllingPeer != nil {
-		if src.IP.Equal(a.controllingPeer.IP) {
+		if a.controllingSessionID != 0 && h.SessionID == a.controllingSessionID {
+			// Any packet of the controlling session counts as a heartbeat, whichever configured
+			// route it came over; follow the host when it moves (LAN to Tailscale failover, COR-8).
+			a.lastPeerRx = recvStart
+			if !src.IP.Equal(a.controllingPeer.IP) {
+				log.Printf("[client] controlling host moved from %v to %v", a.controllingPeer, src)
+				a.controllingPeer = src
+				a.activePeer = a.endpointFor(src)
+				a.activePeerSeen = recvStart
+			}
+		} else if src.IP.Equal(a.controllingPeer.IP) {
 			a.lastPeerRx = recvStart
 			if a.controllingSessionID != 0 && h.SessionID != a.controllingSessionID && h.MsgType != MsgEnter {
 				// Active controlling host restarted while controlling us — release everything safely
@@ -976,8 +993,11 @@ func (a *Agent) beaconLoop(stop <-chan struct{}) {
 			// Safety timeout: if remote host disappeared while controlling us, release stuck keys
 			a.mu.Lock()
 			stuck := a.controlled && !a.lastPeerRx.IsZero() && time.Since(a.lastPeerRx) > 2500*time.Millisecond
+			stuckDst := a.endpointFor(a.controllingPeer)
+			stuckEdge := a.returnEdge
 			if stuck {
 				a.controlled = false
+				a.controllingSessionID = 0
 				a.edgePushAccum = 0
 			}
 			a.mu.Unlock()
@@ -985,6 +1005,9 @@ func (a *Agent) beaconLoop(stop <-chan struct{}) {
 				log.Println("[safety] Host heartbeat timeout while controlled — releasing all keys/buttons")
 				releaseAllInjected()
 				onClientLeaveHook()
+				// Tell the host too, in case only its packets to us are being lost: otherwise it
+				// keeps capturing while we no longer inject anything (COR-8).
+				a.sendLeave(stuckDst, stuckEdge, 32768)
 			}
 			// Paused while a host controls us: hand control back instead of ignoring its input
 			// while it keeps capturing (COR-1).
