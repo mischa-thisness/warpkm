@@ -100,6 +100,11 @@ server, then `python3 tools/dev.py test`.
 - Notifications (no `id`, or a `notifications/` method) get HTTP 202 with an empty body.
 - `ping` answers `{}`. Unknown methods answer JSON-RPC error -32601; an unknown resource URI or
   prompt name answers -32602; a body that is not JSON answers HTTP 400 with -32700.
+- A malformed message gets a JSON-RPC error and never ends a stdio session: the server answers
+  it and reads the next line. The Python server answers -32600 (`id: null`) for a message that
+  is not a JSON object (a batch array included) and for a non-string `method`, -32602 when
+  `params` or `tools/call` `arguments` is not an object, and -32603 when a handler fails
+  unexpectedly; the other servers answer some of these cases with -32603 instead.
 - `tools/call` always answers a JSON-RPC result:
   `{"content": [{"type": "text", "text": <pretty JSON>}], "structuredContent": <object>, "isError": <bool>}`.
   Tool failures are `isError: true` with `structuredContent` `{"ok": false, "error": <code>, ...}`.
@@ -117,6 +122,7 @@ not read-only because it sends UDP probes. Error codes shared by all servers:
 | `unknown_tool` | no tool of that name |
 | `missing_action` / `unknown_action` | `action` absent or not in the tool's enum |
 | `invalid_role` / `invalid_transport` / `invalid_edge` | value outside the config schema (`config/schema.json`); nothing is written |
+| `invalid_number` | (Python) a numeric argument that is not a finite JSON number or numeric string; `argument` names it and nothing is written. `null` counts as absent |
 | `invalid_ip` | a `usb4_ip`, `lan_ip` or `tailscale_ip` that is not a plain IPv4/IPv6 literal (no host names, IPv4 leading zeros or IPv6 zones; `""` clears the route); `field` names it and nothing is written. The desktop apps check the stored values again before they run adb |
 | `unknown_or_unrouted_peer` / `peer_not_found` | the peer is not configured or has no route |
 | `locked_to_current` | `warp_switch_target` while the edge is locked and `force` is not true |

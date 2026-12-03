@@ -32,6 +32,7 @@ import http.server
 import importlib.util
 import ipaddress
 import json
+import math
 import os
 import platform
 import queue
@@ -234,6 +235,13 @@ class InvalidArgument(Exception):
         return {"ok": False, "error": self.error, "argument": self.arg, "value": self.value, "hint": self.hint}
 
 
+def jsonrpc_error(rid: Any, code: int, message: str, data: Any = None) -> Dict[str, Any]:
+    err: Dict[str, Any] = {"code": code, "message": message}
+    if data is not None:
+        err["data"] = data
+    return {"jsonrpc": "2.0", "id": rid, "error": err}
+
+
 def parse_bool_arg(value: Any) -> Optional[bool]:
     """A JSON boolean, or exactly "true"/"false" (any case, surrounding spaces ignored); None otherwise.
 
@@ -255,6 +263,40 @@ def bool_arg(args: Dict[str, Any], key: str, default: bool) -> bool:
     if parsed is None:
         raise InvalidArgument("invalid_boolean", key, args[key], 'Pass a JSON boolean (true/false) or the string "true" or "false".')
     return parsed
+
+
+def _number_arg(args: Dict[str, Any], key: str, as_int: bool) -> Optional[float]:
+    """A finite JSON number, or a string holding one; None when absent or null, InvalidArgument otherwise.
+
+    Never a bare int()/float() on the raw value: "fast", a list or null would raise out of the
+    request handler (ENG-8). Booleans are rejected because int(True) == 1 is never what was meant."""
+    if key not in args or args[key] is None:
+        return None
+    value = args[key]
+    num: Optional[float] = None
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        num = float(value)
+    elif isinstance(value, str):
+        try:
+            num = float(value.strip())
+        except ValueError:
+            num = None
+    if num is None or not math.isfinite(num):
+        kind = "an integer" if as_int else "a number"
+        raise InvalidArgument("invalid_number", key, value, f"Pass {kind} (a JSON number or a numeric string).")
+    return num
+
+
+def int_arg(args: Dict[str, Any], key: str, default: Optional[int] = None) -> Optional[int]:
+    """An integer tool argument (a fractional value is truncated, as int() did); default when absent or null."""
+    num = _number_arg(args, key, True)
+    return default if num is None else int(num)
+
+
+def float_arg(args: Dict[str, Any], key: str, default: Optional[float] = None) -> Optional[float]:
+    """A numeric tool argument; default when absent or null, InvalidArgument when malformed."""
+    num = _number_arg(args, key, False)
+    return default if num is None else num
 
 
 def canonical_enum(value: Any, allowed: Tuple[str, ...]) -> Optional[str]:
@@ -1430,10 +1472,15 @@ class WarpKMStandaloneEngine:
         }
 
     def execute_tool(self, name: str, args: Dict[str, Any]) -> Tuple[bool, Dict[str, Any]]:
+        if not isinstance(args, dict):
+            return False, {"ok": False, "error": "invalid_arguments", "hint": "Tool arguments must be a JSON object."}
         try:
             return self._execute_tool(name, args)
         except (ConfigSaveError, InvalidArgument) as exc:
             return False, exc.payload()
+        except Exception as exc:  # A handler bug must fail this call, not end the stdio session (ENG-8).
+            sys.stderr.write(f"[warpkm-mcp] tool {name!r} failed: {type(exc).__name__}: {exc}\n")
+            return False, {"ok": False, "error": "internal_error", "tool": name, "detail": f"{type(exc).__name__}: {exc}"}
 
     @staticmethod
     def _role_transport_args(args: Dict[str, Any]) -> Tuple[Optional[str], Optional[str], Optional[Dict[str, Any]]]:
@@ -1605,17 +1652,18 @@ class WarpKMStandaloneEngine:
             if transport:
                 cfg["Transport"] = transport
                 updated["transport"] = transport.lower()
-            if "polling_rate_hz" in args:
-                hz = int(args["polling_rate_hz"])
-                if hz in (0, 250, 500, 1000):
-                    cfg["PollingRateHz"] = hz
-                    updated["polling_rate_hz"] = hz
-            if "sensitivity" in args:
-                s = round(max(0.4, min(2.2, float(args["sensitivity"]))), 2)
+            hz = int_arg(args, "polling_rate_hz")
+            if hz in (0, 250, 500, 1000):
+                cfg["PollingRateHz"] = hz
+                updated["polling_rate_hz"] = hz
+            sens = float_arg(args, "sensitivity")
+            if sens is not None:
+                s = round(max(0.4, min(2.2, sens)), 2)
                 cfg["Sensitivity"] = s
                 updated["sensitivity"] = s
-            if "barrier_ms" in args:
-                b = max(0, min(500, int(args["barrier_ms"])))
+            barrier = int_arg(args, "barrier_ms")
+            if barrier is not None:
+                b = max(0, min(500, barrier))
                 cfg["BarrierMs"] = b
                 updated["barrier_ms"] = b
             for arg_k, cfg_k in (
@@ -1638,8 +1686,8 @@ class WarpKMStandaloneEngine:
 
         if name == "warp_probe_routes":
             peer_filter = str(args.get("peer", "all")).strip().lower()
-            samples = max(1, min(10, int(args.get("samples", 3))))
-            timeout_ms = max(100, min(2000, int(args.get("timeout_ms", 400))))
+            samples = max(1, min(10, int_arg(args, "samples", 3)))
+            timeout_ms = max(100, min(2000, int_arg(args, "timeout_ms", 400)))
             return True, self._probe_all_routes(cfg, peer_filter, samples, timeout_ms)
 
         if name == "warp_send_input":
@@ -1669,6 +1717,19 @@ class WarpKMStandaloneEngine:
 
         def norm_frac(v: float) -> float:
             return v / 100.0 if v > 1.0 else v
+
+        # Parsed before anything changes, so a malformed value fails the call with nothing saved.
+        position = float_arg(args, "position")
+        span = float_arg(args, "span")
+        physical_inches = float_arg(args, "physical_inches")
+
+        def apply_portal(portal: Dict[str, Any]) -> None:
+            if position is not None:
+                portal["Position"] = round(max(0.0, min(1.0, norm_frac(position))), 3)
+            if span is not None:
+                portal["Span"] = round(max(0.06, min(1.0, norm_frac(span))), 3)
+            if physical_inches is not None:
+                portal["PhysicalInches"] = max(0.0, physical_inches)
 
         edge: Optional[str] = None
         if args.get("edge"):
@@ -1720,12 +1781,7 @@ class WarpKMStandaloneEngine:
                 if edge:
                     cfg["CrossingEdge"] = edge
                 portal = dict(cfg.get("MacPortal", {}))
-                if "position" in args:
-                    portal["Position"] = round(max(0.0, min(1.0, norm_frac(float(args["position"])))), 3)
-                if "span" in args:
-                    portal["Span"] = round(max(0.06, min(1.0, norm_frac(float(args["span"])))), 3)
-                if "physical_inches" in args:
-                    portal["PhysicalInches"] = max(0.0, float(args["physical_inches"]))
+                apply_portal(portal)
                 cfg["MacPortal"] = portal
             elif is_pixel:
                 if args.get("name"):
@@ -1739,12 +1795,7 @@ class WarpKMStandaloneEngine:
                 if edge:
                     cfg["PixelEdge"] = edge
                 portal = dict(cfg.get("PixelPortal", {}))
-                if "position" in args:
-                    portal["Position"] = round(max(0.0, min(1.0, norm_frac(float(args["position"])))), 3)
-                if "span" in args:
-                    portal["Span"] = round(max(0.06, min(1.0, norm_frac(float(args["span"])))), 3)
-                if "physical_inches" in args:
-                    portal["PhysicalInches"] = max(0.0, float(args["physical_inches"]))
+                apply_portal(portal)
                 cfg["PixelPortal"] = portal
             else:
                 extras: List[Dict[str, Any]] = list(cfg.get("ExtraPeers", []))
@@ -1775,17 +1826,13 @@ class WarpKMStandaloneEngine:
                     found["LanIp"] = ip_args["lan_ip"]
                 if "tailscale_ip" in args:
                     found["TailscaleIp"] = ip_args["tailscale_ip"]
-                if "port" in args:
-                    found["Port"] = max(1, min(65535, int(args["port"])))
+                port_arg = int_arg(args, "port")
+                if port_arg is not None:
+                    found["Port"] = max(1, min(65535, port_arg))
                 if edge:
                     found["Edge"] = edge.lower()
                 portal = dict(found.get("Portal", {}))
-                if "position" in args:
-                    portal["Position"] = round(max(0.0, min(1.0, norm_frac(float(args["position"])))), 3)
-                if "span" in args:
-                    portal["Span"] = round(max(0.06, min(1.0, norm_frac(float(args["span"])))), 3)
-                if "physical_inches" in args:
-                    portal["PhysicalInches"] = max(0.0, float(args["physical_inches"]))
+                apply_portal(portal)
                 found["Portal"] = portal
                 cfg["ExtraPeers"] = extras
 
@@ -1851,8 +1898,8 @@ class WarpKMStandaloneEngine:
             return True, {"ok": True, "action": action, "target": peer_name}
 
         if action == "mouse_move":
-            dx = max(-2000, min(2000, int(args.get("dx", 0))))
-            dy = max(-2000, min(2000, int(args.get("dy", 0))))
+            dx = max(-2000, min(2000, int_arg(args, "dx", 0)))
+            dy = max(-2000, min(2000, int_arg(args, "dy", 0)))
             pkt = wkm_encode_header(MSG_MOUSE_REL, 1, time.monotonic_ns(), sid) + struct.pack("<hhBB", dx, dy, 0, 0)
             send(pkt)
             self.tx_packets += 1
@@ -1867,8 +1914,8 @@ class WarpKMStandaloneEngine:
             return True, {"ok": True, "action": action, "target": peer_name, "button": btn}
 
         if action == "mouse_wheel":
-            dx = max(-1200, min(1200, int(args.get("dx", 0))))
-            dy = max(-1200, min(1200, int(args.get("dy", 0))))
+            dx = max(-1200, min(1200, int_arg(args, "dx", 0)))
+            dy = max(-1200, min(1200, int_arg(args, "dy", 0)))
             pkt = wkm_encode_header(MSG_MOUSE_WHEEL, 1, time.monotonic_ns(), sid) + struct.pack("<hhB", dx, dy, 0)
             send(pkt)
             self.tx_packets += 1
@@ -1923,13 +1970,31 @@ class WarpKMStandaloneEngine:
 
         return False, {"ok": False, "error": "unknown_input_action", "action": action}
 
-    def handle_jsonrpc(self, req: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-        method = str(req.get("method", ""))
-        if "id" not in req or method.startswith("notifications/"):
+    def handle_jsonrpc(self, req: Any) -> Optional[Dict[str, Any]]:
+        """One JSON-RPC message in, its response out (None for a notification). Never raises:
+        a malformed message or a failing handler becomes a JSON-RPC error, so one bad line cannot
+        end the stdio session (ENG-8, COR-13)."""
+        if not isinstance(req, dict):
+            what = "a batch (JSON array)" if isinstance(req, list) else type(req).__name__
+            return jsonrpc_error(None, -32600, f"Invalid Request: expected a JSON-RPC request object, got {what}")
+        method = req.get("method")
+        if "id" not in req or (isinstance(method, str) and method.startswith("notifications/")):
             return None
         rid = req["id"]
-        params = req.get("params") or {}
+        if not isinstance(method, str) or not method:
+            return jsonrpc_error(rid, -32600, "Invalid Request: method must be a non-empty string")
+        params = req.get("params")
+        if params is None:
+            params = {}
+        if not isinstance(params, dict):
+            return jsonrpc_error(rid, -32602, "Invalid params: params must be a JSON object")
+        try:
+            return self._dispatch_jsonrpc(rid, method, params)
+        except Exception as exc:
+            sys.stderr.write(f"[warpkm-mcp] {method} failed: {type(exc).__name__}: {exc}\n")
+            return jsonrpc_error(rid, -32603, f"Internal error: {type(exc).__name__}: {exc}")
 
+    def _dispatch_jsonrpc(self, rid: Any, method: str, params: Dict[str, Any]) -> Dict[str, Any]:
         if method == "initialize":
             ver = str(params.get("protocolVersion", "2025-11-25"))
             return {
@@ -1958,7 +2023,12 @@ class WarpKMStandaloneEngine:
         if method == "tools/list":
             return {"jsonrpc": "2.0", "id": rid, "result": {"tools": TOOLS_SPEC}}
         if method == "tools/call":
-            ok, payload = self.execute_tool(str(params.get("name", "")), params.get("arguments") or {})
+            arguments = params.get("arguments")
+            if arguments is None:
+                arguments = {}
+            if not isinstance(arguments, dict):
+                return jsonrpc_error(rid, -32602, "Invalid params: arguments must be a JSON object")
+            ok, payload = self.execute_tool(str(params.get("name", "")), arguments)
             return {
                 "jsonrpc": "2.0",
                 "id": rid,
@@ -2408,9 +2478,14 @@ def serve_stdio() -> int:
             sys.stdout.flush()
             continue
 
-        resp = engine.handle_jsonrpc(req)
-        if resp is not None:
-            sys.stdout.write(json.dumps(resp) + "\n")
+        try:
+            resp = engine.handle_jsonrpc(req)
+            out = json.dumps(resp) if resp is not None else None
+        except Exception as e:  # handle_jsonrpc does not raise; this keeps the loop alive regardless
+            rid = req.get("id") if isinstance(req, dict) else None
+            out = json.dumps(jsonrpc_error(rid, -32603, f"Internal error: {type(e).__name__}: {e}"))
+        if out is not None:
+            sys.stdout.write(out + "\n")
             sys.stdout.flush()
     return 0
 
@@ -2990,6 +3065,53 @@ def run_self_test() -> int:
             finally:
                 tiny.shutdown()
                 tiny.server_close()
+
+            # 10. Standalone stdio mode (ENG-8, COR-13): malformed arguments and JSON-RPC shapes get
+            # a JSON-RPC error and the process keeps serving. WARPKM_URL points at a closed loopback
+            # port, so every line falls through to the standalone engine.
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as closed_sock:
+                closed_sock.bind(("127.0.0.1", 0))
+                closed_port = closed_sock.getsockname()[1]
+            stdio_env = dict(os.environ)
+            stdio_env["WARPKM_URL"] = f"http://127.0.0.1:{closed_port}"
+            stdio_env["PYTHONIOENCODING"] = "utf-8"
+            stdio_lines = [
+                {"jsonrpc": "2.0", "id": 101, "method": "tools/call", "params": {"name": "warp_preferences", "arguments": {"action": "set", "polling_rate_hz": "fast"}}},
+                {"jsonrpc": "2.0", "id": 102, "method": "tools/call", "params": {"name": "warp_probe_routes", "arguments": {"samples": "five"}}},
+                {"jsonrpc": "2.0", "id": 103, "method": "tools/call", "params": {"name": "warp_peers_config", "arguments": {"action": "upsert_peer", "peer": "primary", "position": None, "span": [1]}}},
+                {"jsonrpc": "2.0", "id": 104, "method": "tools/call", "params": {"name": "warp_status", "arguments": ["not", "an", "object"]}},
+                {"jsonrpc": "2.0", "id": 105, "method": "tools/list", "params": ["positional"]},
+                {"jsonrpc": "2.0", "id": 106, "method": 7},
+                [{"jsonrpc": "2.0", "id": 107, "method": "ping"}],
+                "just a string",
+                {"jsonrpc": "2.0", "id": 108, "method": "tools/call", "params": {"name": "warp_preferences", "arguments": {"action": "set", "sensitivity": "1.5", "barrier_ms": 40.0}}},
+                {"jsonrpc": "2.0", "id": 109, "method": "ping"},
+            ]
+            proc = subprocess.run(
+                [sys.executable, str(Path(__file__).resolve())],
+                input="".join(json.dumps(m) + "\n" for m in stdio_lines),
+                capture_output=True, text=True, encoding="utf-8", env=stdio_env, timeout=60,
+            )
+            replies = [json.loads(ln) for ln in proc.stdout.splitlines() if ln.strip()]
+            by_id = {r.get("id"): r for r in replies if isinstance(r, dict)}
+
+            def tool_error(rid: int) -> str:
+                res = by_id.get(rid, {}).get("result", {})
+                return str(res.get("structuredContent", {}).get("error")) if res.get("isError") else ""
+
+            check("stdio: polling_rate_hz=\"fast\" -> invalid_number tool error", tool_error(101) == "invalid_number", by_id.get(101))
+            check("stdio: samples=\"five\" -> invalid_number tool error", tool_error(102) == "invalid_number", by_id.get(102))
+            check("stdio: null position ignored, list span -> invalid_number", tool_error(103) == "invalid_number" and by_id[103]["result"]["structuredContent"].get("argument") == "span", by_id.get(103))
+            check("stdio: list arguments -> -32602", by_id.get(104, {}).get("error", {}).get("code") == -32602, by_id.get(104))
+            check("stdio: list params -> -32602", by_id.get(105, {}).get("error", {}).get("code") == -32602, by_id.get(105))
+            check("stdio: non-string method -> -32600", by_id.get(106, {}).get("error", {}).get("code") == -32600, by_id.get(106))
+            check("stdio: batch and non-object messages -> two -32600 errors with id null",
+                  sum(1 for r in replies if r.get("id") is None and r.get("error", {}).get("code") == -32600) == 2, replies)
+            prefs_ok = by_id.get(108, {}).get("result", {})
+            check("stdio: numeric strings and integral floats still accepted",
+                  prefs_ok.get("isError") is False and prefs_ok["structuredContent"]["updated"] == {"sensitivity": 1.5, "barrier_ms": 40}, by_id.get(108))
+            check("stdio: process still serving after malformed input (ping answered, exit 0)",
+                  "result" in by_id.get(109, {}) and proc.returncode == 0 and "Traceback" not in proc.stderr, (proc.returncode, proc.stderr[-400:]))
 
             udp_stop.set()
             udp_sock.close()
