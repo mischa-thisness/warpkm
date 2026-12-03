@@ -73,7 +73,8 @@ Payload offsets are from the start of the datagram (the payload starts at byte 2
 ### Field values
 
 - **role**: 0 client (receives input), 1 host (sends input), 2 dual (desktop apps only). The Go
-  peer sends 0 or 1 and accepts only 0 or 1 in ROLE_SYNC.
+  peer sends 0 or 1 and accepts only 0 or 1 in ROLE_SYNC; a ROLE_SYNC carrying 2 is logged and
+  ignored, and the Go peer keeps its current role.
 - **transport** (the route the sender used or prefers): 0 unknown, 1 USB4/Thunderbolt, 2 LAN,
   3 Tailscale, 4 USB-HID dongle.
 - **os**: 1 macOS, 2 Windows, 3 Linux, 4 Android.

@@ -68,10 +68,12 @@ func peerAcksEnter(flags uint8) bool {
 	return flags&HelloFlagAdvertised != 0
 }
 
-// Roles
+// Roles. RoleDual is sent by the macOS and Windows apps in ROLE_SYNC and HELLO when they run in
+// Dual mode; the Go peer has no Dual mode, never adopts it and keeps its current role instead.
 const (
 	RoleClient uint8 = 0
 	RoleHost   uint8 = 1
+	RoleDual   uint8 = 2
 )
 
 // Edges (from sender's perspective; opposite edge is the entry/return edge)

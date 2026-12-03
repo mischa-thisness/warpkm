@@ -948,7 +948,18 @@ func (a *Agent) handlePacket(raw []byte, src *net.UDPAddr) {
 			}
 			newRole := data[20]
 			newEdge := data[21]
+			if newRole == RoleDual {
+				// A desktop in Dual mode asks its peer to be Dual too. That role does not exist
+				// here; storing it would turn off host-side LEAVE handling and misreport the role.
+				current := "client"
+				if a.role.Load() == uint32(RoleHost) {
+					current = "host"
+				}
+				log.Printf("[role] ROLE_SYNC to Dual ignored: warpkm-peer supports only client or host, keeping %s", current)
+				return
+			}
 			if newRole > RoleHost || newEdge > EdgeBottom {
+				a.noteDrop(src, "ROLE_SYNC ignored: invalid role or edge", recvStart)
 				return
 			}
 			oldRole := uint8(a.role.Swap(uint32(newRole)))

@@ -123,3 +123,31 @@ func TestRoleSyncSwitchesRole(t *testing.T) {
 		t.Fatal("a replayed ROLE_SYNC switched the role")
 	}
 }
+
+// ROLE_SYNC to Dual (2), which the desktop apps send in Dual mode, leaves the Go peer in its
+// current role instead of storing an undefined one (COR-27).
+func TestRoleSyncDualKeepsCurrentRole(t *testing.T) {
+	key, _ := vectorKeyAndPacket()
+	a, fp := newTestClient(t)
+	a.allowRemoteRole = true
+	setPairingKey(key)
+	roleSync := func(seq uint32, role, edge uint8) []byte {
+		buf := handoffPacket(MsgRoleSync, seq, 0xA1, 2)
+		buf[20], buf[21] = role, edge
+		return sealPacket(buf, key, time.Now().UnixMilli())
+	}
+
+	a.handlePacket(roleSync(1, RoleDual, EdgeLeft), testHost)
+	if a.role.Load() != uint32(RoleClient) {
+		t.Fatalf("ROLE_SYNC Dual set role %d, want client", a.role.Load())
+	}
+
+	a.handlePacket(roleSync(2, RoleHost, EdgeLeft), testHost)
+	a.handlePacket(roleSync(3, RoleDual, EdgeLeft), testHost)
+	if a.role.Load() != uint32(RoleHost) {
+		t.Fatalf("ROLE_SYNC Dual set role %d, want host", a.role.Load())
+	}
+	if s := fp.snapshot(); s.stopped != 0 {
+		t.Fatalf("ROLE_SYNC Dual stopped host capture %d times, want 0", s.stopped)
+	}
+}
