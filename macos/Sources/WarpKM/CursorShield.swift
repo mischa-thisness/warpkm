@@ -10,7 +10,7 @@ import Foundation
 // when the auto-hide Dock or a foreground app updates its cursor tracking areas — causing
 // a visible macOS cursor to mirror remote movements on the main display.
 //
-// While controlling Legion or Pixel:
+// While controlling PC or Pixel:
 //   1. We show one 0.001-alpha (visually invisible, hit-testable) .screenSaver-level panel
 //      per connected NSScreen with a 1x1 fully transparent NSCursor.
 //   2. We save the user's previous frontmost app and activate our LSUIElement app (zero

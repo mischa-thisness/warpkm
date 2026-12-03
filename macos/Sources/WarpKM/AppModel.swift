@@ -99,7 +99,7 @@ final class AppModel: ObservableObject {
         didSet { saveAndApply() }
     }
 
-    // Secondary peer: Pixel 10 Pro XL (Android UHID)
+    // Secondary peer: Android phone (UHID)
     @Published var pixelEnabled: Bool {
         didSet { saveAndApply() }
     }
@@ -803,7 +803,7 @@ final class AppModel: ObservableObject {
     }
 
     private func syncPeerRole() {
-        // Tell Legion to take the complementary role (Dual stays Dual on both sides)
+        // Tell PC to take the complementary role (Dual stays Dual on both sides)
         let peerRole: HostRole
         switch role {
         case .dual: peerRole = .dual

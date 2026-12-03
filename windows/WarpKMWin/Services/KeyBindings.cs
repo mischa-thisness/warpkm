@@ -402,12 +402,7 @@ public static class WinHidDeviceScanner
         if (pidIdx >= 0 && pidIdx + 8 <= devicePath.Length)
         {
             string pid = devicePath.Substring(pidIdx + 4, 4).ToUpperInvariant();
-            return pid switch
-            {
-                "0BC0" => "Keychron Q12 HE",
-                "D028" => "Keychron Ultra-Link 8K",
-                _ => $"Keychron HID (PID {pid})"
-            };
+            return $"Keychron HID (PID {pid})";
         }
         return "Keychron HID Device";
     }

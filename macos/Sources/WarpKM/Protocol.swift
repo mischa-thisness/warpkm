@@ -170,16 +170,16 @@ enum HostRole: String, Codable, CaseIterable, Identifiable {
     var label: String {
         switch self {
         case .dual: return "Dual (Both Ways)"
-        case .macHost: return "MacBook Host → Legion"
-        case .macClient: return "Legion Host → MacBook"
+        case .macHost: return "Mac Host → PC"
+        case .macClient: return "PC Host → Mac"
         }
     }
 
     var shortLabel: String {
         switch self {
         case .dual: return "Dual"
-        case .macHost: return "Mac → Legion"
-        case .macClient: return "Legion → Mac"
+        case .macHost: return "Mac → PC"
+        case .macClient: return "PC → Mac"
         }
     }
 
@@ -245,14 +245,14 @@ enum RemoteTarget: String, Codable, CaseIterable, Identifiable {
 
     var label: String {
         switch self {
-        case .legion: return "Legion"
+        case .legion: return "PC"
         case .pixel: return "Pixel"
         }
     }
 
     var activeBadge: String {
         switch self {
-        case .legion: return "ON LEGION"
+        case .legion: return "ON PC"
         case .pixel: return "ON PIXEL"
         }
     }
@@ -420,7 +420,7 @@ struct BenchmarkResult: Codable, Identifiable {
     let timestamp: Date
 
     init(
-        targetLabel: String = "Legion",
+        targetLabel: String = "PC",
         transportLabel: String,
         peerIP: String,
         rateHz: Int,
@@ -604,7 +604,7 @@ enum KeyCodeMapper {
         0x7B: 0x50, // Left Arrow
         0x7D: 0x51, // Down Arrow
         0x7E: 0x52, // Up Arrow
-        // Numpad (Keychron Q12 HE)
+        // Numpad (full-size keyboards)
         0x47: 0x53, // Clear / NumLock
         0x4B: 0x54, // KP /
         0x43: 0x55, // KP *

@@ -16,7 +16,7 @@ namespace WarpKMWin.UI;
 /// <summary>
 /// Interactive proportional physical desk edge-placement canvas (1:1 parity with macOS DeskEdgeLayoutView,
 /// rendered in crisp PerMonitorV2 Windows 11 Fluent vector graphics).
-/// Users can click or drag the MacBook and Pixel display blocks directly along any host display edge.
+/// Users can click or drag the Mac and Pixel display blocks directly along any host display edge.
 /// </summary>
 public sealed class DeskEdgeLayoutControl : FrameworkElement
 {
@@ -31,7 +31,7 @@ public sealed class DeskEdgeLayoutControl : FrameworkElement
     private static readonly Brush TextSecondary = FreezeBrush(Color.FromArgb(180, 166, 176, 190));
     private static readonly Brush TextSubtle = FreezeBrush(Color.FromArgb(135, 166, 176, 190));
 
-    // Matched Apple/Fluent palette: System Blue (#0A84FF / #409CFF) for MacBook, System Cyan (#64D2FF) for Pixel
+    // Matched Apple/Fluent palette: System Blue (#0A84FF / #409CFF) for Mac, System Cyan (#64D2FF) for Pixel
     private static readonly Color MacColor = Color.FromRgb(0x0A, 0x84, 0xFF);
     private static readonly Color MacLabelColor = Color.FromRgb(0x40, 0x9C, 0xFF);
     private static readonly Color PixelColor = Color.FromRgb(0x64, 0xD2, 0xFF);
@@ -113,18 +113,18 @@ public sealed class DeskEdgeLayoutControl : FrameworkElement
         double hostH = hostW / aspect;
         _hostRect = new Rect((w - hostW) / 2.0, (h - hostH) / 2.0, hostW, hostH);
 
-        // 2. Center Legion Display block (real physical proportion)
+        // 2. Center PC Display block (real physical proportion)
         dc.DrawRoundedRectangle(HostFill, HostBorder, _hostRect, 5, 5);
 
         double ppd = VisualTreeHelper.GetDpi(this).PixelsPerDip;
         DrawCenteredHostLabels(dc, host, _hostRect, ppd);
 
-        // 3. MacBook bezel seam + draggable proportional block
+        // 3. Mac bezel seam + draggable proportional block
         _macSeamRect = DrawPortalSeam(dc, _vm.CrossingEdge, _vm.MacPortal, _hostRect, MacSeamGlow, MacSeamCore);
         _macHitRect = DrawPeerBlock(
             dc,
             RemoteTarget.Mac,
-            "MacBook",
+            "Mac",
             _vm.CrossingEdge,
             _vm.MacPortal,
             _hostRect,
@@ -171,7 +171,7 @@ public sealed class DeskEdgeLayoutControl : FrameworkElement
 
     private static void DrawCenteredHostLabels(DrawingContext dc, HostDisplayMetrics host, Rect r, double ppd)
     {
-        var titleFt = MakeText($"Legion {host.DiagonalInches:F1}\"", UiFont, 10.5, FontWeights.SemiBold, TextPrimary, ppd);
+        var titleFt = MakeText($"This PC {host.DiagonalInches:F1}\"", UiFont, 10.5, FontWeights.SemiBold, TextPrimary, ppd);
         var resFt = MakeText($"{host.W}\u00d7{host.H}", MonoFont, 9.0, FontWeights.Normal, TextSecondary, ppd);
         var hintFt = MakeText("drag peers along edges", UiFont, 8.5, FontWeights.Normal, TextSubtle, ppd);
 

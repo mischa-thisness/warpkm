@@ -520,7 +520,7 @@
                                                 <Line X1="1.5" Y1="18.5" X2="22.5" Y2="18.5" Stroke="{StaticResource AccentLightBrush}" StrokeThickness="2.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
                                             </Canvas>
                                         </Viewbox>
-                                        <TextBlock Text="MacBook (macOS)" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource TextSecondaryBrush}"/>
+                                        <TextBlock Text="Mac (macOS)" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource TextSecondaryBrush}"/>
                                     </StackPanel>
 
                                     <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
@@ -545,11 +545,11 @@
                                                 <Button Style="{StaticResource FlatBtn}" ui:CornerProps.Radius="6" Padding="4,4.5"
                                                         Background="{Binding RoleInt, Converter={StaticResource SegBg}, ConverterParameter=1}"
                                                         Foreground="{Binding RoleInt, Converter={StaticResource SegFg}, ConverterParameter=1}"
-                                                        Content="Legion &#x2192; Mac" FontSize="10.5" FontWeight="SemiBold" Click="Role_Click" Tag="1"/>
+                                                        Content="PC &#x2192; Mac" FontSize="10.5" FontWeight="SemiBold" Click="Role_Click" Tag="1"/>
                                                 <Button Style="{StaticResource FlatBtn}" ui:CornerProps.Radius="6" Padding="4,4.5"
                                                         Background="{Binding RoleInt, Converter={StaticResource SegBg}, ConverterParameter=2}"
                                                         Foreground="{Binding RoleInt, Converter={StaticResource SegFg}, ConverterParameter=2}"
-                                                        Content="Mac &#x2192; Legion" FontSize="10.5" FontWeight="SemiBold" Click="Role_Click" Tag="2"/>
+                                                        Content="Mac &#x2192; PC" FontSize="10.5" FontWeight="SemiBold" Click="Role_Click" Tag="2"/>
                                             </UniformGrid>
                                         </Border>
                                     </Grid>
@@ -644,7 +644,7 @@
                                             <ColumnDefinition Width="*"/>
                                             <ColumnDefinition Width="Auto"/>
                                         </Grid.ColumnDefinitions>
-                                        <TextBlock Grid.Column="0" Text="Listening for input from MacBook as host." FontSize="10.5"
+                                        <TextBlock Grid.Column="0" Text="Listening for input from Mac as host." FontSize="10.5"
                                                    Foreground="{StaticResource TextSecondaryBrush}" VerticalAlignment="Center"/>
                                         <Button Grid.Column="1" Style="{StaticResource FlatBtn}" ui:CornerProps.Radius="6" Padding="12,5" Margin="8,0,0,0"
                                                 Background="{StaticResource PillBgBrush}" Foreground="{StaticResource TextPrimaryBrush}"
@@ -656,7 +656,7 @@
                                 </StackPanel>
                             </Border>
 
-                            <!-- CARD 2: PIXEL 10 PRO XL (ANDROID UHID CURSOR) -->
+                            <!-- CARD 2: ANDROID (UHID CURSOR) -->
                             <Border Style="{StaticResource SectionCard}">
                                 <StackPanel>
                                     <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
@@ -668,7 +668,7 @@
                                                 <Line X1="8" Y1="5.2" X2="12" Y2="5.2" Stroke="{StaticResource AccentLightBrush}" StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
                                             </Canvas>
                                         </Viewbox>
-                                        <TextBlock Text="Pixel 10 Pro XL (UHID Cursor)" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource TextSecondaryBrush}"/>
+                                        <TextBlock Text="Android (UHID Cursor)" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource TextSecondaryBrush}"/>
                                     </StackPanel>
 
                                     <!-- Status line + inline mini toggle switch (1:1 with macOS MenuBarUI.swift) -->
@@ -804,7 +804,7 @@
                                                    FontFamily="Cascadia Mono, Consolas" Foreground="{StaticResource TextSecondaryBrush}" HorizontalAlignment="Right"/>
                                     </Grid>
 
-                                    <!-- Physical Size Presets (MacBook) -->
+                                    <!-- Physical Size Presets (Mac) -->
                                     <Grid Margin="0,0,0,7" Visibility="{Binding IsEditingMacPlacement, Converter={StaticResource BoolVis}}">
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="36"/>
@@ -1009,12 +1009,12 @@
                                             Visibility="{Binding ShowUsb4Help, Converter={StaticResource BoolVis}}">
                                         <StackPanel>
                                             <TextBlock Text="USB4 / Thunderbolt Direct Setup (~0.2 ms):" FontSize="10.5" FontWeight="SemiBold" Margin="0,0,0,3"/>
-                                            <TextBlock Text="Plug a USB4/TB4 cable between Legion and MacBook. Legion auto-assigns 10.99.99.2/30 via WarpKM-USB4-AutoIP; MacBook Thunderbolt Bridge uses 10.99.99.1/30."
+                                            <TextBlock Text="Plug a USB4/TB4 cable between this PC and the Mac. windows\scripts\warpkm-usb4-autoip.ps1 (elevated) assigns 10.99.99.2/30 here; the Mac's Thunderbolt Bridge uses 10.99.99.1/30."
                                                        FontSize="10" Foreground="{StaticResource TextSecondaryBrush}" TextWrapping="Wrap"/>
                                         </StackPanel>
                                     </Border>
 
-                                    <!-- Collapsible Peer Endpoints (MacBook + Pixel) -->
+                                    <!-- Collapsible Peer Endpoints (Mac + Pixel) -->
                                     <Button Style="{StaticResource FlatBtn}" HorizontalAlignment="Left" Padding="2,3" Click="ToggleEndpoints_Click">
                                         <StackPanel Orientation="Horizontal">
                                             <TextBlock Text="{Binding EndpointsChevron}" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="8.5"
@@ -1025,17 +1025,17 @@
 
                                     <StackPanel Visibility="{Binding ShowEndpoints, Converter={StaticResource BoolVis}}" Margin="0,4,0,0">
                                         <Grid Margin="0,2.5">
-                                            <TextBlock Text="MacBook USB4 / TB4 IP" FontSize="11" Foreground="{StaticResource TextSecondaryBrush}" VerticalAlignment="Center"/>
+                                            <TextBlock Text="Mac USB4 / TB4 IP" FontSize="11" Foreground="{StaticResource TextSecondaryBrush}" VerticalAlignment="Center"/>
                                             <TextBox Style="{StaticResource DarkTextBox}" Width="152" HorizontalAlignment="Right"
                                                      Text="{Binding Usb4PeerIp, UpdateSourceTrigger=PropertyChanged}"/>
                                         </Grid>
                                         <Grid Margin="0,2.5">
-                                            <TextBlock Text="MacBook LAN IP" FontSize="11" Foreground="{StaticResource TextSecondaryBrush}" VerticalAlignment="Center"/>
+                                            <TextBlock Text="Mac LAN IP" FontSize="11" Foreground="{StaticResource TextSecondaryBrush}" VerticalAlignment="Center"/>
                                             <TextBox Style="{StaticResource DarkTextBox}" Width="152" HorizontalAlignment="Right"
                                                      Text="{Binding LanPeerIp, UpdateSourceTrigger=PropertyChanged}"/>
                                         </Grid>
                                         <Grid Margin="0,2.5">
-                                            <TextBlock Text="MacBook Tailscale IP" FontSize="11" Foreground="{StaticResource TextSecondaryBrush}" VerticalAlignment="Center"/>
+                                            <TextBlock Text="Mac Tailscale IP" FontSize="11" Foreground="{StaticResource TextSecondaryBrush}" VerticalAlignment="Center"/>
                                             <TextBox Style="{StaticResource DarkTextBox}" Width="152" HorizontalAlignment="Right"
                                                      Text="{Binding TailscalePeerIp, UpdateSourceTrigger=PropertyChanged}"/>
                                         </Grid>
@@ -1072,7 +1072,7 @@
                                                 <Line X1="7" Y1="11.5" X2="17" Y2="11.5" Stroke="{StaticResource AccentLightBrush}" StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
                                             </Canvas>
                                         </Viewbox>
-                                        <TextBlock Text="Keychron Devices &amp; Presets (Legion &#x2192; Mac)" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource TextSecondaryBrush}"/>
+                                        <TextBlock Text="Keychron Devices &amp; Presets (PC &#x2192; Mac)" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource TextSecondaryBrush}"/>
                                     </StackPanel>
 
                                     <!-- Live green dot + detected Keychron hardware (1:1 with macOS MenuBarUI.swift) -->
@@ -1137,7 +1137,7 @@
                                                 Click="ClearInspector_Click"/>
                                     </Grid>
 
-                                    <TextBlock Text="Click Inspect, then press Ctrl, Win, Alt, Menu, or your Keychron mouse side buttons to verify what MacBook receives."
+                                    <TextBlock Text="Click Inspect, then press Ctrl, Win, Alt, Menu, or your Keychron mouse side buttons to verify what the Mac receives."
                                                FontSize="10" Foreground="{StaticResource TextSecondaryBrush}" TextWrapping="Wrap"
                                                Visibility="{Binding HasInspectedEvents, Converter={StaticResource InvBoolVis}}"/>
 
@@ -1321,7 +1321,7 @@
                                                 <Button Style="{StaticResource FlatBtn}" ui:CornerProps.Radius="6" Padding="4,4.5"
                                                         Background="{Binding BenchTargetInt, Converter={StaticResource SegBg}, ConverterParameter=0}"
                                                         Foreground="{Binding BenchTargetInt, Converter={StaticResource SegFg}, ConverterParameter=0}"
-                                                        Content="MacBook" FontSize="10.5" FontWeight="SemiBold" Click="BenchTarget_Click" Tag="0"/>
+                                                        Content="Mac" FontSize="10.5" FontWeight="SemiBold" Click="BenchTarget_Click" Tag="0"/>
                                                 <Button Style="{StaticResource FlatBtn}" ui:CornerProps.Radius="6" Padding="4,4.5"
                                                         Background="{Binding BenchTargetInt, Converter={StaticResource CyanSegBg}, ConverterParameter=1}"
                                                         Foreground="{Binding BenchTargetInt, Converter={StaticResource SegFg}, ConverterParameter=1}"

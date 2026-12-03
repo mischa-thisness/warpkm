@@ -96,7 +96,7 @@ final class UDPEngine {
     private var lastClientSeqSessionID: UInt32 = 0
     private var hasClientMouseSeq: Bool = false
 
-    // Live RTT probe tracking (benchID=1 for Legion, benchID=2 for Pixel)
+    // Live RTT probe tracking (benchID=1 for PC, benchID=2 for Pixel)
     private var probeTimer: DispatchSourceTimer?
     private var pendingProbes: [UInt32: (RemoteTarget, TransportTag, UInt64)] = [:]
     private let probeBenchID: UInt32 = 1
@@ -900,7 +900,7 @@ final class UDPEngine {
         stateLock.unlock()
         let legionFlags = primaryHelloFlags()
 
-        // 1. Send HELLO to configured Legion & Pixel IPs
+        // 1. Send HELLO to configured PC & Pixel IPs
         withUnsafeTemporaryAllocation(of: UInt8.self, capacity: 32) { buf in
             guard let ptr = buf.baseAddress else { return }
             for (tag, ip) in cfg {
@@ -930,12 +930,12 @@ final class UDPEngine {
                 }
             }
 
-            // 2. Send a lightweight PING to every alive Legion path
+            // 2. Send a lightweight PING to every alive PC path
             for (tag, info) in currentPaths where info.isAlive {
                 let seq = nextSeq()
                 let now = monotonicNowNs()
                 encodeHeaderPtr(ptr, type: WKMProto.msgPing, customSeq: seq)
-                storeU32LE(ptr, 20, probeBenchID) // benchID=1 reserved for Legion RTT probe
+                storeU32LE(ptr, 20, probeBenchID) // benchID=1 reserved for PC RTT probe
                 storeU64LE(ptr, 24, now)
 
                 stateLock.lock()

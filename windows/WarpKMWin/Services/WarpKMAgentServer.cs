@@ -679,7 +679,7 @@ public sealed class WarpKMAgentServer : IDisposable
             if (routeKey == "api/v1/peers") return JsonResp(200, BuildPeersSnapshot(includeOffline: true));
             if (routeKey == "api/v1/topology") return JsonResp(200, BuildTopologySnapshot());
             if (routeKey == "api/v1/config") return JsonResp(200, BuildSanitizedConfig(cfg));
-            if (routeKey == "api/v1/diagnostics") return JsonResp(200, BuildDiagnosticsSnapshot(includeInterfaces: true));
+            if (routeKey == "api/v1/diagnostics") return JsonResp(200, BuildDiagnosticsSnapshot(includeInterfaces: false));
         }
 
         if (method == "POST")
@@ -1200,7 +1200,7 @@ public sealed class WarpKMAgentServer : IDisposable
 
             case "warp_diagnostics":
             {
-                bool includeInterfaces = GetBool(args, "include_network_interfaces", true);
+                bool includeInterfaces = GetBool(args, "include_network_interfaces", false);
                 return (true, BuildDiagnosticsSnapshot(includeInterfaces));
             }
 
@@ -1710,7 +1710,7 @@ public sealed class WarpKMAgentServer : IDisposable
         if (SystemHelpers.ElevationLocationProblem() is string elevationProblem) issues.Add(elevationProblem);
         string adbPath = SystemHelpers.FindAdbExecutable(out string? adbRefused) ?? "";
         if (adbRefused != null && adbPath.Length == 0)
-            issues.Add($"adb.exe at {adbRefused} is in a user-writable folder, which an elevated WarpKMWin does not run; install Android Platform-Tools under %ProgramFiles%.");
+            issues.Add($"adb.exe at {HomeRelativePath(adbRefused)} is in a user-writable folder, which an elevated WarpKMWin does not run; install Android Platform-Tools under %ProgramFiles%.");
         if (_vm.PortalsConflict) issues.Add("Primary peer and Android peer edge portals overlap on the same screen edge.");
         if (string.IsNullOrWhiteSpace(cfg.Usb4PeerIp) && string.IsNullOrWhiteSpace(cfg.LanPeerIp) && string.IsNullOrWhiteSpace(cfg.TailscalePeerIp))
             issues.Add("No routes configured for primary peer.");
@@ -1744,12 +1744,21 @@ public sealed class WarpKMAgentServer : IDisposable
             mcp_server = new { listening = IsListening, port = Port, sse_clients = _sseClients.Count },
             permissions = new { elevated = _vm.IsElevated, uipi_free = _vm.IsElevated, scheduled_task_installed = SystemHelpers.IsScheduledTaskInstalled() },
             usb4 = new { bridge_up = usb4.BridgeUp, local_ip = usb4.LocalIp ?? "", interface_name = usb4.InterfaceName },
-            config = new { path = WarpConfig.ConfigPath, exists = File.Exists(WarpConfig.ConfigPath), portal_conflict = _vm.PortalsConflict },
+            config = new { path = HomeRelativePath(WarpConfig.ConfigPath), exists = File.Exists(WarpConfig.ConfigPath), portal_conflict = _vm.PortalsConflict },
             peers_reachable = (snap.Active.HasValue ? 1 : 0) + (pxSnap.Active.HasValue ? 1 : 0),
-            adb_executable = adbPath,
+            adb_executable = HomeRelativePath(adbPath),
             issues,
             network_interfaces = ifaces
         };
+    }
+
+    /// <summary>Shows a path under the user profile as ~\..., so diagnostics do not echo the Windows user name (SEC-25).</summary>
+    internal static string HomeRelativePath(string path)
+    {
+        string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile).TrimEnd('\\', '/');
+        if (home.Length == 0 || !path.StartsWith(home, StringComparison.OrdinalIgnoreCase)) return path;
+        if (path.Length == home.Length) return "~";
+        return path[home.Length] is '\\' or '/' ? "~" + path[home.Length..] : path;
     }
 
     private static async Task<List<object>> ProbeAllConfiguredRoutesAsync(WarpConfig cfg, string peerFilter, int samples, int timeoutMs)

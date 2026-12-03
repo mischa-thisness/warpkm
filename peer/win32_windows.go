@@ -350,7 +350,7 @@ var hidToWinKey = map[uint16]winKeySpec{
 	0x50: {0x4B, true, 0x25},  // LeftArrow
 	0x51: {0x50, true, 0x28},  // DownArrow
 	0x52: {0x48, true, 0x26},  // UpArrow
-	// Numpad (Keychron Q12 HE has a full southpaw numpad!)
+	// Numpad (full-size and southpaw keyboards)
 	0x53: {0x45, true, 0x90},  // NumLock
 	0x54: {0x35, true, 0x6F},  // KP /
 	0x55: {0x37, false, 0x6A}, // KP *
@@ -528,7 +528,7 @@ func getClipboardText() string {
 // maxClipboardReadUnits caps how many UTF-16 units getClipboardText reads from CF_UNICODETEXT.
 const maxClipboardReadUnits = 4096
 
-// Win32 Host Mode (when Legion acts as Host -> MacBook as Client)
+// Win32 Host Mode (when PC acts as Host -> Mac as Client)
 // Uses WH_MOUSE_LL + WH_KEYBOARD_LL on a dedicated OS-locked thread.
 var (
 	winHostMu        sync.Mutex

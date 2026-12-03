@@ -129,6 +129,18 @@ def resolve_config_path() -> Path:
     return xdg
 
 
+def display_path(path: Path) -> str:
+    """Path for diagnostics output with the home directory shown as ~, so the OS user name is not echoed."""
+    text = str(path)
+    try:
+        home = str(Path.home())
+    except (KeyError, RuntimeError):
+        return text
+    if home and (text == home or (text.lower().startswith(home.lower()) and text[len(home):len(home) + 1] in ("/", "\\"))):
+        return "~" + text[len(home):]
+    return text
+
+
 def default_config() -> Dict[str, Any]:
     host = socket.gethostname() or "warpkm-host"
     is_mac = platform.system().lower() == "darwin"
@@ -1305,7 +1317,7 @@ class WarpKMStandaloneEngine:
     def build_sanitized_config(self) -> Dict[str, Any]:
         return redact_secrets(copy.deepcopy(load_config()))
 
-    def build_diagnostics(self, include_interfaces: bool = True) -> Dict[str, Any]:
+    def build_diagnostics(self, include_interfaces: bool = False) -> Dict[str, Any]:
         cfg = load_config()
         cfg_path = resolve_config_path()
         udp_in_use = False
@@ -1357,7 +1369,7 @@ class WarpKMStandaloneEngine:
             "uhid_available": Path("/dev/uhid").exists(),
             "adb_found": bool(shutil.which("adb")),
             "config": {
-                "path": str(cfg_path),
+                "path": display_path(cfg_path),
                 "exists": cfg_path.exists(),
                 "readable": cfg_problem is None,
                 "portal_conflict": self._portal_overlaps(cfg),
@@ -1639,7 +1651,7 @@ class WarpKMStandaloneEngine:
             return self._execute_send_input(cfg, args)
 
         if name == "warp_diagnostics":
-            return True, self.build_diagnostics(bool_arg(args, "include_network_interfaces", True))
+            return True, self.build_diagnostics(bool_arg(args, "include_network_interfaces", False))
 
         return False, {"ok": False, "error": "unknown_tool", "tool": name}
 
@@ -2240,7 +2252,7 @@ def make_http_handler(engine: WarpKMStandaloneEngine):
                 self._send_json(200, engine.build_sanitized_config())
                 return
             if route == "api/v1/diagnostics":
-                self._send_json(200, engine.build_diagnostics(True))
+                self._send_json(200, engine.build_diagnostics(False))
                 return
             if route == "api/v1/events":
                 q = engine.subscribe_sse()
@@ -2835,6 +2847,14 @@ def run_self_test() -> int:
                 and tmp_cfg.read_text(encoding="utf-8") == broken_text
                 and diag_broken["config"]["readable"] is False and not diag_broken["ok"],
                 (r_broken, diag_broken.get("config")),
+            )
+            sample_cfg = Path.home() / "cfgdir" / "config.json"
+            check(
+                "diagnostics hide the home directory and omit local addresses unless asked (SEC-25)",
+                display_path(sample_cfg) == os.path.join("~", "cfgdir", "config.json")
+                and display_path(Path("/opt/warpkm/config.json")) == str(Path("/opt/warpkm/config.json"))
+                and diag_broken["local_ipv4_addresses"] == [],
+                (display_path(sample_cfg), diag_broken.get("local_ipv4_addresses")),
             )
             tmp_cfg.write_text(json.dumps(saved, indent=2), encoding="utf-8")
 

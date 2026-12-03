@@ -7,7 +7,7 @@ Contributions, bug reports, latency optimizations, and platform improvements are
 Before submitting a pull request, please verify:
 
 1. **Zero Personal Data (Zero-PII):**
-   - Never commit personal hostnames, private LAN/Tailscale IPs, device serials, emails, local home paths, or tokens.
+   - Never commit personal hostnames, private LAN/Tailscale IPs, device serials, emails, local home paths, or tokens, and do not name the exact models of your own devices in code, UI or docs (say "Mac", "PC", "Android phone", "keyboard"). `tools/dev.py check --only repo` rejects the common ones.
    - Use RFC 5737 / RFC 6598 documentation addresses (`192.168.1.20`, `100.64.0.20`) and generic node names (`studio-mac`, `desk-pc`, `phone-peer`) in examples and docs.
 2. **Preserve `WKM1` Wire Compatibility:**
    - [`spec/wkm1.md`](spec/wkm1.md) is the wire protocol; `spec/wkm1-vectors.json` holds its byte-exact test vectors. Change the spec first, then `tools/wkm1_vectors.py`, run `python3 tools/wkm1_vectors.py --write`, and make every implementation pass again: macOS (`Protocol.swift` / `UDPEngine.swift`, `SpecVectorTests.swift`), Windows (`WkmProtocol.cs` / `UdpEngine.cs`, `windows/WarpKMWin.Tests/SpecVectorTests.cs`), Go (`peer/protocol.go` / `peer/main.go`, `spec_vectors_test.go`), and Python (`mcp/warpkm_mcp.py --self-test`). Never edit the vectors file by hand; `tools/dev.py check` rejects it.

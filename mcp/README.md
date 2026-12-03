@@ -97,7 +97,7 @@ The normative API is [`spec/mcp.md`](../spec/mcp.md) with the tool contract in `
 | `warp_preferences` | No | Yes | `get` (secrets redacted) or `set` role, transport, polling Hz, sensitivity, barrier ms, hotkeys, scroll direction; the two safety flags can only be set to `false` here (`file_only_setting` otherwise) |
 | `warp_probe_routes` | No (sends UDP probes) | No | Actively measures live `WKM1 MsgPing`/`MsgPong` UDP latency across USB4, LAN, and Tailscale routes and ranks optimal route |
 | `warp_send_input` | No | **Yes (Opt-In)** | Strictly gated by `agent_allow_input_injection: true` (default `false`) AND `confirm: true` — emits synthetic `WKM1` key chords/text/mouse |
-| `warp_diagnostics` | Yes | No | Checks UDP `:48890` bind, USB4 bridge, Accessibility/UIPI/UHID permissions, portal overlaps, and config health |
+| `warp_diagnostics` | Yes | No | Checks UDP `:48890` bind, USB4 bridge, Accessibility/UIPI/UHID permissions, portal overlaps, and config health. Paths under your home folder are shown as `~`; local interface addresses only with `include_network_interfaces=true` |
 
 ### 4 Live Resources (`resources/read`)
 - `warpkm://status` — Live unified KVM state JSON

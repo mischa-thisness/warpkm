@@ -812,7 +812,7 @@ final class WarpKMAgentServer: @unchecked Sendable {
             if routeKey == "api/v1/peers" { return jsonResp(200, buildPeersSnapshot(includeOffline: true)) }
             if routeKey == "api/v1/topology" { return jsonResp(200, buildTopologySnapshot()) }
             if routeKey == "api/v1/config" { return jsonResp(200, buildSanitizedConfig()) }
-            if routeKey == "api/v1/diagnostics" { return jsonResp(200, buildDiagnosticsSnapshot(includeInterfaces: true)) }
+            if routeKey == "api/v1/diagnostics" { return jsonResp(200, buildDiagnosticsSnapshot(includeInterfaces: false)) }
         }
 
         if method == "POST" {
@@ -1156,7 +1156,7 @@ final class WarpKMAgentServer: @unchecked Sendable {
             return executeSendInput(args: args)
 
         case "warp_diagnostics":
-            let includeIfaces = (args["include_network_interfaces"] as? Bool) ?? true
+            let includeIfaces = (args["include_network_interfaces"] as? Bool) ?? false
             return (true, buildDiagnosticsSnapshot(includeInterfaces: includeIfaces))
 
         default:
@@ -1495,7 +1495,7 @@ final class WarpKMAgentServer: @unchecked Sendable {
                 "mcp_server": ["listening": self.isListening, "port": Int(self.port)],
                 "permissions": ["accessibility_trusted": model.hasAccessibility, "launch_agent_installed": model.startAtLogin],
                 "usb4": ["bridge_up": model.usb4Status.bridgeUp, "local_ip": model.usb4Status.localIP ?? "", "interface": model.usb4Status.interfaceName],
-                "config": ["path": Self.configPath(), "exists": FileManager.default.fileExists(atPath: Self.configPath()), "readable": configProblem == nil, "portal_conflict": model.portalsConflict],
+                "config": ["path": (Self.configPath() as NSString).abbreviatingWithTildeInPath, "exists": FileManager.default.fileExists(atPath: Self.configPath()), "readable": configProblem == nil, "portal_conflict": model.portalsConflict],
                 "peers_reachable": (model.activeTransport != nil ? 1 : 0) + (model.pixelActiveTransport != nil ? 1 : 0),
                 "issues": issues,
                 "network_interfaces": ifaces

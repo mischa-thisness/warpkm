@@ -983,7 +983,7 @@ public sealed class UdpEngine : IDisposable
             }
         }
 
-        // 1. Outbound HELLO beacons to MacBook & Pixel IPs
+        // 1. Outbound HELLO beacons to Mac & Pixel IPs
         byte macFlags = PrimaryHelloFlags();
         Span<byte> hello = stackalloc byte[32];
         foreach (var (tag, ipStr) in cfg)
@@ -1018,7 +1018,7 @@ public sealed class UdpEngine : IDisposable
             }
         }
 
-        // 2. Lightweight PING to alive MacBook & Pixel paths for live RTT
+        // 2. Lightweight PING to alive Mac & Pixel paths for live RTT
         if (shouldPing)
         {
             Span<byte> ping = stackalloc byte[32];

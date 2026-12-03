@@ -325,6 +325,13 @@ HYGIENE_PATTERNS = (
     r"\bsk-(?:ant-|proj-)[A-Za-z0-9_-]{20,}",
     r"AIza[0-9A-Za-z_-]{35}",
     r"tskey-[a-z]+-[A-Za-z0-9-]{8,}",
+    # Exact models of a contributor's own hardware fingerprint them (SEC-25): use generic labels
+    # such as "Mac", "PC", "Android phone" or "keyboard" in code, UI and docs.
+    r"\bPixel \d+ Pro\b",
+    r"\bKeychron Q\d+\b",
+    r"\bUltra-Link 8K\b",
+    r"\bLegion (?:Pro|Slim|Go|\d)",
+    r"\bMacBook (?:Pro|Air) \d",
 )
 HYGIENE_RE = re.compile("|".join(HYGIENE_PATTERNS), re.I)
 BINARY_SUFFIXES = (".png", ".ico", ".icns", ".exe", ".dll", ".pdb")
@@ -404,11 +411,11 @@ def repo_check() -> None:
         print("  note: bash not found, skipping the macos/build.sh syntax check")
 
     files = repo_files()
-    print(f"  hygiene scan: personal paths, tailnet hostnames, private keys and tokens in {len(files)} files")
+    print(f"  hygiene scan: personal paths, tailnet hostnames, device models, private keys and tokens in {len(files)} files")
     hits = scan_hygiene(files)
     if hits:
         print("\n".join("    " + h for h in hits))
-        raise Failed(f"{len(hits)} personal path, tailnet or credential leak(s) found")
+        raise Failed(f"{len(hits)} personal path, tailnet, device model or credential leak(s) found")
 
 
 # --------------------------------------------------------------------------- driver

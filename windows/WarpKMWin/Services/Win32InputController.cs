@@ -5,12 +5,12 @@ namespace WarpKMWin.Services;
 
 /// <summary>
 /// Full multi-peer bidirectional native Win32 input controller (1:1 parity with macOS InputController):
-/// - Host mode (Legion -> MacBook or Pixel 10 Pro XL): Win32 Raw Input (WM_INPUT / RIDEV_INPUTSINK)
+/// - Host mode (PC -> Mac or Android phone): Win32 Raw Input (WM_INPUT / RIDEV_INPUTSINK)
 ///   + WH_MOUSE_LL + WH_KEYBOARD_LL on dedicated STA thread, millimeter-accurate EdgePortal bezel
 ///   crossing/return mapping across multi-monitor setups, on-demand delta coalescing (zero idle wakeups),
 ///   customizable modifier + mouse side-button bindings (1:1 standard HID for Pixel Android),
 ///   passive Live Input Inspector, Ctrl+Alt+Win+Esc hardware panic unlock, clipboard push, 2.5s auto-release.
-/// - Client mode (MacBook -> Legion): SendInput verbatim 1:1 injection with portal-aware entry/return,
+/// - Client mode (Mac -> PC): SendInput verbatim 1:1 injection with portal-aware entry/return,
 ///   sub-pixel sensitivity remainder accumulation, and hybrid real + virtual cursor tracking.
 /// - Dual mode: both directions active seamlessly alongside simultaneous Pixel UHID control!
 /// </summary>
@@ -40,7 +40,7 @@ public sealed class Win32InputController : IDisposable
     private List<HostDisplayMetrics> _cachedDisplays = new() { HostDisplayMetrics.Fallback };
     private ulong _lastBoundsRefreshNs;
 
-    // Host capture state (Legion controlling MacBook or Pixel)
+    // Host capture state (PC controlling Mac or Pixel)
     private bool _controllingRemote;
     private RemoteTarget _activeRemoteTarget = RemoteTarget.Mac;
     private CrossingEdge _activeRemoteEdge = CrossingEdge.Right;
@@ -67,7 +67,7 @@ public sealed class Win32InputController : IDisposable
     private bool _flushScheduled;
     private System.Threading.Timer? _oneShotFlushTimer;
 
-    // Client injection state (Legion receiving from MacBook)
+    // Client injection state (PC receiving from Mac)
     private bool _clientControlled;
     private CrossingEdge _clientReturnEdge = CrossingEdge.Right;
     private int _clientEdgePushAccum;
@@ -198,7 +198,7 @@ public sealed class Win32InputController : IDisposable
         {
             if (!_controllingRemote || !_awaitingEnterAck || _enterGeneration != generation || _activeRemoteTarget != target) return;
         }
-        SystemHelpers.Log($"[host] {target.Label()} did not acknowledge ENTER — releasing to Legion");
+        SystemHelpers.Log($"[host] {target.Label()} did not acknowledge ENTER — releasing to this PC");
         _udp.MarkNotAccepting(target);
         ReleaseFromRemote(target, normPos, bypassBounceGuard: true, "unacknowledged ENTER");
     }
@@ -560,7 +560,7 @@ public sealed class Win32InputController : IDisposable
             var sinceRx = _udp.TimeSinceLastPeerRx(ctrlTarget);
             if (!_udp.IsPeerAlive(ctrlTarget) || sinceRx.TotalMilliseconds > 2500)
             {
-                SystemHelpers.Log($"[safety] {ctrlTarget.Label()} heartbeat timeout while controlling — auto-releasing to Legion");
+                SystemHelpers.Log($"[safety] {ctrlTarget.Label()} heartbeat timeout while controlling — auto-releasing to this PC");
                 ForceReleaseToLocal();
             }
             else if (now - Volatile.Read(ref _lastHookRearmNs) >= 500_000_000UL)
@@ -586,7 +586,7 @@ public sealed class Win32InputController : IDisposable
         }
     }
 
-    // MARK: - Host Mode (Legion -> MacBook or Pixel)
+    // MARK: - Host Mode (PC -> Mac or Pixel)
 
     private void EnterRemote(RemoteTarget target, CrossingEdge edge, ushort normPos)
     {
@@ -678,7 +678,7 @@ public sealed class Win32InputController : IDisposable
         var d = OuterDisplayMetrics(hostEdge);
         double hostFrac = portal.RemoteToHostFrac(normPos);
         var (rx, ry) = DisplayEdgePoint(d, hostEdge, hostFrac, 20);
-        SystemHelpers.Log($"[host] {reason} from {fromTarget.Label()} back to Legion pos=({rx},{ry}) frac={hostFrac:0.00}");
+        SystemHelpers.Log($"[host] {reason} from {fromTarget.Label()} back to this PC pos=({rx},{ry}) frac={hostFrac:0.00}");
         ForceReleaseToLocal((rx, ry));
     }
 
@@ -960,7 +960,7 @@ public sealed class Win32InputController : IDisposable
         if (dx == 0 && dy == 0) return;
 
         // Keep true uncoalesced Raw on USB4/TB4 wired links; over Wi-Fi/Tailscale, coalesce
-        // 8K mouse reports (500Hz MacBook / 250Hz Pixel) to eliminate A-MPDU burst jitter & UHID stalls.
+        // 8K mouse reports (500Hz Mac / 250Hz Pixel) to eliminate A-MPDU burst jitter & UHID stalls.
         int effectiveHz;
         if (rateHz <= 0)
         {
@@ -1473,7 +1473,7 @@ public sealed class Win32InputController : IDisposable
                     }
 
                     // Pixel (Android) expects standard 1:1 PC/Android HID (Ctrl=Ctrl, Alt=Alt, Win=Meta);
-                    // MacBook uses user's customizable Win -> Mac bindings.
+                    // Mac uses user's customizable Win -> Mac bindings.
                     // Suppress Windows key-repeat floods on held modifiers/CapsLock so macOS receives
                     // clean single press/release transitions (required for hold/double-tap hotkeys like Hex).
                     if (activeTarget == RemoteTarget.Pixel)
@@ -1499,7 +1499,7 @@ public sealed class Win32InputController : IDisposable
         return CallNextHookEx(IntPtr.Zero, nCode, wParam, lParam);
     }
 
-    // MARK: - Client Mode (MacBook -> Legion)
+    // MARK: - Client Mode (Mac -> PC)
 
     private void HandleClientEnter(CrossingEdge hostEdge, ushort normPos)
     {
@@ -1774,7 +1774,7 @@ public sealed class Win32InputController : IDisposable
             ReleaseAllInjected();
             if (syncClip) PushLocalClipboardAsync(RemoteTarget.Mac);
             _udp.SendLeave(RemoteTarget.Mac, rEdge, norm);
-            SystemHelpers.Log($"[client] LEAVE back to MacBook edge={rEdge} norm={norm} virtual={useVirtual}");
+            SystemHelpers.Log($"[client] LEAVE back to Mac edge={rEdge} norm={norm} virtual={useVirtual}");
             ControlledByRemoteChanged?.Invoke(false);
         }
     }

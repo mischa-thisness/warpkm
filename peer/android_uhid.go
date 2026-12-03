@@ -186,7 +186,7 @@ var (
 
 	boundsMu          sync.Mutex
 	cachedBounds      = ScreenBounds{0, 0, 1080, 2404}
-	cachedCursorScale = 1.219 // Pixel 10 Pro XL default: 390 dpi / 320.0 (auto-parsed from dumpsys input)
+	cachedCursorScale = 1.219 // Android default: 390 dpi / 320.0 (auto-parsed from dumpsys input)
 	lastParkedAt      time.Time
 
 	wheelAccumV float64

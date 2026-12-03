@@ -112,7 +112,7 @@ For **VS Code** (`.vscode/mcp.json`), use:
 | `warp_preferences` | No | `get` (secrets redacted) or `set` role, transport, polling Hz, sensitivity, edge barrier ms, hotkeys; guardrail flags can only be turned off here, never on |
 | `warp_probe_routes` | No (sends UDP) | Live `WKM1 MsgPing`/`MsgPong` UDP latency probe across USB4, LAN, and Tailscale routes with optimal route ranking |
 | `warp_send_input` | No *(Opt-In)* | Strictly gated by `agent_allow_input_injection: true` + `confirm: true` — emits synthetic `WKM1` key chords/text/mouse |
-| `warp_diagnostics` | Yes | Checks UDP `:48890` socket bind, USB4 interface, Accessibility/UIPI/UHID readiness, portal overlaps, config validity |
+| `warp_diagnostics` | Yes | Checks UDP `:48890` socket bind, USB4 interface, Accessibility/UIPI/UHID readiness, portal overlaps, config validity. Paths under your home folder are shown as `~`; local interface addresses only with `include_network_interfaces=true` |
 
 - **4 Live Resources (`resources/read`):** `warpkm://status`, `warpkm://peers`, `warpkm://topology`, `warpkm://config` *(secret tokens automatically redacted)*.
 - **3 Built-In Prompts (`prompts/get`):** `optimize-kvm-routing`, `configure-three-node-desk`, `diagnose-kvm-latency`.

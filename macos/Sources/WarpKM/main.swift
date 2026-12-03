@@ -216,7 +216,7 @@ final class WarpKMAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegat
             newTip = "WarpKM · \(model.activeRemoteTarget.activeBadge)\(rttStr)"
         } else if model.controlledByRemote {
             let rttStr = info?.lastRttMs.map { String(format: " · %.1f ms", $0) } ?? ""
-            newTip = "WarpKM · FROM LEGION\(rttStr)"
+            newTip = "WarpKM · FROM PC\(rttStr)"
         } else if let info = info, alive {
             let rttStr = info.lastRttMs.map { String(format: " · %.1f ms", $0) } ?? ""
             let pxSuffix = (pxAlive && pxInfo != nil) ? " + Pixel (\(pxInfo!.tag.shortBadge))" : ""
@@ -225,7 +225,7 @@ final class WarpKMAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegat
             let rttStr = pinfo.lastRttMs.map { String(format: " · %.1f ms", $0) } ?? ""
             newTip = "WarpKM · Pixel \(pinfo.tag.label) (\(pinfo.ip))\(rttStr) · [\(band.label)]"
         } else {
-            newTip = "WarpKM · Offline (waiting for Legion or Pixel)"
+            newTip = "WarpKM · Offline (waiting for the PC or Pixel)"
         }
         if btn.toolTip != newTip {
             btn.toolTip = newTip
@@ -254,7 +254,7 @@ final class WarpKMAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegat
             menu.addItem(makeMenuItem("Open WarpKM", action: #selector(openPopoverFromMenu), keyEquivalent: "w", modifiers: [.control, .option]))
             menu.addItem(.separator())
             menu.addItem(makeMenuItem(model.enabled ? "Pause WarpKM" : "Enable WarpKM", action: #selector(toggleEnabled)))
-            menu.addItem(makeMenuItem("Jump to Legion Now", action: #selector(jumpToLegion), enabled: model.canJumpToLegion))
+            menu.addItem(makeMenuItem("Jump to PC Now", action: #selector(jumpToLegion), enabled: model.canJumpToLegion))
             menu.addItem(makeMenuItem("Jump to Pixel Now", action: #selector(jumpToPixel), enabled: model.canJumpToPixel))
             menu.addItem(makeMenuItem("Start Pixel UHID Peer", action: #selector(startPixelPeer), enabled: !model.pixelDaemonBusy))
             menu.addItem(makeMenuItem("Panic Release Cursor", action: #selector(panicRelease)))
@@ -264,9 +264,9 @@ final class WarpKMAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegat
             roleSubmenu.autoenablesItems = false
             let dualItem = makeMenuItem("Dual (Both Ways)", action: #selector(setRoleDual))
             dualItem.state = (model.role == .dual) ? .on : .off
-            let hostItem = makeMenuItem("MacBook Host → Legion", action: #selector(setRoleMacHost))
+            let hostItem = makeMenuItem("Mac Host → PC", action: #selector(setRoleMacHost))
             hostItem.state = (model.role == .macHost) ? .on : .off
-            let clientItem = makeMenuItem("Legion Host → MacBook", action: #selector(setRoleMacClient))
+            let clientItem = makeMenuItem("PC Host → Mac", action: #selector(setRoleMacClient))
             clientItem.state = (model.role == .macClient) ? .on : .off
             roleSubmenu.addItem(dualItem)
             roleSubmenu.addItem(hostItem)

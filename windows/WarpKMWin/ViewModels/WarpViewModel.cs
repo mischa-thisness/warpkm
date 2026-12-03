@@ -67,7 +67,7 @@ public sealed class WarpViewModel : INotifyPropertyChanged, IDisposable
 
     public Task RunOnUiAsync(Action action) => _dispatcher.InvokeAsync(action).Task;
 
-    // MacBook paths
+    // Mac paths
     private Dictionary<TransportTag, PeerPathInfo> _latestPaths = new();
     private TransportTag? _activeTransport;
     private string _lastBandKey = "";
@@ -458,7 +458,7 @@ public sealed class WarpViewModel : INotifyPropertyChanged, IDisposable
         set { if (_cfg.TailscalePeerIp == value) return; _cfg.TailscalePeerIp = value; SaveAndApply(); OnPropertyChanged(); }
     }
 
-    // MARK: - Pixel 10 Pro XL (Secondary Peer) Properties
+    // MARK: - Android (Secondary Peer) Properties
 
     public bool PixelEnabled
     {
@@ -609,9 +609,9 @@ public sealed class WarpViewModel : INotifyPropertyChanged, IDisposable
     }
 
     public string PortalConflictText =>
-        $"Overlap: Pixel & MacBook share {_cfg.CrossingEdge} with overlapping zones \u2014 slide them apart below or pick another edge.";
+        $"Overlap: Pixel & Mac share {_cfg.CrossingEdge} with overlapping zones \u2014 slide them apart below or pick another edge.";
 
-    public string PlacementTargetMacLabel => $"MacBook \u00b7 {_cfg.CrossingEdge}";
+    public string PlacementTargetMacLabel => $"Mac \u00b7 {_cfg.CrossingEdge}";
     public string PlacementTargetPixelLabel => $"Pixel \u00b7 {_cfg.PixelEdge.Label()}";
 
     public string PlacementZoneText
@@ -829,7 +829,7 @@ public sealed class WarpViewModel : INotifyPropertyChanged, IDisposable
     public bool HasKeychronDevices => _keychronDevices.Count > 0;
     public string ConnectedKeychronText => _keychronDevices.Count > 0
         ? string.Join(" \u00b7 ", _keychronDevices)
-        : "Applies whenever Legion sends keyboard & mouse input to MacBook (Pixel uses 1:1 HID).";
+        : "Applies whenever this PC sends keyboard & mouse input to the Mac (Pixel uses 1:1 HID).";
 
     public int ActivePresetInt
     {
@@ -1012,7 +1012,7 @@ public sealed class WarpViewModel : INotifyPropertyChanged, IDisposable
                 string res = (info.ScreenW > 0 && info.ScreenH > 0) ? $" \u00b7 {info.ScreenW}\u00d7{info.ScreenH}" : "";
                 return $"{info.Tag.ShortBadge()} ({info.Ip}){rtt}{res}";
             }
-            return "Offline \u2014 waiting for MacBook on UDP :48890";
+            return "Offline \u2014 waiting for Mac on UDP :48890";
         }
     }
 
@@ -1051,13 +1051,13 @@ public sealed class WarpViewModel : INotifyPropertyChanged, IDisposable
     public bool ControlledByRemote => _controlledByRemote;
     public bool IsAnyRemoteActive => _controllingRemote || _controlledByRemote;
     public bool CanJumpToMac => _cfg.Enabled && (_cfg.Role == WarpRole.Host || _cfg.Role == WarpRole.Dual) && _activeTransport.HasValue && !IsAnyRemoteActive;
-    public string JumpButtonText => "Jump to MacBook";
+    public string JumpButtonText => "Jump to Mac";
 
     public string RoleHintText => _cfg.Role switch
     {
-        WarpRole.Dual => "Push past your edge to control MacBook or Pixel, or cross from MacBook to control Legion.",
-        WarpRole.Host => "Legion keyboard & mouse cross over to control MacBook & Pixel.",
-        _ => "Listening for input from MacBook as host."
+        WarpRole.Dual => "Push past your edge to control Mac or Pixel, or cross from Mac to control this PC.",
+        WarpRole.Host => "This PC's keyboard & mouse cross over to control Mac & Pixel.",
+        _ => "Listening for input from Mac as host."
     };
 
     public string StatusBadgeText
@@ -1130,7 +1130,7 @@ public sealed class WarpViewModel : INotifyPropertyChanged, IDisposable
             if (_cfg.PixelEnabled && PixelActivePathInfo is { IsAlive: true } pxOnly)
                 return $"{pxOnly.OsName} \u00b7 {pxOnly.Ip} \u00b7 {pxOnly.ScreenW}\u00d7{pxOnly.ScreenH}";
             if (UdpBindError != null) return $"UDP :{Udp.BoundPort} unavailable \u00b7 see warp_diagnostics";
-            return "Waiting for MacBook or Pixel on UDP :48890\u2026";
+            return "Waiting for Mac or Pixel on UDP :48890\u2026";
         }
     }
 
@@ -1214,7 +1214,7 @@ public sealed class WarpViewModel : INotifyPropertyChanged, IDisposable
                 string prtt = pxInfo.LastRttMs.HasValue ? $" \u00b7 {pxInfo.LastRttMs.Value:F1}ms" : "";
                 return $"WarpKM \u00b7 Pixel {pxInfo.Tag.ShortBadge()} ({pxInfo.Ip}){prtt}";
             }
-            return "WarpKM \u00b7 Offline (waiting for MacBook / Pixel)";
+            return "WarpKM \u00b7 Offline (waiting for Mac / Pixel)";
         }
     }
 
@@ -1392,7 +1392,7 @@ public sealed class WarpViewModel : INotifyPropertyChanged, IDisposable
             {
                 Role = remoteRole;
                 CrossingEdge = remoteEdge;
-                SystemHelpers.Log($"[role] Synced from MacBook: role={remoteRole} edge={remoteEdge}");
+                SystemHelpers.Log($"[role] Synced from Mac: role={remoteRole} edge={remoteEdge}");
             }
             finally
             {

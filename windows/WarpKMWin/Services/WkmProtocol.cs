@@ -150,7 +150,7 @@ public static class WkmProto
 
     public static string Label(this RemoteTarget target) => target switch
     {
-        RemoteTarget.Mac => "MacBook",
+        RemoteTarget.Mac => "Mac",
         RemoteTarget.Pixel => "Pixel",
         _ => "Peer"
     };
@@ -225,9 +225,9 @@ public enum TransportPreference
 
 public enum WarpRole
 {
-    Dual,   // Both Legion and MacBook can cross over seamlessly
-    Host,   // Legion Host -> MacBook Client
-    Client  // MacBook Host -> Legion Client
+    Dual,   // Both PC and Mac can cross over seamlessly
+    Host,   // PC Host -> Mac Client
+    Client  // Mac Host -> PC Client
 }
 
 public enum CrossingEdge : byte
@@ -638,7 +638,7 @@ public sealed class PeerPathInfo
 
 public sealed class BenchmarkResult
 {
-    public string TargetLabel { get; init; } = "MacBook";
+    public string TargetLabel { get; init; } = "Mac";
     public string TransportLabel { get; init; } = "";
     public string PeerIp { get; init; } = "";
     public int RateHz { get; init; }

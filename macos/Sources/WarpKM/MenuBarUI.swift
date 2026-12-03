@@ -173,7 +173,7 @@ struct WarpKMPopoverView: View {
         if !model.enabled { return "PAUSED" }
         if model.udpBindError != nil { return "NO UDP" }
         if model.controllingRemote { return model.activeRemoteTarget.activeBadge }
-        if model.controlledByRemote { return "FROM LEGION" }
+        if model.controlledByRemote { return "FROM PC" }
         if let t = model.activeTransport { return t.shortBadge }
         if let pt = model.pixelActiveTransport { return "PX·\(pt.shortBadge)" }
         return "OFFLINE"
@@ -196,7 +196,7 @@ struct WarpKMPopoverView: View {
         if model.udpBindError != nil {
             return "UDP :48890 unavailable · see warp_diagnostics"
         }
-        return "Waiting for Legion or Pixel on UDP :48890…"
+        return "Waiting for PC or Pixel on UDP :48890…"
     }
 
     private func udpBindBanner(_ reason: String) -> some View {
@@ -248,8 +248,8 @@ struct WarpKMPopoverView: View {
 
     private var controlTab: some View {
         VStack(spacing: 10) {
-            // Unified Legion (Windows 11) card — mirrors Pixel's sleek single-card layout
-            sectionCard(title: "Legion (Windows 11)", icon: "laptopcomputer") {
+            // Unified Windows PC card — mirrors Pixel's sleek single-card layout
+            sectionCard(title: "Windows PC", icon: "laptopcomputer") {
                 HStack(spacing: 8) {
                     let lgInfo = model.activePathInfo
                     let lgAlive = lgInfo?.isAlive == true
@@ -265,7 +265,7 @@ struct WarpKMPopoverView: View {
                             .lineLimit(1)
                             .truncationMode(.tail)
                     } else {
-                        Text("Offline — waiting for Legion on UDP :48890")
+                        Text("Offline — waiting for the PC on UDP :48890")
                             .font(.system(size: 11))
                             .foregroundColor(.secondary)
                     }
@@ -316,7 +316,7 @@ struct WarpKMPopoverView: View {
                         Button {
                             model.input.jumpToRemoteNow(target: .legion)
                         } label: {
-                            Label("Jump to Legion", systemImage: "arrow.left.to.line")
+                            Label("Jump to PC", systemImage: "arrow.left.to.line")
                                 .frame(maxWidth: .infinity)
                         }
                         .buttonStyle(.borderedProminent)
@@ -334,7 +334,7 @@ struct WarpKMPopoverView: View {
                     .padding(.top, 2)
                 } else {
                     HStack(spacing: 8) {
-                        Text("Listening for input from Legion as host.")
+                        Text("Listening for input from the PC as host.")
                             .font(.system(size: 10.5))
                             .foregroundColor(.secondary)
                         Spacer()
@@ -350,8 +350,8 @@ struct WarpKMPopoverView: View {
                 }
             }
 
-            // Pixel 10 Pro XL (Android UHID Cursor) card
-            sectionCard(title: "Pixel 10 Pro XL (UHID Cursor)", icon: "iphone.gen3") {
+            // Android (UHID Cursor) card
+            sectionCard(title: "Android (UHID Cursor)", icon: "iphone.gen3") {
                 HStack(spacing: 8) {
                     let pxInfo = model.pixelActivePathInfo
                     let pxAlive = pxInfo?.isAlive == true
@@ -390,7 +390,7 @@ struct WarpKMPopoverView: View {
                 }
 
                 if model.portalsConflict {
-                    Text("Overlap: Pixel & Legion share \(model.crossingEdge.label) with overlapping zones — slide them apart below or pick another edge.")
+                    Text("Overlap: Pixel & PC share \(model.crossingEdge.label) with overlapping zones — slide them apart below or pick another edge.")
                         .font(.system(size: 10))
                         .foregroundColor(.orange)
                         .fixedSize(horizontal: false, vertical: true)
@@ -473,7 +473,7 @@ struct WarpKMPopoverView: View {
                     VStack(alignment: .leading, spacing: 5) {
                         Text("USB-to-USB Setup:")
                             .font(.system(size: 11, weight: .semibold))
-                        Text("1. USB4 / TB4 Cable (~0.2ms): Plug USB4/TB4 cable between MacBook & Legion. Assign 10.99.99.1/30 on Mac Thunderbolt Bridge and 10.99.99.2/30 on Legion USB4 P2P.")
+                        Text("1. USB4 / TB4 Cable (~0.2ms): Plug USB4/TB4 cable between this Mac & the PC. Assign 10.99.99.1/30 on Mac Thunderbolt Bridge and 10.99.99.2/30 on the PC USB4 P2P.")
                             .font(.system(size: 10))
                             .foregroundColor(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -512,9 +512,9 @@ struct WarpKMPopoverView: View {
 
                 DisclosureGroup("Peer Endpoints", isExpanded: $model.uiShowEndpointsEditor) {
                     VStack(spacing: 6) {
-                        endpointRow("Legion USB4 / TB4 IP", text: $model.usb4PeerIP)
-                        endpointRow("Legion LAN IP", text: $model.lanPeerIP)
-                        endpointRow("Legion Tailscale IP", text: $model.tailscalePeerIP)
+                        endpointRow("PC USB4 / TB4 IP", text: $model.usb4PeerIP)
+                        endpointRow("PC LAN IP", text: $model.lanPeerIP)
+                        endpointRow("PC Tailscale IP", text: $model.tailscalePeerIP)
                         Divider().opacity(0.3)
                         endpointRow("Pixel LAN IP", text: $model.pixelLanIP)
                         endpointRow("Pixel Tailscale IP", text: $model.pixelTailscaleIP)
@@ -553,7 +553,7 @@ struct WarpKMPopoverView: View {
             HStack(spacing: 6) {
                 pillSegmentBar(
                     items: [
-                        (RemoteTarget.legion, "Legion · \(model.crossingEdge.label)"),
+                        (RemoteTarget.legion, "PC · \(model.crossingEdge.label)"),
                         (RemoteTarget.pixel, "Pixel · \(model.pixelEdge.label)")
                     ],
                     selection: $model.uiSelectedPlacementTarget,
@@ -785,7 +785,7 @@ struct WarpKMPopoverView: View {
     private var bindingsTab: some View {
         VStack(spacing: 10) {
             // Connected Keychron hardware + Presets
-            sectionCard(title: "Keychron Devices & Presets (Mac → Legion)", icon: "keyboard") {
+            sectionCard(title: "Keychron Devices & Presets (Mac → PC)", icon: "keyboard") {
                 if !model.connectedKeychronDevices.isEmpty {
                     HStack(spacing: 6) {
                         Circle().fill(Color.green).frame(width: 6, height: 6)
@@ -796,7 +796,7 @@ struct WarpKMPopoverView: View {
                             .truncationMode(.tail)
                     }
                 } else {
-                    Text("Applies whenever MacBook sends keyboard & mouse input to Legion.")
+                    Text("Applies whenever Mac sends keyboard & mouse input to the PC.")
                         .font(.system(size: 10.5))
                         .foregroundColor(.secondary)
                 }
@@ -841,7 +841,7 @@ struct WarpKMPopoverView: View {
                 }
 
                 if model.inspectedEvents.isEmpty {
-                    Text("Click Inspect, then press Cmd, Opt, Ctrl, Fn, or your Keychron mouse side buttons to verify what Legion receives.")
+                    Text("Click Inspect, then press Cmd, Opt, Ctrl, Fn, or your Keychron mouse side buttons to verify what the PC receives.")
                         .font(.system(size: 10))
                         .foregroundColor(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -951,7 +951,7 @@ struct WarpKMPopoverView: View {
                         .font(.system(size: 11.5))
                     Spacer()
                     pillSegmentBar(
-                        items: [(RemoteTarget.legion, "Legion"), (RemoteTarget.pixel, "Pixel")],
+                        items: [(RemoteTarget.legion, "PC"), (RemoteTarget.pixel, "Pixel")],
                         selection: $model.benchTarget,
                         tint: model.benchTarget == .pixel ? .cyan : .accentColor
                     )
@@ -1335,11 +1335,11 @@ struct DeskEdgeLayoutView: View {
                 }
                 .position(x: macRect.midX, y: macRect.midY)
 
-                // Legion active bezel seam + draggable proportional display block
+                // PC active bezel seam + draggable proportional display block
                 portalSeam(edge: model.crossingEdge, portal: model.legionPortal, macRect: macRect, color: .accentColor)
                 peerBlock(
                     target: .legion,
-                    title: "Legion",
+                    title: "PC",
                     edge: model.crossingEdge,
                     portal: model.legionPortal,
                     macRect: macRect,

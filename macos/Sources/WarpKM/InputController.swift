@@ -33,7 +33,7 @@ final class InputController {
     private var cachedDisplayMetrics: [HostDisplayMetrics] = [HostDisplayMetrics()]
     private var displayCallbackRegistered: Bool = false
 
-    // Live Host capture state (MacBook controlling Legion or Pixel)
+    // Live Host capture state (Mac controlling PC or Pixel)
     private let cursorShield = CursorShieldController()
     private var hiddenDisplayIDs: [CGDirectDisplayID] = []
     private var controllingRemote: Bool = false
@@ -76,7 +76,7 @@ final class InputController {
     private var flushScheduled: Bool = false
     private let flushQueue = DispatchQueue(label: "dev.warpkm.coalesce", qos: .userInteractive)
 
-    // Client mode state (MacBook receiving input from Legion Host)
+    // Client mode state (Mac receiving input from PC Host)
     private var clientControlled: Bool = false
     private var clientReturnEdge: CrossingEdge = .left
     private var clientEdgeHoverStartNs: UInt64 = 0
@@ -205,7 +205,7 @@ final class InputController {
             forceReleaseToLocal()
         }
         if wasClient {
-            WarpLog.write("Legion host restarted while controlled — releasing injected inputs")
+            WarpLog.write("PC host restarted while controlled — releasing injected inputs")
             handleClientReleaseAll()
         }
     }
@@ -998,7 +998,7 @@ final class InputController {
             return
         }
 
-        // 2. Active capture tap (CREATED DISABLED — only enabled while controlling Legion/Pixel!)
+        // 2. Active capture tap (CREATED DISABLED — only enabled while controlling PC/Pixel!)
         guard let capTap = CGEvent.tapCreate(
             tap: .cghidEventTap,
             place: .headInsertEventTap,
@@ -1399,7 +1399,7 @@ final class InputController {
 
             if dx != 0 || dy != 0 {
                 // Keep true uncoalesced Raw on USB4/TB4 wired links; over Wi-Fi/Tailscale, coalesce
-                // 8K mouse reports (500Hz Legion / 250Hz Pixel) to eliminate A-MPDU burst jitter & UHID stalls.
+                // 8K mouse reports (500Hz PC / 250Hz Pixel) to eliminate A-MPDU burst jitter & UHID stalls.
                 let effectiveHz: Int
                 if rate == .raw {
                     effectiveHz = udp.isActiveControlTargetWired() ? 0 : (ctrlTarget == .pixel ? 250 : 500)
@@ -1590,7 +1590,7 @@ final class InputController {
         }
     }
 
-    // MARK: - Client Mode (MacBook Receiving Input from Legion Host)
+    // MARK: - Client Mode (Mac Receiving Input from PC Host)
 
     private func handleClientEnter(hostEdge: CrossingEdge, normPos: UInt16) {
         let now = monotonicNowNs()

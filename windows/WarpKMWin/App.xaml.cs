@@ -178,7 +178,7 @@ public partial class App : System.Windows.Application
         pauseItem.Click += (_, _) => { if (_vm != null) _vm.Enabled = !_vm.Enabled; };
         menu.Items.Add(pauseItem);
 
-        var jumpMacItem = new WinForms.ToolStripMenuItem("Jump to MacBook Now");
+        var jumpMacItem = new WinForms.ToolStripMenuItem("Jump to Mac Now");
         jumpMacItem.Click += (_, _) => _vm?.JumpToMac();
         menu.Items.Add(jumpMacItem);
 
@@ -199,9 +199,9 @@ public partial class App : System.Windows.Application
         var roleMenu = new WinForms.ToolStripMenuItem("Role");
         var roleDual = new WinForms.ToolStripMenuItem("Dual (Both Ways)");
         roleDual.Click += (_, _) => { if (_vm != null) _vm.Role = WarpRole.Dual; };
-        var roleHost = new WinForms.ToolStripMenuItem("Legion Host \u2192 MacBook");
+        var roleHost = new WinForms.ToolStripMenuItem("PC Host \u2192 Mac");
         roleHost.Click += (_, _) => { if (_vm != null) _vm.Role = WarpRole.Host; };
-        var roleClient = new WinForms.ToolStripMenuItem("MacBook Host \u2192 Legion");
+        var roleClient = new WinForms.ToolStripMenuItem("Mac Host \u2192 PC");
         roleClient.Click += (_, _) => { if (_vm != null) _vm.Role = WarpRole.Client; };
         roleMenu.DropDownItems.AddRange(new WinForms.ToolStripItem[] { roleDual, roleHost, roleClient });
         if (roleMenu.DropDown is WinForms.ToolStripDropDownMenu subDd)

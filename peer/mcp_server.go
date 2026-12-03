@@ -677,7 +677,7 @@ func (s *MCPServer) serveHTTPRequest(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusOK, s.buildSanitizedConfig())
 			return
 		case "api/v1/diagnostics":
-			writeJSON(w, http.StatusOK, s.buildDiagnostics(true))
+			writeJSON(w, http.StatusOK, s.buildDiagnostics(false))
 			return
 		}
 	}
@@ -1210,7 +1210,7 @@ func (s *MCPServer) executeTool(name string, args map[string]any) (bool, map[str
 		return s.executeSendInput(args, cfg)
 
 	case "warp_diagnostics":
-		incIf := getArgBool(args, "include_network_interfaces", true)
+		incIf := getArgBool(args, "include_network_interfaces", false)
 		return true, s.buildDiagnostics(incIf)
 
 	default:
@@ -1773,7 +1773,7 @@ func (s *MCPServer) buildSanitizedConfig() map[string]any {
 
 func (s *MCPServer) buildDiagnostics(includeInterfaces bool) map[string]any {
 	_, statErr := os.Stat(s.cfgPath)
-	configInfo := map[string]any{"path": s.cfgPath, "exists": statErr == nil, "readable": true}
+	configInfo := map[string]any{"path": homeRelativePath(s.cfgPath), "exists": statErr == nil, "readable": true}
 	_, cfgWarn, cfgErr := loadWarpPeerConfigErr(s.cfgPath)
 	if cfgErr != nil {
 		configInfo["readable"] = false
@@ -1819,6 +1819,26 @@ func (s *MCPServer) buildDiagnostics(includeInterfaces bool) map[string]any {
 		"config":             configInfo,
 		"network_interfaces": ifaces,
 	}
+}
+
+// homeRelativePath shows a path under the user's home directory as ~/..., so diagnostics do not
+// echo the OS user name (SEC-25).
+func homeRelativePath(p string) string {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return p
+	}
+	home = strings.TrimRight(home, `/\`)
+	if home == "" || len(p) < len(home) || !strings.EqualFold(p[:len(home)], home) {
+		return p
+	}
+	if len(p) == len(home) {
+		return "~"
+	}
+	if os.IsPathSeparator(p[len(home)]) {
+		return "~" + p[len(home):]
+	}
+	return p
 }
 
 type udpProbeResult struct {
