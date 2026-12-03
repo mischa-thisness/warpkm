@@ -1777,7 +1777,7 @@ func (s *MCPServer) buildDiagnostics(includeInterfaces bool) map[string]any {
 	_, cfgWarn, cfgErr := loadWarpPeerConfigErr(s.cfgPath)
 	if cfgErr != nil {
 		configInfo["readable"] = false
-		configInfo["error"] = cfgErr.Error()
+		configInfo["error"] = strings.ReplaceAll(cfgErr.Error(), s.cfgPath, homeRelativePath(s.cfgPath))
 	}
 	if len(cfgWarn) > 0 {
 		configInfo["warnings"] = cfgWarn

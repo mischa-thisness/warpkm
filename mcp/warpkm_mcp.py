@@ -1332,7 +1332,7 @@ class WarpKMStandaloneEngine:
         issues: List[str] = []
         cfg_problem = config_problem()
         if cfg_problem:
-            issues.append(cfg_problem)
+            issues.append(cfg_problem.replace(str(cfg_path), display_path(cfg_path)))
         if self._portal_overlaps(cfg):
             issues.append("Primary peer and Android peer portals overlap on the same edge.")
         if not any(str(cfg.get(k, "")).strip() for k in ("Usb4PeerIp", "LanPeerIp", "TailscalePeerIp")):

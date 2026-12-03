@@ -1474,7 +1474,9 @@ final class WarpKMAgentServer: @unchecked Sendable {
         let configProblem = Self.configProblem()
         return onMain { model -> [String: Any] in
             var issues: [String] = []
-            if let problem = configProblem { issues.append(problem) }
+            if let problem = configProblem {
+                issues.append(problem.replacingOccurrences(of: Self.configPath(), with: (Self.configPath() as NSString).abbreviatingWithTildeInPath))
+            }
             if !stats.listening { issues.append(bindError.map { "UDP WKM1 socket is not bound: \($0)" } ?? "UDP WKM1 socket is not bound on port 48890.") }
             if !model.hasAccessibility { issues.append("macOS Accessibility permission is not granted for WarpKM.app.") }
             if model.portalsConflict { issues.append("Primary peer and Android peer edge portals overlap on the same screen edge.") }

@@ -1714,7 +1714,8 @@ public sealed class WarpKMAgentServer : IDisposable
         if (_vm.PortalsConflict) issues.Add("Primary peer and Android peer edge portals overlap on the same screen edge.");
         if (string.IsNullOrWhiteSpace(cfg.Usb4PeerIp) && string.IsNullOrWhiteSpace(cfg.LanPeerIp) && string.IsNullOrWhiteSpace(cfg.TailscalePeerIp))
             issues.Add("No routes configured for primary peer.");
-        if (WarpConfig.ConfigProblem is string configProblem) issues.Add(configProblem);
+        if (WarpConfig.ConfigProblem is string configProblem)
+            issues.Add(configProblem.Replace(WarpConfig.ConfigPath, HomeRelativePath(WarpConfig.ConfigPath), StringComparison.OrdinalIgnoreCase));
 
         var ifaces = new List<object>();
         if (includeInterfaces)
