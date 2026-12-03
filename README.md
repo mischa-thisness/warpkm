@@ -309,7 +309,7 @@ All components (`WarpKMWin`, `WarpKM.app`, `warpkm-peer`, and `mcp/warpkm_mcp.py
 - `WARPKM_CONFIG_PATH`: Override config file path (used for custom installs and isolated tests).
 - `WARPKM_LOG_PATH`: Override the `WarpKMWin` log file (default `~/.warpkm/warpkm-win.log`; the .NET tests point it at a temporary folder).
 - `WARPKM_MCP_PORT`: Override embedded HTTP MCP/REST/SSE port (default `18433`).
-- `WARPKM_MCP_TOKEN`: Optional Bearer token for remote LAN/Tailscale MCP access.
+- `WARPKM_MCP_TOKEN`: Optional Bearer token (overrides `agent_remote_token`). Once set, every caller of the MCP/REST API, loopback included, must send it; it is also what allows a remote LAN/Tailscale bind.
 - `WARPKM_MCP_HOST`: Optional bind address (a non-loopback bind is refused unless the Bearer token is at least 32 characters; the API is plain HTTP, so prefer a Tailscale address or an SSH tunnel).
 - `WARPKM_URL`: Target HTTP MCP base URL for stdio proxies (default `http://127.0.0.1:18433`).
 - `WARPKM_TOKEN_HOSTS`: Comma-separated non-loopback hosts the stdio proxies may send the token to; a `WARPKM_URL` on any other host gets no token.
