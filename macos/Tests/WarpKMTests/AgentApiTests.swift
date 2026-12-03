@@ -92,4 +92,14 @@ final class AgentApiTests: XCTestCase {
         XCTAssertEqual(tv.tv_sec, 2)
         XCTAssertEqual(tv.tv_usec, 500_000)
     }
+
+    func testConnectionLimitAnswerIsAWellFormed503() throws {
+        let text = try XCTUnwrap(String(data: WarpKMAgentServer.tooManyConnectionsResponse, encoding: .utf8))
+        XCTAssertTrue(text.hasPrefix("HTTP/1.1 503 "))
+        let parts = text.components(separatedBy: "\r\n\r\n")
+        XCTAssertEqual(parts.count, 2)
+        XCTAssertTrue(parts[0].contains("Content-Length: \(parts[1].utf8.count)\r\n"))
+        XCTAssertTrue(parts[1].contains("\"too_many_connections\""))
+        XCTAssertGreaterThan(WarpKMAgentServer.maxConnections, WarpKMAgentServer.maxSseClients)
+    }
 }

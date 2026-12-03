@@ -33,6 +33,14 @@ final class WarpKMAgentServer: @unchecked Sendable {
     static let ssePingSeconds = 20
     private static let ssePing = Data(": ping\n\n".utf8)
     private static let timestampFormatter = ISO8601DateFormatter()
+    // Connection limits (spec/mcp.md section 2 rule 9): at most maxConnections sockets open,
+    // event streams included; a request has requestReadTimeout in total to arrive and each
+    // response write gets responseWriteTimeout.
+    static let maxConnections = 48
+    static let requestReadTimeout: TimeInterval = 10
+    static let responseWriteTimeout: TimeInterval = 10
+    private let connLock = NSLock()
+    private var openConnections = 0
     private var listenFD: Int32 = -1
     private var running: Bool = false
     private(set) var port: UInt16 = 18433
@@ -477,6 +485,7 @@ final class WarpKMAgentServer: @unchecked Sendable {
     }
 
     private func acceptLoop() {
+        var backoffMs: UInt32 = 0
         while running && listenFD >= 0 {
             var cli = sockaddr_in()
             var cliLen = socklen_t(MemoryLayout<sockaddr_in>.size)
@@ -485,14 +494,54 @@ final class WarpKMAgentServer: @unchecked Sendable {
                     Darwin.accept(listenFD, $0, &cliLen)
                 }
             }
-            if cfd < 0 { continue }
+            if cfd < 0 {
+                let err = errno
+                if !running || err == EBADF || err == EINVAL || err == ENOTSOCK { break }
+                if err == EINTR || err == ECONNABORTED { continue }
+                // EMFILE, ENFILE, ENOBUFS, ENOMEM: wait for resources instead of spinning a core.
+                if backoffMs == 0 { WarpLog.write("[mcp] accept() failed errno=\(err); backing off") }
+                backoffMs = min(1000, max(10, backoffMs * 2))
+                usleep(backoffMs * 1000)
+                continue
+            }
+            backoffMs = 0
+            var noSigPipe: Int32 = 1
+            setsockopt(cfd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
+            guard acquireConnectionSlot() else {
+                // Answer at once and close; never queue work for a client over the limit.
+                _ = Self.tooManyConnectionsResponse.withUnsafeBytes { Darwin.send(cfd, $0.baseAddress, $0.count, MSG_DONTWAIT) }
+                Darwin.close(cfd)
+                continue
+            }
             var addrCopy = cli.sin_addr
             var ipBuf = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
             let remoteIP = inet_ntop(AF_INET, &addrCopy, &ipBuf, socklen_t(INET_ADDRSTRLEN)).map { String(cString: $0) } ?? ""
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-                self?.handleClient(cfd, remoteIP: remoteIP)
+                guard let self = self else { Darwin.close(cfd); return }
+                self.handleClient(cfd, remoteIP: remoteIP)
             }
         }
+    }
+
+    static let tooManyConnectionsResponse: Data = {
+        let body = "{\"ok\":false,\"error\":\"too_many_connections\"}"
+        return Data(("HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nCache-Control: no-store\r\nRetry-After: 1\r\n" +
+            "Content-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n" + body).utf8)
+    }()
+
+    private func acquireConnectionSlot() -> Bool {
+        connLock.lock(); defer { connLock.unlock() }
+        guard openConnections < Self.maxConnections else { return false }
+        openConnections += 1
+        return true
+    }
+
+    /// Closes an accepted connection and frees its slot; called exactly once per accepted fd.
+    private func closeConnection(_ fd: Int32) {
+        Darwin.close(fd)
+        connLock.lock()
+        openConnections = max(0, openConnections - 1)
+        connLock.unlock()
     }
 
     private func sendAll(_ fd: Int32, _ data: Data) -> Bool {
@@ -580,11 +629,11 @@ final class WarpKMAgentServer: @unchecked Sendable {
     private func handleClient(_ fd: Int32, remoteIP: String) {
         // One owner closes fd: this function, unless it hands an event stream to sseQueue.
         var ownsFD = true
-        defer { if ownsFD { Darwin.close(fd) } }
-        var noSigPipe: Int32 = 1
-        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
-        var tv = timeval(tv_sec: 10, tv_usec: 0)
-        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+        defer { if ownsFD { closeConnection(fd) } }
+        Self.setSocketTimeout(fd, SO_SNDTIMEO, Self.responseWriteTimeout)
+        // requestReadTimeout bounds the whole request, not each recv, so a client that trickles
+        // a byte at a time cannot hold the connection open.
+        let readDeadline = Date().addingTimeInterval(Self.requestReadTimeout)
 
         let maxRequestBytes = 262_144
         let sep = Data([0x0D, 0x0A, 0x0D, 0x0A])
@@ -594,7 +643,11 @@ final class WarpKMAgentServer: @unchecked Sendable {
         var contentLength = 0
 
         while rawReq.count < maxRequestBytes {
+            let remaining = readDeadline.timeIntervalSinceNow
+            if remaining <= 0 { break }
+            Self.setSocketTimeout(fd, SO_RCVTIMEO, remaining)
             let n = Darwin.recv(fd, &chunk, chunk.count, 0)
+            if n < 0 && errno == EINTR { continue }
             if n <= 0 { break }
             rawReq.append(contentsOf: chunk[0..<n])
             if headerEndOffset == nil, let range = rawReq.range(of: sep) {
@@ -674,7 +727,7 @@ final class WarpKMAgentServer: @unchecked Sendable {
                 return
             }
             ownsFD = false
-            handleSseClient(fd, release: { Darwin.close($0) })
+            handleSseClient(fd, release: { self.closeConnection($0) })
             return
         }
 
