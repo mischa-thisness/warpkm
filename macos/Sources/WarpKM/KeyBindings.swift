@@ -254,7 +254,10 @@ struct KeyBindingsConfig: Codable, Equatable {
     var rightCommand: RemoteKeyTarget = .rightCtrl
     var rightOption:  RemoteKeyTarget = .rightAlt
     var rightControl: RemoteKeyTarget = .rightWin
-    var fnGlobe:      RemoteKeyTarget = .leftWin
+    // Fn/Globe is not forwarded by default: macOS emits it around Fn-layer keys
+    // (Fn+Left arrives as Home), so mapping it to Win turned those into Win+Home
+    // and a Globe tap opened Start. Users can still bind it in Key Bindings.
+    var fnGlobe:      RemoteKeyTarget = .disabled
     var capsLock:     RemoteKeyTarget = .capsLock
 
     var mouseMiddle:  MouseButtonAction = .middleClick
@@ -297,7 +300,7 @@ struct KeyBindingsConfig: Codable, Equatable {
                 rightCommand: .rightAlt,
                 rightOption: .contextMenu,
                 rightControl: .rightCtrl,
-                fnGlobe: .leftWin,
+                fnGlobe: .disabled,
                 capsLock: .capsLock,
                 mouseMiddle: .middleClick,
                 mouseSide1: .mouseBack,
@@ -305,6 +308,16 @@ struct KeyBindingsConfig: Codable, Equatable {
                 mouseSide3: .taskView
             )
         }
+    }
+
+    /// Saved bindings from builds before COR-39 stored Fn/Globe -> Left Win as
+    /// part of the Smart and Bottom Row presets. Returns the same preset with
+    /// Fn/Globe disabled when `saved` is exactly such a legacy preset, else nil.
+    static func migratingLegacyFnGlobe(_ saved: KeyBindingsConfig) -> KeyBindingsConfig? {
+        guard saved.fnGlobe == .leftWin, saved.activePreset == nil else { return nil }
+        var migrated = saved
+        migrated.fnGlobe = .disabled
+        return migrated.activePreset == nil ? nil : migrated
     }
 
     func target(for slot: ModifierSlot) -> RemoteKeyTarget {

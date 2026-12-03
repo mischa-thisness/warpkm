@@ -181,6 +181,7 @@ final class AppModel: ObservableObject {
 
     /// Set once the UserDefaults copy of the shared settings has been written to config.json.
     private static let sharedConfigMigratedKey = "sharedConfigMigratedV1"
+    private static let fnGlobeMigratedKey = "fnGlobeDefaultMigratedV1"
 
     init() {
         // config.json is the source of truth for the settings it shares with the other components
@@ -216,12 +217,22 @@ final class AppModel: ObservableObject {
         if let rawData = defaults.data(forKey: "keyBindingsV1"),
            let decoded = try? JSONDecoder().decode(KeyBindingsConfig.self, from: rawData),
            (decoded.leftCommand == .leftCtrl) == initialSwap {
-            self.keyBindings = decoded
+            // One-time move off the old Fn/Globe -> Left Win preset default (COR-39);
+            // a later deliberate choice of Left Win is kept.
+            if !defaults.bool(forKey: Self.fnGlobeMigratedKey),
+               let migrated = KeyBindingsConfig.migratingLegacyFnGlobe(decoded),
+               let encoded = try? JSONEncoder().encode(migrated) {
+                defaults.set(encoded, forKey: "keyBindingsV1")
+                self.keyBindings = migrated
+            } else {
+                self.keyBindings = decoded
+            }
             self.swapCmdCtrl = initialSwap
         } else {
             self.keyBindings = initialSwap ? KeyBindingsConfig.preset(.macToWinSmart) : KeyBindingsConfig.preset(.passthrough)
             self.swapCmdCtrl = initialSwap
         }
+        defaults.set(true, forKey: Self.fnGlobeMigratedKey)
         self.clipboardSync = pick(sharedCfg["ClipboardSync"] as? Bool, defaults.object(forKey: "clipboardSync") as? Bool) ?? true
         self.lockToCurrent = pick(sharedCfg["LockToCurrent"] as? Bool, defaults.object(forKey: "lockToCurrent") as? Bool) ?? false
         self.localName = pick(fileName("LocalName"), defaults.string(forKey: "localName")) ?? Host.current().localizedName ?? "studio-mac"
