@@ -162,10 +162,6 @@ func init() {
 	}
 }
 
-type ScreenBounds struct {
-	X, Y, W, H int32
-}
-
 func platformOSCode() uint8 { return 2 } // Windows
 
 func platformInit() func() {
@@ -534,34 +530,30 @@ var (
 	winHostThreadID  uint32
 )
 
-type hostEventHandler struct {
-	onEnter func(edge uint8, normY uint16)
-	onRel   func(dx, dy int16)
-	onBtn   func(btn uint8, down bool)
-	onWheel func(dx, dy int16)
-	onKey   func(hid uint16, down bool)
-
-	// onRelease runs when the local panic chord ends capture (Windows host mode only).
-	onRelease func()
-	// canEnter reports whether a capture may start now: a configured peer answered recently and
-	// accepts control (COR-2). nil means always (Windows host mode only).
-	canEnter func() bool
-}
-
-var winVKToHID = map[uint32]uint16{}
+// winVKToHID maps a virtual-key code to its HID usage. It is built once, before the first hook
+// thread starts, and only read afterwards: rebuilding it on a second startHostCapture while the
+// hooks read it was a concurrent map write.
+var (
+	winVKToHIDOnce sync.Once
+	winVKToHID     map[uint32]uint16
+)
 
 func initWinVKToHID() {
-	for hid, spec := range hidToWinKey {
-		if spec.vk != 0 {
-			if _, exists := winVKToHID[uint32(spec.vk)]; !exists {
-				winVKToHID[uint32(spec.vk)] = hid
+	winVKToHIDOnce.Do(func() {
+		m := make(map[uint32]uint16, len(hidToWinKey)+3)
+		for hid, spec := range hidToWinKey {
+			if spec.vk != 0 {
+				if _, exists := m[uint32(spec.vk)]; !exists {
+					m[uint32(spec.vk)] = hid
+				}
 			}
 		}
-	}
-	// Standard VK overrides
-	winVKToHID[0x10] = 0xE1 // VK_SHIFT
-	winVKToHID[0x11] = 0xE0 // VK_CONTROL
-	winVKToHID[0x12] = 0xE2 // VK_MENU
+		// Standard VK overrides
+		m[0x10] = 0xE1 // VK_SHIFT
+		m[0x11] = 0xE0 // VK_CONTROL
+		m[0x12] = 0xE2 // VK_MENU
+		winVKToHID = m
+	})
 }
 
 func startHostCapture(edge uint8, cb hostEventHandler) {

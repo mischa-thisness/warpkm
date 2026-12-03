@@ -186,6 +186,8 @@ warpkm/
 │   ├── main.go               # Multi-host UDP peer loop & -mcp-http / -mcp-stdio flags
 │   ├── mcp_server.go         # Embedded Go Streamable HTTP + stdio MCP, REST v1, OpenAPI 3.1, SSE
 │   ├── mcp_server_test.go    # Go MCP/guardrail/UDP probe unit tests
+│   ├── platform.go           # Platform interface (screen, injection, clipboard, host capture)
+│   ├── platform_test.go      # fakePlatform recorder + handlePacket state-machine tests
 │   ├── protocol.go           # 26-byte WKM1 binary codec
 │   ├── protocol_test.go      # Wire protocol unit tests
 │   ├── win32_windows.go      # Headless Win32 peer fallback

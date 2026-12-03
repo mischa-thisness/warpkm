@@ -661,7 +661,7 @@ func (s *MCPServer) executeTool(name string, args map[string]any) (bool, map[str
 				s.agent.mu.Lock()
 				s.agent.controlled = false
 				s.agent.mu.Unlock()
-				releaseAllInjected()
+				s.agent.platform().ReleaseAllInjected()
 			}
 			s.mu.Lock()
 			s.activeNode = "local"
@@ -702,7 +702,7 @@ func (s *MCPServer) executeTool(name string, args map[string]any) (bool, map[str
 			cfg.Enabled = false
 			if s.agent != nil {
 				s.agent.paused.Store(true)
-				releaseAllInjected()
+				s.agent.platform().ReleaseAllInjected()
 			}
 			applied["enabled"] = false
 		case "resume":
@@ -767,18 +767,18 @@ func (s *MCPServer) executeTool(name string, args map[string]any) (bool, map[str
 			action = "get"
 		}
 		if action == "get" {
-			txt := getClipboardText()
+			txt := s.platform().ClipboardText()
 			return true, map[string]any{"ok": true, "action": "get", "clipboard_sync": cfg.ClipboardSync, "text": txt, "length_bytes_utf8": len(txt)}
 		}
 		txt := getArgStr(args, "text")
 		if txt == "" {
-			txt = getClipboardText()
+			txt = s.platform().ClipboardText()
 		}
 		if txt == "" {
 			return false, map[string]any{"ok": false, "error": "empty_clipboard_text"}
 		}
 		if getArgBool(args, "set_local", false) {
-			setClipboardText(txt)
+			s.platform().SetClipboardText(txt)
 		}
 		clipBytes := utf8SafePrefix([]byte(txt), MaxClipboardBytes)
 		sendClip := func(ip string, port int) {
@@ -1417,9 +1417,18 @@ func (s *MCPServer) buildPeers(includeOffline bool) map[string]any {
 	return map[string]any{"ok": true, "count": len(peers), "peers": peers}
 }
 
+// platform is the machine this server reads the screen and clipboard of: the agent's when the
+// server runs inside the daemon, otherwise (stdio mode) this build's.
+func (s *MCPServer) platform() Platform {
+	if s.agent != nil {
+		return s.agent.platform()
+	}
+	return newPlatform()
+}
+
 func (s *MCPServer) buildTopology() map[string]any {
 	cfg := loadWarpPeerConfig(s.cfgPath)
-	b := getScreenBounds()
+	b := s.platform().ScreenBounds()
 	return map[string]any{
 		"ok":         true,
 		"local_name": cfg.LocalName,

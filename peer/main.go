@@ -34,8 +34,11 @@ type Agent struct {
 	rxPackets atomic.Uint64
 	boundPort int
 	paused    atomic.Bool
-	locked    atomic.Bool
+	locked    atomic.Bool // LockToCurrent: host mode starts no new capture while set
 	cfgPath   string
+
+	// plat is the machine this agent injects into and captures from; nil means newPlatform().
+	plat Platform
 
 	// allowedPeers holds the IPv4 addresses of the configured endpoints: WKM1 from any other
 	// source is dropped. replay rejects repeated authenticated (session, seq) pairs. All four
@@ -488,7 +491,7 @@ func (a *Agent) sendLeave(addr *net.UDPAddr, edge uint8, norm uint16) {
 	if !a.clipboardSync.Load() {
 		return
 	}
-	if clip := getClipboardText(); clip != "" && len(clip) <= MaxClipboardBytes {
+	if clip := a.platform().ClipboardText(); clip != "" && len(clip) <= MaxClipboardBytes {
 		a.mu.Lock()
 		changed := clip != a.lastClipSent
 		if changed {
@@ -568,7 +571,7 @@ func (a *Agent) handlePacket(raw []byte, src *net.UDPAddr) {
 				a.controllingSessionID = 0
 				a.hasMouseSeq = false
 				a.mu.Unlock()
-				releaseAllInjected()
+				a.platform().ReleaseAllInjected()
 				a.mu.Lock()
 			}
 		}
@@ -582,7 +585,7 @@ func (a *Agent) handlePacket(raw []byte, src *net.UDPAddr) {
 	switch h.MsgType {
 	case MsgHello:
 		// Reply with HELLO_ACK carrying our current screen dimensions and role
-		b := getScreenBounds()
+		b := a.platform().ScreenBounds()
 		var resp [32]byte
 		tag := TransportLAN
 		if len(data) >= 22 {
@@ -593,7 +596,7 @@ func (a *Agent) handlePacket(raw []byte, src *net.UDPAddr) {
 			Seq:         a.nextSeq(),
 			TimestampNs: uint64(time.Now().UnixNano()),
 			SessionID:   a.sessionID,
-		}, uint8(a.role.Load()), tag, uint16(b.W), uint16(b.H), platformOSCode(), helloFlags(a.acceptsControl()))
+		}, uint8(a.role.Load()), tag, uint16(b.W), uint16(b.H), a.platform().OSCode(), helloFlags(a.acceptsControl()))
 		a.sendTo(src, resp[:n])
 		a.noteTargetFlags(src, h.SessionID, data)
 
@@ -641,10 +644,10 @@ func (a *Agent) handlePacket(raw []byte, src *net.UDPAddr) {
 		}
 		a.mu.Unlock()
 
-		b := getScreenBounds()
-		ex, ey := edgeEntryPoint(b, ourEdge, normPos, platformEntryInset())
-		setCursorPos(ex, ey)
-		rx, ry, posOK := getCursorPos()
+		b := a.platform().ScreenBounds()
+		ex, ey := edgeEntryPoint(b, ourEdge, normPos, a.platform().EntryInset())
+		a.platform().SetCursorPos(ex, ey)
+		rx, ry, posOK := a.platform().CursorPos()
 		if !posOK {
 			rx, ry = ex, ey
 		}
@@ -699,7 +702,7 @@ func (a *Agent) handlePacket(raw []byte, src *net.UDPAddr) {
 			if rejected {
 				log.Printf("[host] %v refused ENTER (not accepting control): input stays here", src)
 			}
-			hostReleaseToLocal(oppositeEdge(remoteEdge), normPos)
+			a.platform().HostReleaseToLocal(oppositeEdge(remoteEdge), normPos)
 		}
 
 	case MsgMouseRel:
@@ -736,11 +739,11 @@ func (a *Agent) handlePacket(raw []byte, src *net.UDPAddr) {
 			return
 		}
 
-		injOK := injectMouseRel(dx, dy)
-		cx, cy, posOK := getCursorPos()
-		b := getScreenBounds()
+		injOK := a.platform().InjectMouseRel(dx, dy)
+		cx, cy, posOK := a.platform().CursorPos()
+		b := a.platform().ScreenBounds()
 		dtSec := now.Sub(prevMoveAt).Seconds()
-		vGain := platformVirtualGain(dx, dy, dtSec)
+		vGain := a.platform().VirtualGain(dx, dy, dtSec)
 
 		// Hybrid real + calibrated virtual cursor tracking
 		a.mu.Lock()
@@ -817,7 +820,7 @@ func (a *Agent) handlePacket(raw []byte, src *net.UDPAddr) {
 		a.mu.Lock()
 		if atEdge {
 			a.edgePushAccum += push
-			if a.edgePushAccum >= platformReturnPush() {
+			if a.edgePushAccum >= a.platform().ReturnPush() {
 				leaveDst := a.controllingPeer
 				if leaveDst == nil {
 					leaveDst = src
@@ -827,8 +830,8 @@ func (a *Agent) handlePacket(raw []byte, src *net.UDPAddr) {
 				a.edgePushAccum = 0
 				a.stuckMoves = 0
 				a.mu.Unlock()
-				releaseAllInjected()
-				onClientLeaveHook()
+				a.platform().ReleaseAllInjected()
+				a.platform().OnClientLeave()
 				a.sendLeave(leaveDst, rEdge, norm)
 				log.Printf("[client] LEAVE back to %v edge=%d norm=%d virtual=%v", src, rEdge, norm, useVirtual)
 				return
@@ -850,7 +853,7 @@ func (a *Agent) handlePacket(raw []byte, src *net.UDPAddr) {
 		if down && !ctrl {
 			return
 		}
-		trackMouseBtn(btn, down)
+		a.platform().TrackMouseBtn(btn, down)
 
 	case MsgMouseWheel:
 		if len(data) < 25 {
@@ -865,7 +868,7 @@ func (a *Agent) handlePacket(raw []byte, src *net.UDPAddr) {
 		dx := int16(binary.LittleEndian.Uint16(data[20:22]))
 		dy := int16(binary.LittleEndian.Uint16(data[22:24]))
 		flags := data[24]
-		injectMouseWheel(dx, dy, flags)
+		a.platform().InjectMouseWheel(dx, dy, flags)
 
 	case MsgKey:
 		if len(data) < 24 {
@@ -879,7 +882,7 @@ func (a *Agent) handlePacket(raw []byte, src *net.UDPAddr) {
 		if down && !ctrl {
 			return
 		}
-		injectKey(hid, down)
+		a.platform().InjectKey(hid, down)
 
 	case MsgReleaseAll:
 		a.mu.Lock()
@@ -892,9 +895,9 @@ func (a *Agent) handlePacket(raw []byte, src *net.UDPAddr) {
 		a.controllingSessionID = 0
 		a.edgePushAccum = 0
 		a.mu.Unlock()
-		releaseAllInjected()
+		a.platform().ReleaseAllInjected()
 		if wasCtrl {
-			onClientLeaveHook()
+			a.platform().OnClientLeave()
 		}
 
 	case MsgClipboardText:
@@ -914,7 +917,7 @@ func (a *Agent) handlePacket(raw []byte, src *net.UDPAddr) {
 				a.noteDrop(src, "CLIPBOARD_TEXT outside a control session with this peer, or too frequent", recvStart)
 				return
 			}
-			setClipboardText(txt)
+			a.platform().SetClipboardText(txt)
 		}
 
 	case MsgRoleSync:
@@ -936,7 +939,7 @@ func (a *Agent) handlePacket(raw []byte, src *net.UDPAddr) {
 				a.mu.Lock()
 				a.controlled = false
 				a.mu.Unlock()
-				releaseAllInjected()
+				a.platform().ReleaseAllInjected()
 				a.enableHostMode(newEdge)
 				log.Printf("[role] Switched to HOST mode (edge=%d)", newEdge)
 			} else if oldRole == RoleHost {
@@ -946,7 +949,7 @@ func (a *Agent) handlePacket(raw []byte, src *net.UDPAddr) {
 				a.hostCapturing = false
 				a.hostAwaitAck = false
 				a.mu.Unlock()
-				stopHostCapture()
+				a.platform().StopHostCapture()
 				if wasCapturing {
 					a.sendReleaseAll(dst)
 				}
@@ -977,10 +980,11 @@ func (a *Agent) sendReleaseAll(dst *net.UDPAddr) {
 	a.sendTo(dst, buf[:])
 }
 
-// hostCanEnter reports whether host mode may start capturing now (COR-2): not paused, not
-// controlled ourselves, and the host target was heard within hostPeerFresh and accepts control.
+// hostCanEnter reports whether host mode may start capturing now (COR-2): not paused, not locked
+// to this machine (LockToCurrent), not controlled ourselves, and the host target was heard within
+// hostPeerFresh and accepts control.
 func (a *Agent) hostCanEnter(now time.Time) bool {
-	if a.paused.Load() {
+	if a.paused.Load() || a.locked.Load() {
 		return false
 	}
 	a.mu.Lock()
@@ -1004,8 +1008,8 @@ func (a *Agent) hostReleaseCapture(reason string) {
 	a.hostAwaitAck = false
 	a.mu.Unlock()
 	log.Printf("[host] %s — input returned to this machine", reason)
-	hostReleaseToLocal(edge, 32768)
-	releaseAllInjected()
+	a.platform().HostReleaseToLocal(edge, 32768)
+	a.platform().ReleaseAllInjected()
 	a.sendReleaseAll(dst)
 }
 
@@ -1037,7 +1041,7 @@ func (a *Agent) enableHostMode(edge uint8) {
 	a.hostEdge = edge
 	a.mu.Unlock()
 	a.hostSafetyOnce.Do(func() { go a.hostSafetyLoop() })
-	startHostCapture(edge, hostEventHandler{
+	a.platform().StartHostCapture(edge, hostEventHandler{
 		canEnter: func() bool { return a.hostCanEnter(time.Now()) },
 		onEnter: func(e uint8, norm uint16) {
 			now := time.Now()
@@ -1054,7 +1058,7 @@ func (a *Agent) enableHostMode(edge uint8) {
 			a.mu.Unlock()
 			if dst == nil {
 				// No peer to send to: never keep the capture the hook just started.
-				hostReleaseToLocal(e, norm)
+				a.platform().HostReleaseToLocal(e, norm)
 				return
 			}
 			var buf [24]byte
@@ -1121,7 +1125,7 @@ func (a *Agent) beaconLoop(stop <-chan struct{}) {
 	defer ticker.Stop()
 
 	sendAll := func() {
-		b := getScreenBounds()
+		b := a.platform().ScreenBounds()
 		var buf [32]byte
 		for _, ep := range a.endpoints {
 			n := encodeHello(buf[:], Header{
@@ -1129,7 +1133,7 @@ func (a *Agent) beaconLoop(stop <-chan struct{}) {
 				Seq:         a.nextSeq(),
 				TimestampNs: uint64(time.Now().UnixNano()),
 				SessionID:   a.sessionID,
-			}, uint8(a.role.Load()), ep.Tag, uint16(b.W), uint16(b.H), platformOSCode(), helloFlags(a.acceptsControl()))
+			}, uint8(a.role.Load()), ep.Tag, uint16(b.W), uint16(b.H), a.platform().OSCode(), helloFlags(a.acceptsControl()))
 			a.sendTo(ep.Addr, buf[:n])
 		}
 	}
@@ -1164,8 +1168,8 @@ func (a *Agent) beaconLoop(stop <-chan struct{}) {
 			a.mu.Unlock()
 			if stuck {
 				log.Println("[safety] Host heartbeat timeout while controlled — releasing all keys/buttons")
-				releaseAllInjected()
-				onClientLeaveHook()
+				a.platform().ReleaseAllInjected()
+				a.platform().OnClientLeave()
 				// Tell the host too, in case only its packets to us are being lost: otherwise it
 				// keeps capturing while we no longer inject anything (COR-8).
 				a.sendLeave(stuckDst, stuckEdge, 32768)
@@ -1183,8 +1187,8 @@ func (a *Agent) beaconLoop(stop <-chan struct{}) {
 				a.mu.Unlock()
 				if wasCtrl {
 					log.Println("[client] paused while controlled — handing control back to the host")
-					releaseAllInjected()
-					onClientLeaveHook()
+					a.platform().ReleaseAllInjected()
+					a.platform().OnClientLeave()
 					a.sendLeave(leaveDst, rEdge, 32768)
 				}
 			}
@@ -1305,8 +1309,10 @@ func main() {
 		endpoints: eps,
 		boundPort: boundPort,
 		cfgPath:   cfgPath,
+		plat:      newPlatform(),
 	}
 	agent.clipboardSync.Store(peerCfg.ClipboardSync)
+	agent.locked.Store(peerCfg.LockToCurrent)
 	if !peerCfg.ClipboardSync {
 		log.Printf("[clipboard] ClipboardSync is off: the clipboard is neither sent nor accepted")
 	}
@@ -1348,7 +1354,7 @@ func main() {
 		agent.role.Store(uint32(RoleClient))
 	}
 
-	b := getScreenBounds()
+	b := agent.platform().ScreenBounds()
 	log.Printf("WarpKM peer started (session=%08x listen=%s screen=%dx%d role=%s endpoints=%d)",
 		agent.sessionID, *listenAddr, b.W, b.H, *roleFlag, len(agent.endpoints))
 
@@ -1377,8 +1383,8 @@ func main() {
 		if mcpSrv != nil {
 			mcpSrv.close()
 		}
-		stopHostCapture()
-		releaseAllInjected()
+		agent.platform().StopHostCapture()
+		agent.platform().ReleaseAllInjected()
 		_ = conn.Close()
 		os.Exit(0)
 	}()

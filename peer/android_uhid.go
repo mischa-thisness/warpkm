@@ -6,7 +6,6 @@ import (
 	"encoding/binary"
 	"log"
 	"math"
-	"os"
 	"os/exec"
 	"regexp"
 	"strconv"
@@ -15,24 +14,6 @@ import (
 	"syscall"
 	"time"
 )
-
-type ScreenBounds struct {
-	X, Y, W, H int32
-}
-
-type hostEventHandler struct {
-	onEnter func(edge uint8, normY uint16)
-	onRel   func(dx, dy int16)
-	onBtn   func(btn uint8, down bool)
-	onWheel func(dx, dy int16)
-	onKey   func(hid uint16, down bool)
-
-	// onRelease runs when the local panic chord ends capture (Windows host mode only).
-	onRelease func()
-	// canEnter reports whether a capture may start now: a configured peer answered recently and
-	// accepts control (COR-2). nil means always (Windows host mode only).
-	canEnter func() bool
-}
 
 // Linux UHID UAPI constants (include/uapi/linux/uhid.h)
 const (
@@ -628,8 +609,3 @@ func startHostCapture(edge uint8, cb hostEventHandler) {
 }
 func stopHostCapture()                              {}
 func hostReleaseToLocal(edge uint8, normPos uint16) {}
-
-func init() {
-	// Keep os import cleanly used for future debug env checks
-	_ = os.Getenv("WARPKM_ANDROID_DEBUG")
-}
