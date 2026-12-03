@@ -9,11 +9,11 @@
 [![Release](https://img.shields.io/github/v/release/mischa-thisness/warpkm?style=flat-square)](https://github.com/mischa-thisness/warpkm/releases)
 [![CI](https://github.com/mischa-thisness/warpkm/actions/workflows/ci.yml/badge.svg)](https://github.com/mischa-thisness/warpkm/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg?style=flat-square)](LICENSE)
-[![Platforms](https://img.shields.io/badge/Platforms-macOS%20%7C%20Windows%2011%20%7C%20Linux%20%7C%20Android%20UHID-222222?style=flat-square)](#quick-start)
+[![Platforms](https://img.shields.io/badge/Platforms-macOS%20%7C%20Windows%2011%20%7C%20Android%20UHID-222222?style=flat-square)](#quick-start)
 [![MCP](https://img.shields.io/badge/MCP-Streamable%20HTTP%20%26%20Stdio-6E56CF?style=flat-square)](#ai-agent--mcp-integration)
 [![Zero Cloud](https://img.shields.io/badge/Cloud-Zero%20Cloud%2026B%20UDP%20WKM1-16A34A?style=flat-square)](#security-model)
 
-Ultra-low-latency cross-platform keyboard & mouse KVM across **macOS (`WarpKM.app`)**, **Windows 11 (`WarpKMWin`)**, **Linux**, and **Android (`/dev/uhid` Go peer)** using a custom **26-byte binary UDP wire protocol (`WKM1`, `UDP :48890`)**, multi-transport auto-failover (**USB4/TB4 Direct** → **LAN** → **Tailscale**), physical millimeter-accurate desk edge portals, and a **native embedded MCP / REST v1 / OpenAPI 3.1 / SSE AI-agent server**.
+Ultra-low-latency cross-platform keyboard & mouse KVM across **macOS (`WarpKM.app`)**, **Windows 11 (`WarpKMWin`)**, and **Android (`/dev/uhid` Go peer)** (Linux builds, but cannot inject input yet; see [Linux status](#linux-status)) using a custom **26-byte binary UDP wire protocol (`WKM1`, `UDP :48890`)**, multi-transport auto-failover (**USB4/TB4 Direct** → **LAN** → **Tailscale**), physical millimeter-accurate desk edge portals, and a **native embedded MCP / REST v1 / OpenAPI 3.1 / SSE AI-agent server**.
 
 [Highlights](#highlights) · [AI Agent & MCP](#ai-agent--mcp-integration) · [Repository Layout](#repository-layout) · [Quick Start](#quick-start) · [Configuration](#configuration-configwarpkmconfigjson) · [Security Model](#security-model) · [Documentation](#documentation)
 
@@ -93,7 +93,7 @@ For **VS Code** (`.vscode/mcp.json`), use:
   ```json
   { "mcpServers": { "warpkm": { "command": "C:\\path\\to\\WarpKMWin.exe", "args": ["--mcp"] } } }
   ```
-- **Linux / Android Termux native Go peer:**
+- **Android Termux / Linux native Go peer (MCP only on Linux, see [Linux status](#linux-status)):**
   ```json
   { "mcpServers": { "warpkm": { "command": "/usr/local/bin/warpkm-peer", "args": ["-mcp-stdio"] } } }
   ```
@@ -182,7 +182,7 @@ warpkm/
 │   ├── scripts/              # warpkm-usb4-autoip.ps1 (configurable USB4/TB4 P2P auto-IP)
 │   ├── WarpKM.sln            # Solution for `dotnet build` / `dotnet test` (app + tests)
 │   └── build.ps1             # Single-command publish & optional \WarpKM-Peer tray restart
-├── peer/                     # Zero-dependency Go peer agent (Android UHID / Linux / headless Windows)
+├── peer/                     # Zero-dependency Go peer agent (Android UHID / headless Windows; Linux build-only)
 │   ├── android_uhid.go       # Android /dev/uhid virtual HID keyboard+mouse daemon
 │   ├── main.go               # Multi-host UDP peer loop & -mcp-http / -mcp-stdio flags
 │   ├── mcp_server.go         # Embedded Go Streamable HTTP + stdio MCP, REST v1, OpenAPI 3.1, SSE
@@ -192,7 +192,7 @@ warpkm/
 │   ├── protocol.go           # 26-byte WKM1 binary codec
 │   ├── protocol_test.go      # Wire protocol unit tests
 │   ├── win32_windows.go      # Headless Win32 peer fallback
-│   ├── stub_other.go         # Linux/other platform hooks
+│   ├── stub_other.go         # Linux/other: no-op injection stub (refuses ENTER)
 │   └── go.mod
 ├── mcp/
 │   ├── warpkm_mcp.py         # Universal zero-dependency Python 3.11+ stdio & --http MCP server
@@ -224,7 +224,7 @@ warpkm/
 |---|---|---|
 | **macOS** | macOS 14+ (Apple Silicon), Xcode Command Line Tools (`swiftc`), Go 1.26+ (only for `--with-peers`) | `adb` (Android UHID daemon bootstrap), USB4/TB4 cable |
 | **Windows 11** | Windows 11 (x64), [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0) to run (not needed for a `build.ps1 -SelfContained` build), .NET 10 SDK to build | Android Platform-Tools (`adb`), USB4/TB4 cable |
-| **Linux / Android** | Go 1.26+ (to cross-compile `warpkm-linux` / `warpkm-android`) | `/dev/uhid` access on Android (via ADB shell) |
+| **Android** (Linux: build-only) | Go 1.26+ (to cross-compile `warpkm-android`, or the experimental `warpkm-linux`) | `/dev/uhid` access on Android (via ADB shell) |
 | **Python MCP Bridge** | Python 3.11+ (stdlib only — zero `pip install`). On macOS the Xcode Command Line Tools `python3` is 3.9: install a current one from python.org or Homebrew | — |
 
 These are the oldest versions CI builds and tests; all were still receiving security fixes when the floor was last raised (.NET 10 LTS, Go 1.26, Python 3.11). Older toolchains may work but are unsupported.
@@ -280,7 +280,7 @@ For day-to-day development, `cd macos && swift build` and `swift test` use `maco
 >
 > Run `./build.sh --help` for all options (`WARPKM_BUILD_DIR`, `WARPKM_INSTALL_DIR`, `WARPKM_CLI_DEST`).
 
-#### Headless Go Peer (Linux / Android / Windows) with Embedded MCP
+#### Headless Go Peer (Windows / Android; Linux build-only) with Embedded MCP
 ```bash
 cd peer
 go build -o warpkm-peer .
@@ -289,6 +289,10 @@ go build -o warpkm-peer .
 The role is fixed at start (`-role client|host`, `-edge`). A peer's `ROLE_SYNC` can switch it only when the daemon is started with `-allow-remote-role` and a `PairingSecret` is set, because host mode installs global input hooks. On Windows, `Ctrl+Alt+Win+Esc` ends host capture locally at any time. Host mode only starts capturing toward a configured peer that was heard within the last 2 s and accepts control, sends `ENTER` three times, and gives input back to Windows (with `RELEASE_ALL` to the peer) when the `ENTER` is refused or not acknowledged within 300 ms, or when the peer has been silent for 2.5 s.
 
 **One WKM1 listener per machine.** Every component holds `UDP 48890` and its MCP port exclusively (no `SO_REUSEADDR`/`SO_REUSEPORT` sharing; `SO_EXCLUSIVEADDRUSE` on Windows), so a second WarpKM program on the same machine gets a bind error instead of silently receiving part of the traffic. Do not run `warpkm-peer` next to `WarpKMWin` or `WarpKM.app` with the same ports: `warpkm-peer` exits with `listen udp ... address already in use`, WarpKMWin keeps running without UDP and shows a tray warning, WarpKM.app shows a banner in the menu-bar popover, and both set their status to `NO UDP` and report the reason in `warp_diagnostics`.
+
+#### Linux status
+
+Linux is **not a supported KVM target yet**. `warpkm-linux` (and `warpkm-peer` built on Linux or macOS) compiles from `peer/stub_other.go`, whose input injection, cursor, screen size, clipboard and host capture are all placeholders: nothing would reach the Linux desktop. So that input never disappears into it, this build refuses every `ENTER` and advertises in its `HELLO` that it does not accept control; the desktop apps and the Go host keep the pointer on their side. The UDP heartbeat, probing and the embedded MCP/REST server work, which is useful for testing. A real evdev/uinput backend is planned.
 
 Without cloning: `go install github.com/mischa-thisness/warpkm/peer@latest` builds the same program into `$(go env GOPATH)/bin`, where Go names the binary `peer` after the module's last path element.
 

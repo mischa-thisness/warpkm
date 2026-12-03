@@ -39,6 +39,10 @@ type Agent struct {
 
 	// plat is the machine this agent injects into and captures from; nil means newPlatform().
 	plat Platform
+	// cannotInject is set at startup when this build has no input injection (the Linux stub,
+	// COR-21): ENTERs are then refused and HELLO says the peer does not accept control, so a host
+	// never crosses into a machine where its input would vanish.
+	cannotInject bool
 
 	// allowedPeers holds the IPv4 addresses of the configured endpoints: WKM1 from any other
 	// source is dropped. replay rejects repeated authenticated (session, seq) pairs. All four
@@ -472,7 +476,7 @@ func (a *Agent) sendThrice(addr *net.UDPAddr, pkt []byte) {
 // acceptsControl reports whether this peer would take an ENTER now (COR-1): not paused and not
 // itself capturing input for another peer in host mode.
 func (a *Agent) acceptsControl() bool {
-	if a.paused.Load() {
+	if a.cannotInject || a.paused.Load() {
 		return false
 	}
 	a.mu.Lock()
@@ -676,10 +680,10 @@ func (a *Agent) handlePacket(raw []byte, src *net.UDPAddr) {
 		a.lastEnterSeq = h.Seq
 		// Paused, or capturing for another peer in host mode: say so instead of dropping the
 		// ENTER silently, which would leave the host capturing into the void (COR-1).
-		if a.paused.Load() || a.hostCapturing {
+		if a.cannotInject || a.paused.Load() || a.hostCapturing {
 			a.mu.Unlock()
 			a.rejectEnter(a.endpointFor(src), ourEdge, normPos)
-			log.Printf("[client] ENTER from %v rejected: not accepting control (paused or in host capture)", src)
+			log.Printf("[client] ENTER from %v rejected: not accepting control (paused, in host capture, or no input injection on this platform)", src)
 			return
 		}
 		if a.controlled && a.returnEdge == ourEdge && time.Since(a.enteredAt) < 120*time.Millisecond {
@@ -1462,6 +1466,10 @@ func main() {
 		boundPort: boundPort,
 		cfgPath:   cfgPath,
 		plat:      newPlatform(),
+	}
+	agent.cannotInject = !platformCanInject()
+	if agent.cannotInject {
+		log.Printf("[control] this build cannot inject input (Linux support is build-only): ENTERs are refused and host mode captures nothing")
 	}
 	agent.clipboardSync.Store(peerCfg.ClipboardSync)
 	agent.locked.Store(peerCfg.LockToCurrent)

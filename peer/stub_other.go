@@ -22,6 +22,10 @@ func startHostCapture(edge uint8, cb hostEventHandler) {
 func stopHostCapture()                              {}
 func hostReleaseToLocal(edge uint8, normPos uint16) {}
 
+// platformCanInject is false: this build has no input injection yet (Linux is build-only, COR-21),
+// so the agent refuses ENTER and advertises that it does not accept control.
+func platformCanInject() bool { return false }
+
 func platformEntryInset() int32                               { return 14 }
 func platformReturnPush() int32                               { return 10 }
 func platformVirtualGain(dx, dy int16, dtSec float64) float64 { return 1.0 }

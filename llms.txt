@@ -1,13 +1,13 @@
 # WarpKM — Ultra-Low-Latency 3-Node KVM & AI-Native MCP Server (v0.5.0)
 
-> Ultra-low-latency 26-byte binary UDP WKM1 KVM across macOS (WarpKM.app), Windows 11 (WarpKMWin), Linux, and Android (/dev/uhid Go peer), with embedded Streamable HTTP MCP, stdio MCP, REST API v1, OpenAPI 3.1, and real-time SSE.
+> Ultra-low-latency 26-byte binary UDP WKM1 KVM across macOS (WarpKM.app), Windows 11 (WarpKMWin), and Android (/dev/uhid Go peer), with embedded Streamable HTTP MCP, stdio MCP, REST API v1, OpenAPI 3.1, and real-time SSE.
 
 ## Quick AI Agent Connection
 
 - **Streamable HTTP MCP (embedded in WarpKM.app, WarpKMWin, Go peer, or Python --http):** `http://127.0.0.1:18433/mcp`
 - **Stdio MCP (cross-platform Python 3.11+ stdlib, zero deps):** `python3 mcp/warpkm_mcp.py`
 - **Stdio MCP (Windows native, zero Python):** `WarpKMWin.exe --mcp`
-- **Stdio MCP (Linux / Android Termux native Go peer):** `warpkm-peer -mcp-stdio`
+- **Stdio MCP (Android Termux / Linux native Go peer):** `warpkm-peer -mcp-stdio` (Linux is build-only: the Linux peer injects no input and refuses ENTER, so it cannot be a KVM target yet)
 - **OpenAPI 3.1 Schema:** `http://127.0.0.1:18433/openapi.json`
 - **Live SSE State Stream:** `http://127.0.0.1:18433/api/v1/events`
 - **Agent Discovery Manifest:** `http://127.0.0.1:18433/.well-known/agent.json`

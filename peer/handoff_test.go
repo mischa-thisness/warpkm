@@ -67,6 +67,24 @@ func TestEnterRefusedWhenNotAcceptingControl(t *testing.T) {
 	}
 }
 
+// COR-21: a build without input injection (the Linux stub) never accepts control, so a host does
+// not cross into it and lose the input.
+func TestEnterRefusedWithoutInjection(t *testing.T) {
+	host := &net.UDPAddr{IP: net.IPv4(192, 0, 2, 20), Port: DefaultPort}
+	a := &Agent{endpoints: []PeerEndpoint{{Addr: host, Tag: TransportLAN}}, cannotInject: true}
+	a.setAllowedPeers(a.endpoints)
+	setPairingKey(nil)
+	defer setPairingKey(nil)
+
+	if a.acceptsControl() || peerAcceptsControl(helloFlags(a.acceptsControl())) {
+		t.Fatal("a peer without input injection advertises that it accepts control")
+	}
+	a.handlePacket(handoffEnter(1, 0xA2), host)
+	if a.isControlled() {
+		t.Fatal("a peer without input injection accepted ENTER")
+	}
+}
+
 // COR-8: while controlled, any packet of the controlling session (PINGs included, over any
 // configured route) is a heartbeat, and the client follows the host to its new route.
 func TestControlledHeartbeatFollowsSession(t *testing.T) {

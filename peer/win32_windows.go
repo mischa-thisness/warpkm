@@ -171,6 +171,9 @@ func init() {
 
 func platformOSCode() uint8 { return 2 } // Windows
 
+// platformCanInject is true: SendInput injects keyboard and mouse input.
+func platformCanInject() bool { return true }
+
 func platformInit() func() {
 	// Per-Monitor DPI Aware v2 (-4 as HANDLE)
 	dpiAwareV2 := ^uintptr(3) // -4

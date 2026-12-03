@@ -1,6 +1,6 @@
 ---
 name: warpkm
-description: Inspect and control WarpKM ultra-low-latency 26-byte UDP WKM1 multi-peer KVM across macOS, Windows 11, Linux, and Android (/dev/uhid) via embedded Streamable HTTP MCP (:18433/mcp), stdio MCP, REST v1, or SSE.
+description: Inspect and control WarpKM ultra-low-latency 26-byte UDP WKM1 multi-peer KVM across macOS, Windows 11, and Android (/dev/uhid; Linux is build-only) via embedded Streamable HTTP MCP (:18433/mcp), stdio MCP, REST v1, or SSE.
 ---
 
 # WarpKM — Portable AI Agent Skill

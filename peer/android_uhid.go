@@ -198,6 +198,9 @@ func platformOSCode() uint8    { return 4 } // Android (Pixel)
 func platformEntryInset() int32 { return 24 }
 func platformReturnPush() int32 { return 16 }
 
+// platformCanInject is true: /dev/uhid injects keyboard and mouse input.
+func platformCanInject() bool { return true }
+
 func getCursorScale() float64 {
 	boundsMu.Lock()
 	s := cachedCursorScale
