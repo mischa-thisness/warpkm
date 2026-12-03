@@ -196,6 +196,7 @@ warpkm/
 │   └── go.mod
 ├── mcp/
 │   ├── warpkm_mcp.py         # Universal zero-dependency Python 3.11+ stdio & --http MCP server
+│   ├── tests/                # stdlib unittest: WKM1 vectors, config.json rules, stdio proxy & fallback
 │   └── README.md             # Client setup, tool schemas, REST/SSE & guardrails
 ├── skills/
 │   └── warpkm/SKILL.md       # Portable cross-agent skill definition

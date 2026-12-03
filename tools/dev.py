@@ -289,6 +289,8 @@ def python_check() -> None:
 def python_test() -> None:
     # --self-test uses a temporary config (WARPKM_CONFIG_PATH) and loopback ephemeral ports only.
     run([sys.executable, str(MCP), "--self-test"])
+    # Unit and stdio-transport tests (mcp/tests, stdlib unittest): same isolation rules.
+    run([sys.executable, "-m", "unittest", "discover", "-s", str(MCP.parent / "tests"), "-v"])
     for client in ("http", "vscode", "claude"):
         run([sys.executable, str(MCP), "--print-config", client], quiet=True)
 

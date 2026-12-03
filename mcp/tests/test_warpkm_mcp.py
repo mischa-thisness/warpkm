@@ -1,0 +1,301 @@
+"""Unit tests for mcp/warpkm_mcp.py (stdlib unittest only).
+
+Run with `python3 -m unittest discover -s mcp/tests -v` or `python3 tools/dev.py test --only python`.
+They complement the end-to-end `warpkm_mcp.py --self-test`: WKM1 against the shared vectors in
+spec/wkm1-vectors.json, config.json handling, strict boolean arguments, and the stdio transport
+(proxying to a running app, and the standalone fallback). Every test uses a temporary config
+(WARPKM_CONFIG_PATH) and loopback-only servers; the user's real config is never read or written.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import http.server
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from types import ModuleType
+from typing import Any, Dict, List, Optional, Tuple
+
+ROOT = Path(__file__).resolve().parents[2]
+MCP_SCRIPT = ROOT / "mcp" / "warpkm_mcp.py"
+VECTORS = json.loads((ROOT / "spec" / "wkm1-vectors.json").read_text(encoding="utf-8"))
+
+
+def _load_module() -> ModuleType:
+    spec = importlib.util.spec_from_file_location("warpkm_mcp_under_test", MCP_SCRIPT)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"cannot load {MCP_SCRIPT}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+wk = _load_module()
+
+
+class IsolatedConfig(unittest.TestCase):
+    """Points WARPKM_CONFIG_PATH at a fresh temporary file and clears the token variables."""
+
+    _ENV = ("WARPKM_CONFIG_PATH", "WARPKM_MCP_TOKEN", "WARPKM_URL", "WARPKM_MCP_PORT")
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory(prefix="warpkm-mcp-unittest-")
+        self.cfg_path = Path(self._tmp.name) / "config.json"
+        self._saved_env = {k: os.environ.get(k) for k in self._ENV}
+        for k in self._ENV:
+            os.environ.pop(k, None)
+        os.environ["WARPKM_CONFIG_PATH"] = str(self.cfg_path)
+
+    def tearDown(self) -> None:
+        for k, v in self._saved_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        self._tmp.cleanup()
+
+
+class WireVectorTests(unittest.TestCase):
+    """WKM1 framing against spec/wkm1-vectors.json (shared with Go, Swift and C#)."""
+
+    def test_constants(self) -> None:
+        c = VECTORS["constants"]
+        self.assertEqual(wk.WKM_MAGIC, c["magic"])
+        self.assertEqual(wk.WKM_VERSION, c["version"])
+        self.assertEqual(wk.WKM_VERSION_AUTH, c["version_sealed"])
+        self.assertEqual(wk.WKM_HEADER_SIZE, c["header_size"])
+        self.assertEqual(wk.WKM_DEFAULT_PORT, c["default_port"])
+        self.assertEqual(wk.WKM_AUTH_TRAILER_SIZE, c["sealed_trailer_size"])
+        self.assertEqual(wk.WKM_AUTH_MAX_SKEW_MS, c["sealed_max_skew_ms"])
+        for name, code in c["message_types"].items():
+            self.assertEqual(getattr(wk, "MSG_" + name), code, name)
+
+    def test_message_headers(self) -> None:
+        for m in VECTORS["messages"]:
+            with self.subTest(m["name"]):
+                wire = bytes.fromhex(m["hex"])
+                f = m["fields"]
+                self.assertEqual(wk.wkm_decode_header(wire), (m["type_code"], f["seq"], f["timestamp_ns"], f["session_id"]))
+                header = wk.wkm_encode_header(m["type_code"], f["seq"], f["timestamp_ns"], f["session_id"])
+                self.assertEqual(header, wire[: wk.WKM_HEADER_SIZE])
+
+    def test_header_errors(self) -> None:
+        for e in VECTORS["header_errors"]:
+            with self.subTest(e["name"]):
+                self.assertIsNone(wk.wkm_decode_header(bytes.fromhex(e["hex"])))
+
+    def test_seal_and_open(self) -> None:
+        s = VECTORS["sealed"]
+        key = bytes.fromhex(s["key_hex"])
+        nonce = bytes.fromhex(s["nonce_hex"])
+        for c in s["cases"]:
+            with self.subTest(c["name"]):
+                plain = bytes.fromhex(c["plain_hex"])
+                sealed = wk.wkm_seal(plain, key, s["wall_ms"], nonce)
+                self.assertEqual(sealed.hex(), c["sealed_hex"])
+                self.assertEqual(wk.wkm_open(sealed, key, s["wall_ms"]), plain)
+
+        keys: Dict[str, Optional[bytes]] = {"vector": key, "zero": bytes(32), "none": None}
+        for ok in s["open_ok"]:
+            with self.subTest(ok["name"]):
+                got = wk.wkm_open(bytes.fromhex(ok["hex"]), keys[ok["key"]], ok["now_ms"])
+                self.assertEqual(got, bytes.fromhex(ok["plain_hex"]))
+        for bad in s["open_errors"]:
+            with self.subTest(bad["name"]):
+                self.assertIsNone(wk.wkm_open(bytes.fromhex(bad["hex"]), keys[bad["key"]], bad["now_ms"]))
+
+    def test_clipboard_truncation(self) -> None:
+        for c in VECTORS["clipboard_truncation"]:
+            with self.subTest(c["name"]):
+                prefix = wk.utf8_safe_prefix(c["text"], c["max_bytes"])
+                self.assertEqual(len(prefix), c["prefix_len"])
+                self.assertEqual(hashlib.sha256(prefix).hexdigest(), c["prefix_sha256"])
+                prefix.decode("utf-8")  # never ends inside a character
+
+
+class ArgumentTests(unittest.TestCase):
+    def test_parse_bool_arg_is_strict(self) -> None:
+        cases: List[Tuple[Any, Optional[bool]]] = [
+            (True, True), (False, False), ("true", True), (" FALSE ", False),
+            ("yes", None), ("1", None), (1, None), (0, None), (None, None), ("", None),
+        ]
+        for value, want in cases:
+            with self.subTest(value=value):
+                self.assertIs(wk.parse_bool_arg(value), want)
+
+    def test_bool_arg_rejects_malformed(self) -> None:
+        self.assertTrue(wk.bool_arg({}, "confirm", True))
+        self.assertFalse(wk.bool_arg({"confirm": None}, "confirm", False))
+        with self.assertRaises(wk.InvalidArgument):
+            wk.bool_arg({"confirm": "false-ish"}, "confirm", False)
+
+    def test_pairing_secret(self) -> None:
+        self.assertIsNone(wk.parse_pairing_secret(""))
+        self.assertEqual(wk.parse_pairing_secret("00" * 32), bytes(32))
+        for bad in ("00" * 31, "zz" * 32, "00" * 33):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                wk.parse_pairing_secret(bad)
+
+
+class ConfigTests(IsolatedConfig):
+    """config.json sharing rules (docs/config.md)."""
+
+    def test_example_config_round_trip_keeps_unknown_keys(self) -> None:
+        example = json.loads((ROOT / "config" / "config.example.json").read_text(encoding="utf-8"))
+        example["FutureKey"] = {"nested": 42}
+        self.cfg_path.write_text(json.dumps(example), encoding="utf-8")
+
+        cfg = wk.load_config()
+        self.assertEqual(cfg["LocalName"], example["LocalName"])
+        cfg["ClipboardSync"] = not example["ClipboardSync"]
+        wk.save_config(cfg)
+
+        saved = json.loads(self.cfg_path.read_text(encoding="utf-8"))
+        self.assertEqual(saved["FutureKey"], {"nested": 42})
+        self.assertEqual(saved["ClipboardSync"], not example["ClipboardSync"])
+        for key in example:
+            self.assertIn(key.lower(), {k.lower() for k in saved}, key)
+        self.assertTrue(self.cfg_path.with_name("config.json.bak").exists())
+        self.assertFalse(self.cfg_path.with_name("config.json.lock").exists())
+
+    def test_broken_file_is_never_overwritten(self) -> None:
+        broken = '{ "LocalName": "desk-pc", '
+        self.cfg_path.write_text(broken, encoding="utf-8")
+        cfg = wk.load_config()
+        self.assertEqual(cfg["LocalName"], wk.default_config()["LocalName"])
+        self.assertIsNotNone(wk.config_problem())
+        with self.assertRaises(wk.ConfigSaveError) as ctx:
+            wk.save_config(cfg)
+        self.assertEqual(ctx.exception.code, "config_unreadable")
+        self.assertEqual(self.cfg_path.read_text(encoding="utf-8"), broken)
+
+    def test_enum_spelling_and_unknown_values(self) -> None:
+        self.cfg_path.write_text(json.dumps({"role": "host", "Transport": "Carrier-Pigeon", "crossingedge": "LEFT"}), encoding="utf-8")
+        cfg = wk.load_config()
+        self.assertEqual(cfg["Role"], "Host")
+        self.assertEqual(cfg["Transport"], wk.default_config()["Transport"])
+        self.assertEqual(cfg["CrossingEdge"], "Left")
+        self.assertNotIn("role", cfg)
+
+    def test_missing_file_gives_defaults_and_save_creates_it(self) -> None:
+        cfg = wk.load_config()
+        wk.save_config(cfg)
+        saved = json.loads(self.cfg_path.read_text(encoding="utf-8"))
+        self.assertEqual(saved["config_version"], wk.CONFIG_VERSION)
+        self.assertFalse(self.cfg_path.with_name("config.json.bak").exists())
+
+
+class _FakeApp(http.server.BaseHTTPRequestHandler):
+    """Stands in for a running WarpKM app's /mcp endpoint. Behaviour is chosen per request id."""
+
+    seen: List[Dict[str, Any]] = []
+
+    def log_message(self, format: str, *args: Any) -> None:  # noqa: A002 - BaseHTTPRequestHandler signature
+        pass
+
+    def do_POST(self) -> None:  # noqa: N802 - http.server naming
+        raw = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+        try:
+            body = json.loads(raw)
+        except ValueError:
+            body = None
+        type(self).seen.append({"path": self.path, "auth": self.headers.get("Authorization"), "body": body})
+        mode = self.server.mode  # type: ignore[attr-defined]
+        rid = body.get("id") if isinstance(body, dict) else None
+        if mode == "absent":
+            self._reply(404, b"")
+        elif rid == 1:
+            self._reply(200, json.dumps({"jsonrpc": "2.0", "id": 1, "result": {"proxied": True}}).encode())
+        elif rid == 2:
+            self._reply(202, b"")
+        else:
+            self._reply(503, json.dumps({"ok": False, "error": "agent_mcp_disabled"}).encode())
+
+    def _reply(self, status: int, payload: bytes) -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+
+class StdioTests(IsolatedConfig):
+    """The default stdio transport, run as a subprocess the way MCP clients start it."""
+
+    def _fake_app(self, mode: str) -> str:
+        _FakeApp.seen = []
+        srv = http.server.HTTPServer(("127.0.0.1", 0), _FakeApp)
+        srv.mode = mode  # type: ignore[attr-defined]
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        return f"http://127.0.0.1:{srv.server_address[1]}"
+
+    def _run_stdio(self, url: str, lines: List[str], token: str = "") -> List[Dict[str, Any]]:
+        env = dict(os.environ)
+        env["WARPKM_URL"] = url
+        if token:
+            env["WARPKM_MCP_TOKEN"] = token
+        proc = subprocess.run(
+            [sys.executable, str(MCP_SCRIPT)],
+            input="\n".join(lines) + "\n",
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            env=env,
+            timeout=60,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return [json.loads(line) for line in proc.stdout.splitlines() if line.strip()]
+
+    def test_standalone_fallback_when_no_app_is_running(self) -> None:
+        url = self._fake_app("absent")
+        out = self._run_stdio(url, [
+            json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}}),
+            json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+            "",
+            "{not json",
+            json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}),
+            json.dumps({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "warp_status", "arguments": {}}}),
+            json.dumps({"jsonrpc": "2.0", "id": 4, "method": "no/such/method"}),
+        ])
+        self.assertEqual(len(out), 5, out)  # nothing for the notification or the blank line
+        init, parse_err, tools, status, unknown = out
+        self.assertEqual(init["id"], 1)
+        self.assertEqual(init["result"]["protocolVersion"], "2025-06-18")
+        self.assertEqual(parse_err["error"]["code"], -32700)
+        names = {t["name"] for t in tools["result"]["tools"]}
+        self.assertIn("warp_status", names)
+        self.assertIs(status["result"]["isError"], False)
+        self.assertEqual(status["result"]["structuredContent"]["mode"], "standalone_udp")
+        self.assertEqual(unknown["error"]["code"], -32601)
+        # Every request was offered to the app first.
+        self.assertEqual([r["path"] for r in _FakeApp.seen], ["/mcp"] * 6)
+        # The standalone path did not write a config file.
+        self.assertFalse(self.cfg_path.exists())
+
+    def test_requests_are_proxied_to_a_running_app(self) -> None:
+        url = self._fake_app("present")
+        out = self._run_stdio(url, [
+            json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}),
+            json.dumps({"jsonrpc": "2.0", "id": 2, "method": "notifications/initialized"}),
+            json.dumps({"jsonrpc": "2.0", "id": 3, "method": "tools/list"}),
+        ], token="placeholder-token")
+        # 200 is passed through, 202 writes nothing, and the app's 503 refusal is relayed rather
+        # than answered by the standalone engine behind the app's back.
+        self.assertEqual(out, [
+            {"jsonrpc": "2.0", "id": 1, "result": {"proxied": True}},
+            {"ok": False, "error": "agent_mcp_disabled"},
+        ])
+        self.assertEqual([r["auth"] for r in _FakeApp.seen], ["Bearer placeholder-token"] * 3)
+
+
+if __name__ == "__main__":
+    unittest.main()

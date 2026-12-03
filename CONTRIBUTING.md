@@ -21,7 +21,7 @@ Before submitting a pull request, please verify:
    | Command | What it runs |
    | --- | --- |
    | `python3 tools/dev.py check` | `go vet` for the Linux, Windows, Android UHID and macOS build configurations, Python syntax, the example config, `bash -n macos/build.sh`, and the personal-path / secret scan |
-   | `python3 tools/dev.py test` | `go test -race ./...`, the Python MCP `--self-test` and `--print-config` printers, `swift test` (macOS), `dotnet test windows/WarpKM.sln` (Windows) |
+   | `python3 tools/dev.py test` | `go test -race ./...`, the Python MCP `--self-test`, its unit and stdio tests (`mcp/tests`) and the `--print-config` printers, `swift test` (macOS), `dotnet test windows/WarpKM.sln` (Windows) |
    | `python3 tools/dev.py build` | Go cross-compiles into `dist/`, `dotnet build windows/WarpKM.sln -c Release -warnaserror` (Windows), `macos/build.sh build` + `swift build` (macOS) |
 
    - Add `--only go,python` (components: `go`, `dotnet`, `swift`, `python`, `repo`) to run a subset. Without `--only`, toolchains you do not have are skipped and listed in the summary; with `--only`, a missing toolchain is an error. CI runs one `--only` component per job, so between them the jobs run everything.
