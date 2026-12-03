@@ -94,6 +94,7 @@ public sealed class WarpViewModel : INotifyPropertyChanged, IDisposable
     private int _livePacketsPerSec;
     private Usb4AdapterStatus _usb4 = new(false, null, "USB4 P2P");
     private bool _startAtLogin;
+    private bool _startAtLoginBusy;
     private bool _isElevated;
 
     // UI navigation state
@@ -142,8 +143,15 @@ public sealed class WarpViewModel : INotifyPropertyChanged, IDisposable
             SystemHelpers.Log($"[startup] {elevationProblem}");
             // A WarpKM-Peer task registered by an older build (RunLevel Highest) keeps starting this
             // user-writable copy elevated at every logon. Re-register it without elevation (SEC-9).
-            if (startEngine && _startAtLogin && SystemHelpers.SetStartAtLogin(true))
-                SystemHelpers.Log("[startup] WarpKM-Peer re-registered to run without elevation");
+            if (startEngine && _startAtLogin)
+            {
+                // Off the UI thread: schtasks can take many seconds right after logon (COR-34).
+                _ = Task.Run(() =>
+                {
+                    if (SystemHelpers.SetStartAtLogin(true))
+                        SystemHelpers.Log("[startup] WarpKM-Peer re-registered to run without elevation");
+                });
+            }
         }
 
         Udp = new UdpEngine();
@@ -821,13 +829,44 @@ public sealed class WarpViewModel : INotifyPropertyChanged, IDisposable
         set
         {
             if (_startAtLogin == value) return;
-            bool ok = SystemHelpers.SetStartAtLogin(value);
-            if (ok)
+            if (_startAtLoginBusy)
             {
-                _startAtLogin = value;
-                OnPropertyChanged();
+                // One change at a time: snap the switch back to the state being applied.
+                _dispatcher.BeginInvoke(() => OnPropertyChanged(nameof(StartAtLogin)));
+                return;
             }
+            _ = ApplyStartAtLoginAsync(value);
         }
+    }
+
+    /// <summary>True while the logon task is being registered or removed.</summary>
+    public bool IsStartAtLoginBusy => _startAtLoginBusy;
+
+    /// <summary>
+    /// Registers or removes the logon task on a worker thread, so the flyout stays responsive, and
+    /// then shows the task's real state: on a failure or timeout that is whatever schtasks left
+    /// behind, not a guess (COR-34).
+    /// </summary>
+    private async Task ApplyStartAtLoginAsync(bool value)
+    {
+        _startAtLoginBusy = true;
+        _startAtLogin = value; // optimistic, so the switch does not flicker while schtasks runs
+        OnPropertyChanged(nameof(StartAtLogin));
+        OnPropertyChanged(nameof(IsStartAtLoginBusy));
+        bool installed;
+        try
+        {
+            installed = await SystemHelpers.ApplyStartAtLoginAsync(value).ConfigureAwait(true);
+        }
+        catch (Exception ex)
+        {
+            SystemHelpers.Log($"[startup] start-at-login change failed: {ex.Message}");
+            installed = await Task.Run(SystemHelpers.IsScheduledTaskInstalled).ConfigureAwait(true);
+        }
+        _startAtLogin = installed;
+        _startAtLoginBusy = false;
+        OnPropertyChanged(nameof(StartAtLogin));
+        OnPropertyChanged(nameof(IsStartAtLoginBusy));
     }
 
     public bool IsElevated => _isElevated;

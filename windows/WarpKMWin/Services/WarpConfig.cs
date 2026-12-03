@@ -497,7 +497,7 @@ public static class SystemHelpers
         try
         {
             if (!enable)
-                return RunSchtasks(new[] { "/Delete", "/TN", StartupTaskName, "/F" }, 5000);
+                return RunSchtasks(new[] { "/Delete", "/TN", StartupTaskName, "/F" }, SchtasksChangeTimeoutMs);
 
             string exePath = ExecutablePath;
             bool elevated = IsElevated();
@@ -523,7 +523,7 @@ public static class SystemHelpers
                     Log($"[startup] {StartupTaskName} not registered: the task file changed before it was read");
                     return false;
                 }
-                return RunSchtasks(new[] { "/Create", "/TN", StartupTaskName, "/XML", xmlPath, "/F" }, 5000);
+                return RunSchtasks(new[] { "/Create", "/TN", StartupTaskName, "/XML", xmlPath, "/F" }, SchtasksChangeTimeoutMs);
             }
             finally
             {
@@ -576,9 +576,52 @@ public static class SystemHelpers
 ";
     }
 
-    private static bool RunSchtasks(IEnumerable<string> args, int timeoutMs)
+    /// <summary>
+    /// How long a task registration or removal may take. schtasks usually answers in well under a
+    /// second, but the Task Scheduler service can stall for many seconds right after logon or under
+    /// load, and a too-short cap reported failure for a task that was registered anyway (COR-34).
+    /// </summary>
+    private const int SchtasksChangeTimeoutMs = 30000;
+
+    /// <summary>
+    /// Registers or removes the logon task off the calling thread (the flyout must not freeze while
+    /// schtasks runs) and returns whether the task is now installed.
+    /// </summary>
+    public static Task<bool> ApplyStartAtLoginAsync(bool enable) => Task.Run(() =>
     {
-        var psi = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "schtasks.exe"))
+        bool ok = SetStartAtLogin(enable);
+        return ok ? enable : IsScheduledTaskInstalled();
+    });
+
+    private static bool RunSchtasks(IList<string> args, int timeoutMs)
+    {
+        int? code = RunHiddenProcess(Path.Combine(Environment.SystemDirectory, "schtasks.exe"), args, timeoutMs, out string stdout, out string stderr);
+        string verb = args.Count > 0 ? args[0] : "";
+        if (code == null)
+        {
+            Log($"[startup] schtasks {verb} did not finish within {timeoutMs / 1000} s and was stopped");
+            return false;
+        }
+        // /Query failing just means "not installed"; anything else is worth a log line.
+        if (code != 0 && !verb.Equals("/Query", StringComparison.OrdinalIgnoreCase))
+        {
+            string detail = (stderr.Trim().Length > 0 ? stderr : stdout).Trim().ReplaceLineEndings(" ");
+            Log($"[startup] schtasks {verb} failed (exit {code}): {detail}");
+        }
+        return code == 0;
+    }
+
+    /// <summary>
+    /// Runs <paramref name="exe"/> without a window and returns its exit code, or null when it could
+    /// not be started or did not exit within <paramref name="timeoutMs"/> (it is then killed).
+    /// The exit code is only read after the process has exited, so a slow process never surfaces
+    /// as an InvalidOperationException.
+    /// </summary>
+    internal static int? RunHiddenProcess(string exe, IEnumerable<string> args, int timeoutMs, out string stdout, out string stderr)
+    {
+        stdout = "";
+        stderr = "";
+        var psi = new ProcessStartInfo(exe)
         {
             UseShellExecute = false,
             CreateNoWindow = true,
@@ -587,15 +630,19 @@ public static class SystemHelpers
         };
         foreach (var a in args) psi.ArgumentList.Add(a);
         using var p = Process.Start(psi);
-        if (p == null) return false;
-        var stdout = p.StandardOutput.ReadToEndAsync();
-        var stderr = p.StandardError.ReadToEndAsync();
+        if (p == null) return null;
+        var outTask = p.StandardOutput.ReadToEndAsync();
+        var errTask = p.StandardError.ReadToEndAsync();
         if (!p.WaitForExit(timeoutMs))
         {
-            try { p.Kill(); } catch { }
-            return false;
+            try { p.Kill(entireProcessTree: true); } catch { }
+            try { p.WaitForExit(2000); } catch { }
+            return null;
         }
-        return p.ExitCode == 0;
+        p.WaitForExit(); // drains the redirected streams
+        stdout = outTask.Wait(1000) ? outTask.Result : "";
+        stderr = errTask.Wait(1000) ? errTask.Result : "";
+        return p.ExitCode;
     }
 
     private const string WinGetPlatformTools = "Google.PlatformTools_Microsoft.Winget.Source_8wekyb3d8bbwe";
