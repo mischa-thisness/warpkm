@@ -30,6 +30,7 @@ var (
 	procGlobalAlloc                 = kernel32.NewProc("GlobalAlloc")
 	procGlobalLock                  = kernel32.NewProc("GlobalLock")
 	procGlobalUnlock                = kernel32.NewProc("GlobalUnlock")
+	procGlobalSize                  = kernel32.NewProc("GlobalSize")
 	procGetCurrentProcess           = kernel32.NewProc("GetCurrentProcess")
 	procSetPriorityClass            = kernel32.NewProc("SetPriorityClass")
 	procTimeBeginPeriod             = winmm.NewProc("timeBeginPeriod")
@@ -506,16 +507,26 @@ func getClipboardText() string {
 		return ""
 	}
 	defer procGlobalUnlock.Call(hMem)
-	var u16 []uint16
-	for i := 0; i < 4096; i++ {
-		ch := *(*uint16)(unsafe.Pointer(ptr + uintptr(i*2)))
-		if ch == 0 {
-			break
-		}
-		u16 = append(u16, ch)
+	// Another process owns this block and need not NUL-terminate it: never read past
+	// GlobalSize (SEC-27), and keep the existing 4096-unit cap.
+	size, _, _ := procGlobalSize.Call(hMem)
+	n := int(size / 2)
+	if n > maxClipboardReadUnits {
+		n = maxClipboardReadUnits
 	}
-	return string(utf16.Decode(u16))
+	if n == 0 {
+		return ""
+	}
+	src := unsafe.Slice((*uint16)(unsafe.Pointer(ptr)), n)
+	end := 0
+	for end < n && src[end] != 0 {
+		end++
+	}
+	return string(utf16.Decode(src[:end]))
 }
+
+// maxClipboardReadUnits caps how many UTF-16 units getClipboardText reads from CF_UNICODETEXT.
+const maxClipboardReadUnits = 4096
 
 // Win32 Host Mode (when Legion acts as Host -> MacBook as Client)
 // Uses WH_MOUSE_LL + WH_KEYBOARD_LL on a dedicated OS-locked thread.
