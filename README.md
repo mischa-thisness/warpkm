@@ -310,8 +310,9 @@ All components (`WarpKMWin`, `WarpKM.app`, `warpkm-peer`, and `mcp/warpkm_mcp.py
 - `WARPKM_LOG_PATH`: Override the `WarpKMWin` log file (default `~/.warpkm/warpkm-win.log`; the .NET tests point it at a temporary folder).
 - `WARPKM_MCP_PORT`: Override embedded HTTP MCP/REST/SSE port (default `18433`).
 - `WARPKM_MCP_TOKEN`: Optional Bearer token for remote LAN/Tailscale MCP access.
-- `WARPKM_MCP_HOST`: Optional bind address (non-loopback bind is refused unless a Bearer token is set).
+- `WARPKM_MCP_HOST`: Optional bind address (a non-loopback bind is refused unless the Bearer token is at least 32 characters; the API is plain HTTP, so prefer a Tailscale address or an SSH tunnel).
 - `WARPKM_URL`: Target HTTP MCP base URL for stdio proxies (default `http://127.0.0.1:18433`).
+- `WARPKM_TOKEN_HOSTS`: Comma-separated non-loopback hosts the stdio proxies may send the token to; a `WARPKM_URL` on any other host gets no token.
 - `WARPKM_PEERS`: Default comma-separated peer list for `warpkm-peer` if `-peers` is omitted. `warpkm-peer` only accepts `WKM1` from these addresses.
 - `WARPKM_PAIRING_SECRET`: `PairingSecret` for `warpkm-peer` when it is not in `config.json` (`-pairing-secret-file <path>` takes precedence over both).
 - `WARPKM_ALLOW_LOCAL_PEERS`: Development only. `1` lets the apps and `warpkm-peer` accept `WKM1` from their own machine (loopback or a local address), which is otherwise always dropped because any local process could send it.

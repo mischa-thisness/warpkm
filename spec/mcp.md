@@ -41,6 +41,18 @@ server, then `python3 tools/dev.py test`.
    Without a configured token only loopback clients are served and others get 403
    `loopback_or_token_required`. The stdio bridges (Python, `WarpKMWin.exe --mcp`) read the token
    from config.json and send it; HTTP clients add the header themselves.
+   - **Remote bind.** A non-loopback listen address (`WARPKM_MCP_HOST`, Go `-mcp-http`, Python
+     `--http --host`) is used only when the configured token is at least **32 characters**;
+     otherwise the server logs why and binds `127.0.0.1`. The API is plain HTTP, so a server that
+     does bind remotely logs a warning: the token crosses the network in clear. Use a Tailscale
+     address or an SSH tunnel, and generate the token with e.g. `openssl rand -hex 32`.
+   - **Lockout.** 10 wrong tokens (`invalid_token`) from one client address within 60 s lock
+     that address out: every request from it answers 429 `too_many_auth_failures` with
+     `Retry-After: 60` until the window that began with its first failure ends.
+   - **Bridges.** The stdio bridges attach the token only when `WARPKM_URL` names a loopback host
+     (`127.0.0.0/8`, `::1`, `localhost`) or a host listed in `WARPKM_TOKEN_HOSTS`
+     (comma-separated); for any other host they send no token and say so on stderr, and for an
+     allowed non-loopback `http://` URL they warn that the token is sent in clear.
 3. `agent_mcp_enabled: false` is a kill switch: everything except the two discovery documents
    answers 503 `agent_mcp_disabled`.
 4. Every JSON response carries `Cache-Control: no-store`.

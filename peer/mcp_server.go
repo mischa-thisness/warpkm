@@ -177,6 +177,95 @@ type MCPServer struct {
 	httpSrv    *http.Server
 	sseClients map[chan string]struct{}
 	activeNode string
+
+	authFails authFailureLimiter
+}
+
+// Remote access rules (spec/mcp.md section 2): a non-loopback bind needs a token of at least
+// minRemoteTokenLength characters, and authFailLimit wrong tokens from one address within
+// authFailWindow lock that address out (429) until the window ends.
+const (
+	minRemoteTokenLength = 32
+	authFailLimit        = 10
+	authFailWindow       = time.Minute
+)
+
+// authFailureLimiter counts wrong tokens per client address.
+type authFailureLimiter struct {
+	mu    sync.Mutex
+	fails map[string]authFailures
+}
+
+type authFailures struct {
+	count int
+	since time.Time
+}
+
+// blocked reports whether ip has used up its wrong-token budget for the current window.
+func (l *authFailureLimiter) blocked(ip string, now time.Time) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	f, ok := l.fails[ip]
+	if !ok {
+		return false
+	}
+	if now.Sub(f.since) >= authFailWindow {
+		delete(l.fails, ip)
+		return false
+	}
+	return f.count >= authFailLimit
+}
+
+// fail records one wrong token from ip.
+func (l *authFailureLimiter) fail(ip string, now time.Time) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.fails == nil {
+		l.fails = make(map[string]authFailures)
+	}
+	if len(l.fails) > 4096 {
+		for k, f := range l.fails {
+			if now.Sub(f.since) >= authFailWindow {
+				delete(l.fails, k)
+			}
+		}
+	}
+	f, ok := l.fails[ip]
+	if !ok || now.Sub(f.since) >= authFailWindow {
+		f = authFailures{since: now}
+	}
+	f.count++
+	l.fails[ip] = f
+}
+
+// remoteHost is the client address of r without its port.
+func remoteHost(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
+}
+
+// isLoopbackBindHost reports whether a listen host only accepts local connections.
+func isLoopbackBindHost(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(strings.Trim(host, "[]"))
+	return ip != nil && ip.IsLoopback()
+}
+
+// remoteBindRefusal explains why a non-loopback bind must fall back to loopback, or is "" when
+// the token allows it.
+func remoteBindRefusal(token string) string {
+	switch {
+	case token == "":
+		return "no agent_remote_token/WARPKM_MCP_TOKEN is configured"
+	case len(token) < minRemoteTokenLength:
+		return fmt.Sprintf("the configured token is shorter than %d characters", minRemoteTokenLength)
+	}
+	return ""
 }
 
 func newMCPServer(agent *Agent, cfgPath string) *MCPServer {
@@ -265,11 +354,15 @@ func (s *MCPServer) serveHTTP(addr string) error {
 		if n, e := strconv.Atoi(portStr); e == nil && n > 0 {
 			s.port = n
 		}
-		// Enforce loopback-only bind unless an explicit remote token is configured
+		// Enforce loopback-only bind unless a long enough remote token is configured
 		cfg := loadWarpPeerConfig(s.cfgPath)
-		if host != "127.0.0.1" && host != "localhost" && host != "::1" && s.resolveToken(cfg) == "" {
-			log.Printf("[mcp] Non-loopback bind %q requested without agent_remote_token/WARPKM_MCP_TOKEN; forcing 127.0.0.1:%d", addr, s.port)
-			addr = fmt.Sprintf("127.0.0.1:%d", s.port)
+		if !isLoopbackBindHost(host) {
+			if why := remoteBindRefusal(s.resolveToken(cfg)); why != "" {
+				log.Printf("[mcp] Non-loopback bind %q refused because %s; forcing 127.0.0.1:%d", addr, why, s.port)
+				addr = fmt.Sprintf("127.0.0.1:%d", s.port)
+			} else {
+				log.Printf("[mcp] WARNING: serving the control API on %q over plain HTTP; the bearer token crosses the network in clear. Prefer a Tailscale address or an SSH tunnel.", addr)
+			}
 		}
 	}
 	srv := &http.Server{
@@ -337,8 +430,18 @@ func (s *MCPServer) serveHTTPRequest(w http.ResponseWriter, r *http.Request) {
 
 	cfg := loadWarpPeerConfig(s.cfgPath)
 
-	// 2. Token (when configured, for every caller) or loopback-only, compared in constant time
+	// 2. Token (when configured, for every caller) or loopback-only, compared in constant time,
+	// with a per-address lockout after repeated wrong tokens
+	clientIP := remoteHost(r)
+	if s.authFails.blocked(clientIP, time.Now()) {
+		w.Header().Set("Retry-After", strconv.Itoa(int(authFailWindow/time.Second)))
+		writeJSON(w, http.StatusTooManyRequests, map[string]any{"ok": false, "error": "too_many_auth_failures"})
+		return
+	}
 	if status, code := s.authorizeHTTP(r, cfg); status != 0 {
+		if code == "invalid_token" {
+			s.authFails.fail(clientIP, time.Now())
+		}
 		writeJSON(w, status, map[string]any{"ok": false, "error": code})
 		return
 	}

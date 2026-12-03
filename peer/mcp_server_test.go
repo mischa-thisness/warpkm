@@ -236,3 +236,37 @@ func TestPreferencesCannotTurnGuardrailFlagsOn(t *testing.T) {
 		t.Fatalf("agent_mcp_enabled=false was not saved")
 	}
 }
+
+func TestAuthFailureLockout(t *testing.T) {
+	var l authFailureLimiter
+	now := time.Unix(1_700_000_000, 0)
+	for i := 0; i < authFailLimit; i++ {
+		if l.blocked("192.0.2.7", now) {
+			t.Fatalf("blocked after %d failures, limit is %d", i, authFailLimit)
+		}
+		l.fail("192.0.2.7", now)
+	}
+	if !l.blocked("192.0.2.7", now.Add(time.Second)) {
+		t.Fatalf("not blocked after %d failures", authFailLimit)
+	}
+	if l.blocked("192.0.2.8", now) {
+		t.Fatalf("another address was blocked too")
+	}
+	if l.blocked("192.0.2.7", now.Add(authFailWindow)) {
+		t.Fatalf("still blocked after the window ended")
+	}
+}
+
+func TestRemoteBindNeedsALongToken(t *testing.T) {
+	if remoteBindRefusal("") == "" || remoteBindRefusal(strings.Repeat("x", minRemoteTokenLength-1)) == "" {
+		t.Fatalf("a missing or short token allowed a remote bind")
+	}
+	if why := remoteBindRefusal(strings.Repeat("x", minRemoteTokenLength)); why != "" {
+		t.Fatalf("a %d-character token was refused: %s", minRemoteTokenLength, why)
+	}
+	for host, want := range map[string]bool{"127.0.0.1": true, "localhost": true, "::1": true, "[::1]": true, "0.0.0.0": false, "192.0.2.7": false} {
+		if got := isLoopbackBindHost(host); got != want {
+			t.Fatalf("isLoopbackBindHost(%q) = %v, want %v", host, got, want)
+		}
+	}
+}

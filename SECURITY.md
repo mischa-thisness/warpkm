@@ -6,7 +6,7 @@ WarpKM is designed for **zero-cloud, local-network / point-to-point USB4 / priva
 
 1. **Loopback-Only MCP & REST Default:**
    - The embedded Streamable HTTP MCP, REST API v1, OpenAPI 3.1, Agent Manifest, and SSE server (`WarpKM.app`, `WarpKMWin.exe`, `warpkm-peer`, and `mcp/warpkm_mcp.py`) binds strictly to `127.0.0.1:18433` by default.
-   - Binding to a non-loopback interface via `WARPKM_MCP_HOST` is refused unless a strong Bearer token (`agent_remote_token` or `WARPKM_MCP_TOKEN`) is configured.
+   - Binding to a non-loopback interface via `WARPKM_MCP_HOST` is refused unless the Bearer token (`agent_remote_token` or `WARPKM_MCP_TOKEN`) is at least 32 characters. The API is plain HTTP, so the token crosses that network in clear; 10 wrong tokens from one address within 60 s lock it out for the rest of the window.
 2. **Browser CSRF & DNS-Rebinding Protection:**
    - All HTTP endpoints reject any request containing a browser `Origin:` header with `403 Forbidden` (`browser_origin_forbidden`).
    - All JSON responses include `Cache-Control: no-store`.

@@ -80,12 +80,21 @@ public sealed class WarpKMAgentServer : IDisposable
         string expectedToken = ResolveConfiguredToken(cfg);
         string bindHost = Environment.GetEnvironmentVariable("WARPKM_MCP_HOST")?.Trim() ?? "127.0.0.1";
         IPAddress bindAddr = IPAddress.Loopback;
-        if (!string.Equals(bindHost, "127.0.0.1", StringComparison.OrdinalIgnoreCase)
-            && !string.Equals(bindHost, "localhost", StringComparison.OrdinalIgnoreCase)
-            && !string.IsNullOrEmpty(expectedToken)
-            && IPAddress.TryParse(bindHost, out var parsedAddr))
+        if (!string.IsNullOrEmpty(bindHost)
+            && !string.Equals(bindHost, "127.0.0.1", StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(bindHost, "localhost", StringComparison.OrdinalIgnoreCase))
         {
-            bindAddr = parsedAddr;
+            if (!IPAddress.TryParse(bindHost, out var parsedAddr))
+                SystemHelpers.Log($"[mcp] WARPKM_MCP_HOST {bindHost} is not an IP address; using 127.0.0.1");
+            else if (IPAddress.IsLoopback(parsedAddr))
+                bindAddr = parsedAddr;
+            else if (RemoteBindRefusal(expectedToken) is { } why)
+                SystemHelpers.Log($"[mcp] Non-loopback bind {bindHost} refused because {why}; using 127.0.0.1");
+            else
+            {
+                bindAddr = parsedAddr;
+                SystemHelpers.Log($"[mcp] WARNING: serving the control API on {bindHost} over plain HTTP; the bearer token crosses the network in clear. Prefer a Tailscale address or an SSH tunnel.");
+            }
         }
 
         try
@@ -170,6 +179,77 @@ public sealed class WarpKMAgentServer : IDisposable
             }
             _ = Task.Run(() => HandleClientAsync(client, ct), ct);
         }
+    }
+
+    // Remote access rules (spec/mcp.md section 2): a non-loopback bind needs a token of at least
+    // MinRemoteTokenLength characters, and AuthFailLimit wrong tokens from one address within
+    // AuthFailWindow lock that address out (429) until the window ends.
+    internal const int MinRemoteTokenLength = 32;
+    internal const int AuthFailLimit = 10;
+    internal static readonly TimeSpan AuthFailWindow = TimeSpan.FromSeconds(60);
+
+    private readonly AuthFailureLimiter _authFails = new();
+
+    /// <summary>Why a non-loopback bind must fall back to loopback, or null when the token allows it.</summary>
+    internal static string? RemoteBindRefusal(string? token)
+    {
+        if (string.IsNullOrEmpty(token)) return "no agent_remote_token/WARPKM_MCP_TOKEN is configured";
+        if (token.Length < MinRemoteTokenLength) return $"the configured token is shorter than {MinRemoteTokenLength} characters";
+        return null;
+    }
+
+    /// <summary>Counts wrong tokens per client address.</summary>
+    internal sealed class AuthFailureLimiter
+    {
+        private readonly object _lock = new();
+        private readonly Dictionary<string, (int Count, DateTime Since)> _fails = new(StringComparer.Ordinal);
+
+        public bool Blocked(string ip, DateTime now)
+        {
+            lock (_lock)
+            {
+                if (!_fails.TryGetValue(ip, out var entry)) return false;
+                if (now - entry.Since >= AuthFailWindow)
+                {
+                    _fails.Remove(ip);
+                    return false;
+                }
+                return entry.Count >= AuthFailLimit;
+            }
+        }
+
+        public void Fail(string ip, DateTime now)
+        {
+            lock (_lock)
+            {
+                if (_fails.Count > 4096)
+                {
+                    foreach (var k in _fails.Where(kv => now - kv.Value.Since >= AuthFailWindow).Select(kv => kv.Key).ToList())
+                        _fails.Remove(k);
+                }
+                if (!_fails.TryGetValue(ip, out var entry) || now - entry.Since >= AuthFailWindow)
+                    entry = (0, now);
+                _fails[ip] = (entry.Count + 1, entry.Since);
+            }
+        }
+    }
+
+    /// <summary>
+    /// The stdio bridge attaches the token only to a loopback WARPKM_URL or a host listed in
+    /// WARPKM_TOKEN_HOSTS (comma-separated), so a mistyped or hostile URL never receives it.
+    /// </summary>
+    internal static bool TokenMayBeSentTo(string url, string? allowedHosts)
+    {
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri)) return false;
+        string host = uri.IdnHost.Trim('[', ']').ToLowerInvariant();
+        if (host == "localhost") return true;
+        if (IPAddress.TryParse(host, out var ip))
+        {
+            if (ip.IsIPv4MappedToIPv6) ip = ip.MapToIPv4();
+            if (IPAddress.IsLoopback(ip)) return true;
+        }
+        return (allowedHosts ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Any(h => string.Equals(h.Trim('[', ']'), host, StringComparison.OrdinalIgnoreCase));
     }
 
     private static bool ConstantTimeEquals(string a, string b)
@@ -297,9 +377,19 @@ public sealed class WarpKMAgentServer : IDisposable
 
                 var cfg = _vm.CurrentConfig;
 
-                // 2. Token (when configured, for every caller) or loopback-only, compared in constant time
+                // 2. Token (when configured, for every caller) or loopback-only, compared in constant time,
+                // with a per-address lockout after repeated wrong tokens
+                string clientKey = (remoteIp.IsIPv4MappedToIPv6 ? remoteIp.MapToIPv4() : remoteIp).ToString();
+                if (_authFails.Blocked(clientKey, DateTime.UtcNow))
+                {
+                    await WriteHttpResponseAsync(stream, 429, "application/json",
+                        Encoding.UTF8.GetBytes("{\"ok\":false,\"error\":\"too_many_auth_failures\"}"), method,
+                        new Dictionary<string, string> { ["Retry-After"] = ((int)AuthFailWindow.TotalSeconds).ToString() }, ct).ConfigureAwait(false);
+                    return;
+                }
                 if (AuthorizeRequest(remoteIp, providedToken, cfg) is { } authError)
                 {
+                    if (authError == "invalid_token") _authFails.Fail(clientKey, DateTime.UtcNow);
                     await WriteHttpResponseAsync(stream, 403, "application/json",
                         Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { ok = false, error = authError }, CompactJson)), method, null, ct).ConfigureAwait(false);
                     return;
@@ -394,6 +484,7 @@ public sealed class WarpKMAgentServer : IDisposable
             403 => "403 Forbidden",
             404 => "404 Not Found",
             405 => "405 Method Not Allowed",
+            429 => "429 Too Many Requests",
             503 => "503 Service Unavailable",
             _ => "500 Internal Server Error"
         };
@@ -1860,6 +1951,16 @@ public sealed class WarpKMAgentServer : IDisposable
         int port = ResolvePort(cfg);
         string baseUrl = (Environment.GetEnvironmentVariable("WARPKM_URL")?.Trim() ?? $"http://127.0.0.1:{port}").TrimEnd('/');
         string token = ResolveConfiguredToken(cfg);
+        if (!string.IsNullOrEmpty(token) && !TokenMayBeSentTo(baseUrl, Environment.GetEnvironmentVariable("WARPKM_TOKEN_HOSTS")))
+        {
+            Console.Error.WriteLine($"[warpkm-mcp] not sending the token to {baseUrl}: add its host to WARPKM_TOKEN_HOSTS if that host is yours");
+            token = "";
+        }
+        else if (!string.IsNullOrEmpty(token) && baseUrl.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
+                 && !TokenMayBeSentTo(baseUrl, null))
+        {
+            Console.Error.WriteLine($"[warpkm-mcp] WARNING: WARPKM_URL {baseUrl} is plain HTTP; the token crosses the network in clear");
+        }
         using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(12) };
         using var reader = new StreamReader(Console.OpenStandardInput(), Encoding.UTF8);
         using var writer = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)) { AutoFlush = true };

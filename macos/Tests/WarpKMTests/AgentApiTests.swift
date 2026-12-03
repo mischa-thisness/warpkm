@@ -47,6 +47,23 @@ final class AgentApiTests: XCTestCase {
         XCTAssertEqual(WarpKMAgentServer.authorize(remoteIP: "192.0.2.7", providedToken: nil, cfg: open), "loopback_or_token_required")
     }
 
+    func testAuthFailureLockout() {
+        let limiter = WarpKMAgentServer.AuthFailureLimiter()
+        for _ in 0..<WarpKMAgentServer.authFailLimit {
+            XCTAssertFalse(limiter.blocked("192.0.2.7", now: 100))
+            limiter.fail("192.0.2.7", now: 100)
+        }
+        XCTAssertTrue(limiter.blocked("192.0.2.7", now: 101))
+        XCTAssertFalse(limiter.blocked("192.0.2.8", now: 101))
+        XCTAssertFalse(limiter.blocked("192.0.2.7", now: 100 + WarpKMAgentServer.authFailWindow))
+    }
+
+    func testRemoteBindNeedsALongToken() {
+        XCTAssertNotNil(WarpKMAgentServer.remoteBindRefusal(token: ""))
+        XCTAssertNotNil(WarpKMAgentServer.remoteBindRefusal(token: String(repeating: "x", count: WarpKMAgentServer.minRemoteTokenLength - 1)))
+        XCTAssertNil(WarpKMAgentServer.remoteBindRefusal(token: String(repeating: "x", count: WarpKMAgentServer.minRemoteTokenLength)))
+    }
+
     func testTurningAGuardrailFlagOnIsRefused() {
         for key in WarpKMAgentServer.guardrailFlags {
             let refused = WarpKMAgentServer.refuseGuardrailEnable(["action": "set", key: true])

@@ -44,6 +44,42 @@ public sealed class AgentApiTests
         Assert.Equal(expected, WarpKMAgentServer.AuthorizeRequest(System.Net.IPAddress.Parse(ip), token, cfg));
     }
 
+    [Fact]
+    public void RemoteBindNeedsALongToken()
+    {
+        Assert.NotNull(WarpKMAgentServer.RemoteBindRefusal(""));
+        Assert.NotNull(WarpKMAgentServer.RemoteBindRefusal(new string('x', WarpKMAgentServer.MinRemoteTokenLength - 1)));
+        Assert.Null(WarpKMAgentServer.RemoteBindRefusal(new string('x', WarpKMAgentServer.MinRemoteTokenLength)));
+    }
+
+    [Fact]
+    public void RepeatedWrongTokensLockOneAddressOut()
+    {
+        var limiter = new WarpKMAgentServer.AuthFailureLimiter();
+        var t0 = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        for (int i = 0; i < WarpKMAgentServer.AuthFailLimit; i++)
+        {
+            Assert.False(limiter.Blocked("192.0.2.7", t0));
+            limiter.Fail("192.0.2.7", t0);
+        }
+        Assert.True(limiter.Blocked("192.0.2.7", t0.AddSeconds(1)));
+        Assert.False(limiter.Blocked("192.0.2.8", t0.AddSeconds(1)));
+        Assert.False(limiter.Blocked("192.0.2.7", t0 + WarpKMAgentServer.AuthFailWindow));
+    }
+
+    [Theory]
+    [InlineData("http://127.0.0.1:18433", null, true)]
+    [InlineData("http://localhost:18433", null, true)]
+    [InlineData("http://[::1]:18433", null, true)]
+    [InlineData("http://192.0.2.7:18433", null, false)]
+    [InlineData("http://agent.example:18433", null, false)]
+    [InlineData("http://agent.example:18433", "other.example, agent.example", true)]
+    [InlineData("not a url", null, false)]
+    public void StdioBridgeSendsTheTokenOnlyToTrustedHosts(string url, string? allowed, bool expected)
+    {
+        Assert.Equal(expected, WarpKMAgentServer.TokenMayBeSentTo(url, allowed));
+    }
+
     [Theory]
     [InlineData("127.0.0.1", null)]
     [InlineData("::1", null)]

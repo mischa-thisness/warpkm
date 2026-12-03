@@ -46,6 +46,7 @@ import tempfile
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 from pathlib import Path
@@ -467,6 +468,63 @@ def refuse_guardrail_enable(args: Dict[str, Any]) -> Optional[Dict[str, Any]]:
                 "hint": f"{key} can only be turned on by editing config.json by hand; through the API it can only be set to false. Nothing was changed.",
             }
     return None
+
+
+# Remote access rules (spec/mcp.md section 2): a non-loopback bind needs a token of at least
+# MIN_REMOTE_TOKEN_LENGTH characters, and AUTH_FAIL_LIMIT wrong tokens from one address within
+# AUTH_FAIL_WINDOW_S seconds lock that address out (429) until the window ends.
+MIN_REMOTE_TOKEN_LENGTH = 32
+AUTH_FAIL_LIMIT = 10
+AUTH_FAIL_WINDOW_S = 60.0
+
+
+class AuthFailureLimiter:
+    """Counts wrong tokens per client address."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._fails: Dict[str, Tuple[int, float]] = {}
+
+    def blocked(self, ip: str, now: Optional[float] = None) -> bool:
+        now = time.monotonic() if now is None else now
+        with self._lock:
+            entry = self._fails.get(ip)
+            if entry is None:
+                return False
+            if now - entry[1] >= AUTH_FAIL_WINDOW_S:
+                del self._fails[ip]
+                return False
+            return entry[0] >= AUTH_FAIL_LIMIT
+
+    def fail(self, ip: str, now: Optional[float] = None) -> None:
+        now = time.monotonic() if now is None else now
+        with self._lock:
+            if len(self._fails) > 4096:
+                for k in [k for k, (_, since) in self._fails.items() if now - since >= AUTH_FAIL_WINDOW_S]:
+                    del self._fails[k]
+            count, since = self._fails.get(ip, (0, now))
+            if now - since >= AUTH_FAIL_WINDOW_S:
+                count, since = 0, now
+            self._fails[ip] = (count + 1, since)
+
+
+def remote_bind_refusal(token: str) -> Optional[str]:
+    """Why a non-loopback bind must fall back to loopback, or None when the token allows it."""
+    if not token:
+        return "no WARPKM_MCP_TOKEN / agent_remote_token is configured"
+    if len(token) < MIN_REMOTE_TOKEN_LENGTH:
+        return f"the configured token is shorter than {MIN_REMOTE_TOKEN_LENGTH} characters"
+    return None
+
+
+def token_may_be_sent_to(url: str) -> bool:
+    """The stdio bridge attaches the token only to a loopback WARPKM_URL or a host listed in
+    WARPKM_TOKEN_HOSTS (comma-separated), so a mistyped or hostile URL never receives it."""
+    host = (urllib.parse.urlsplit(url).hostname or "").lower()
+    if host == "localhost" or is_loopback_ip(host):
+        return True
+    allowed = {h.strip().lower() for h in os.environ.get("WARPKM_TOKEN_HOSTS", "").split(",") if h.strip()}
+    return host in allowed
 
 
 def is_loopback_ip(addr: str) -> bool:
@@ -1874,12 +1932,23 @@ class WarpKMStandaloneEngine:
 # Fast-Path Live HTTP MCP Proxy (Used in Stdio Mode)
 # ---------------------------------------------------------------------------
 
+_warned_urls: set = set()
+
+
 def proxy_to_live_mcp(raw_line: str) -> Optional[Tuple[int, str]]:
     port = resolve_mcp_port()
     base_url = os.environ.get("WARPKM_URL", f"http://127.0.0.1:{port}").rstrip("/")
     token = resolve_remote_token()
     headers = {"Content-Type": "application/json", "Accept": "application/json"}
-    if token:
+    may_send = token_may_be_sent_to(base_url)
+    if base_url not in _warned_urls:
+        _warned_urls.add(base_url)
+        host = urllib.parse.urlsplit(base_url).hostname or ""
+        if token and not may_send:
+            sys.stderr.write(f"[warpkm-mcp] not sending the token to {host!r}: add it to WARPKM_TOKEN_HOSTS if that host is yours\n")
+        elif may_send and base_url.lower().startswith("http://") and host.lower() != "localhost" and not is_loopback_ip(host):
+            sys.stderr.write(f"[warpkm-mcp] WARNING: WARPKM_URL {host!r} is plain HTTP; the token crosses the network in clear\n")
+    if token and may_send:
         headers["Authorization"] = f"Bearer {token}"
     req = urllib.request.Request(
         f"{base_url}/mcp",
@@ -1909,6 +1978,8 @@ class _ThreadingHTTPServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
 
 
 def make_http_handler(engine: WarpKMStandaloneEngine):
+    auth_fails = AuthFailureLimiter()
+
     class WarpKMHTTPHandler(http.server.BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
@@ -1944,11 +2015,15 @@ def make_http_handler(engine: WarpKMStandaloneEngine):
                 provided = self.headers.get("X-WarpKM-Token", "").strip()
             # spec/mcp.md section 2: with a token configured every caller, loopback included, must
             # present it; without one only loopback callers are served.
+            if auth_fails.blocked(remote_ip):
+                self._send_json(429, {"ok": False, "error": "too_many_auth_failures"}, {"Retry-After": str(int(AUTH_FAIL_WINDOW_S))})
+                return None
             if expected:
                 if not provided:
                     self._send_json(403, {"ok": False, "error": "token_required"})
                     return None
                 if not constant_time_eq(provided, expected):
+                    auth_fails.fail(remote_ip)
                     self._send_json(403, {"ok": False, "error": "invalid_token"})
                     return None
                 return cfg
@@ -2104,9 +2179,13 @@ def make_http_handler(engine: WarpKMStandaloneEngine):
 
 def serve_http(host: str, port: int) -> int:
     cfg = load_config()
-    if host not in ("127.0.0.1", "localhost", "::1") and not resolve_remote_token(cfg):
-        sys.stderr.write("Refusing non-loopback bind without WARPKM_MCP_TOKEN / agent_remote_token; using 127.0.0.1\n")
-        host = "127.0.0.1"
+    if host != "localhost" and not is_loopback_ip(host):
+        why = remote_bind_refusal(resolve_remote_token(cfg))
+        if why:
+            sys.stderr.write(f"Refusing non-loopback bind because {why}; using 127.0.0.1\n")
+            host = "127.0.0.1"
+        else:
+            sys.stderr.write(f"[warpkm-mcp] WARNING: serving the control API on {host} over plain HTTP; the token crosses the network in clear. Prefer a Tailscale address or an SSH tunnel.\n")
     engine = WarpKMStandaloneEngine(port=port)
     srv = _ThreadingHTTPServer((host, port), make_http_handler(engine))
     engine.port = srv.server_address[1]
@@ -2351,6 +2430,22 @@ def run_self_test() -> int:
             check("Wrong Bearer token rejected (403)", st == 403 and err_t.get("error") == "invalid_token", (st, err_t))
             st, _, err_n = http_call("GET", "/api/v1/status", headers={"Authorization": ""})
             check("Loopback caller without the configured token rejected (403 token_required)", st == 403 and err_n.get("error") == "token_required", (st, err_n))
+            limiter = AuthFailureLimiter()
+            for _ in range(AUTH_FAIL_LIMIT):
+                limiter.fail("192.0.2.7", 100.0)
+            check(
+                f"{AUTH_FAIL_LIMIT} wrong tokens lock one address out for {AUTH_FAIL_WINDOW_S:.0f} s (SEC-13)",
+                limiter.blocked("192.0.2.7", 101.0) and not limiter.blocked("192.0.2.8", 101.0)
+                and not limiter.blocked("192.0.2.7", 100.0 + AUTH_FAIL_WINDOW_S),
+            )
+            check(
+                "remote binds need a token of 32+ characters; the bridge sends it only to loopback or WARPKM_TOKEN_HOSTS (SEC-13)",
+                remote_bind_refusal("") is not None and remote_bind_refusal("x" * 31) is not None
+                and remote_bind_refusal("x" * MIN_REMOTE_TOKEN_LENGTH) is None
+                and token_may_be_sent_to("http://127.0.0.1:18433") and token_may_be_sent_to("http://localhost:18433")
+                and token_may_be_sent_to("http://[::1]:18433") and not token_may_be_sent_to("http://192.0.2.7:18433")
+                and not token_may_be_sent_to("http://agent.example:18433"),
+            )
             check(
                 "is_loopback_ip",
                 is_loopback_ip("127.0.0.1") and is_loopback_ip("::1") and is_loopback_ip("::ffff:127.0.0.1")

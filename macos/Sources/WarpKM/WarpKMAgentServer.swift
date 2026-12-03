@@ -264,6 +264,49 @@ final class WarpKMAgentServer: @unchecked Sendable {
         return diff == 0
     }
 
+    // Remote access rules (spec/mcp.md section 2): a non-loopback bind needs a token of at least
+    // minRemoteTokenLength characters, and authFailLimit wrong tokens from one address within
+    // authFailWindow seconds lock that address out (429) until the window ends.
+    static let minRemoteTokenLength = 32
+    static let authFailLimit = 10
+    static let authFailWindow: TimeInterval = 60
+
+    /// Why a non-loopback bind must fall back to loopback, or nil when the token allows it.
+    static func remoteBindRefusal(token: String) -> String? {
+        if token.isEmpty { return "no agent_remote_token/WARPKM_MCP_TOKEN is configured" }
+        if token.count < minRemoteTokenLength { return "the configured token is shorter than \(minRemoteTokenLength) characters" }
+        return nil
+    }
+
+    /// Counts wrong tokens per client address.
+    final class AuthFailureLimiter: @unchecked Sendable {
+        private let lock = NSLock()
+        private var fails: [String: (count: Int, since: TimeInterval)] = [:]
+
+        func blocked(_ ip: String, now: TimeInterval = Date().timeIntervalSince1970) -> Bool {
+            lock.lock(); defer { lock.unlock() }
+            guard let entry = fails[ip] else { return false }
+            if now - entry.since >= WarpKMAgentServer.authFailWindow {
+                fails.removeValue(forKey: ip)
+                return false
+            }
+            return entry.count >= WarpKMAgentServer.authFailLimit
+        }
+
+        func fail(_ ip: String, now: TimeInterval = Date().timeIntervalSince1970) {
+            lock.lock(); defer { lock.unlock() }
+            if fails.count > 4096 {
+                fails = fails.filter { now - $0.value.since < WarpKMAgentServer.authFailWindow }
+            }
+            var entry = fails[ip] ?? (count: 0, since: now)
+            if now - entry.since >= WarpKMAgentServer.authFailWindow { entry = (count: 0, since: now) }
+            entry.count += 1
+            fails[ip] = entry
+        }
+    }
+
+    private let authFails = AuthFailureLimiter()
+
     /// spec/mcp.md section 2: with a token configured every caller, loopback included, must present
     /// it, so other local accounts and processes cannot use the API; without one only loopback
     /// callers are served. Returns nil when the request may proceed, else the error code (403).
@@ -285,7 +328,15 @@ final class WarpKMAgentServer: @unchecked Sendable {
         self.port = Self.resolvePort(cfg: cfg)
         let expectedToken = Self.resolveToken(cfg: cfg)
         let hostEnv = ProcessInfo.processInfo.environment["WARPKM_MCP_HOST"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "127.0.0.1"
-        let bindIP = (!expectedToken.isEmpty && hostEnv != "127.0.0.1" && hostEnv != "localhost") ? hostEnv : "127.0.0.1"
+        var bindIP = "127.0.0.1"
+        if hostEnv != "127.0.0.1" && hostEnv != "localhost" && !hostEnv.isEmpty {
+            if let why = Self.remoteBindRefusal(token: expectedToken) {
+                WarpLog.write("[mcp] Non-loopback bind \(hostEnv) refused because \(why); using 127.0.0.1")
+            } else {
+                bindIP = hostEnv
+                WarpLog.write("[mcp] WARNING: serving the control API on \(hostEnv) over plain HTTP; the bearer token crosses the network in clear. Prefer a Tailscale address or an SSH tunnel.")
+            }
+        }
 
         let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
         guard fd >= 0 else { return }
@@ -405,6 +456,7 @@ final class WarpKMAgentServer: @unchecked Sendable {
         case 403: statusText = "403 Forbidden"
         case 404: statusText = "404 Not Found"
         case 405: statusText = "405 Method Not Allowed"
+        case 429: statusText = "429 Too Many Requests"
         case 503: statusText = "503 Service Unavailable"
         default: statusText = "500 Internal Server Error"
         }
@@ -528,7 +580,12 @@ final class WarpKMAgentServer: @unchecked Sendable {
         }
 
         let cfg = Self.loadSharedConfig()
+        if authFails.blocked(remoteIP) {
+            sendHTTP(fd, status: 429, contentType: "application/json", body: Data("{\"ok\":false,\"error\":\"too_many_auth_failures\"}".utf8), method: method, extra: ["Retry-After": String(Int(Self.authFailWindow))])
+            return
+        }
         if let authError = Self.authorize(remoteIP: remoteIP, providedToken: providedToken, cfg: cfg) {
+            if authError == "invalid_token" { authFails.fail(remoteIP) }
             sendHTTP(fd, status: 403, contentType: "application/json", body: Data("{\"ok\":false,\"error\":\"\(authError)\"}".utf8), method: method)
             return
         }
