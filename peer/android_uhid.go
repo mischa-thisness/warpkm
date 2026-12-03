@@ -201,6 +201,16 @@ func platformReturnPush() int32 { return 16 }
 // platformCanInject is true: /dev/uhid injects keyboard and mouse input.
 func platformCanInject() bool { return true }
 
+// platformClipboardCapability reports what clipboard sync can do on Android (COR-25): the shell
+// cannot read the clipboard, so nothing flows from the phone to the desktops, and synced text can
+// only be written through the third-party Droidrun Portal app's provider when the opt-in bridge is on.
+func platformClipboardCapability() (read, write bool, note string) {
+	if !clipboardBridgeOn {
+		return false, false, "one-way at most: phone-to-desktop is not possible; desktop-to-phone needs AndroidClipboardBridge (" + clipboardBridgeEnv + "=1) and the Droidrun Portal app"
+	}
+	return false, true, "one-way: desktop-to-phone only, written through the Droidrun Portal app's content provider"
+}
+
 func getCursorScale() float64 {
 	boundsMu.Lock()
 	s := cachedCursorScale

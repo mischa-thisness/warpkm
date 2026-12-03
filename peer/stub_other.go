@@ -26,6 +26,11 @@ func hostReleaseToLocal(edge uint8, normPos uint16) {}
 // so the agent refuses ENTER and advertises that it does not accept control.
 func platformCanInject() bool { return false }
 
+// platformClipboardCapability reports what clipboard sync can do on this build: nothing yet.
+func platformClipboardCapability() (read, write bool, note string) {
+	return false, false, "no clipboard access on this platform yet"
+}
+
 func platformEntryInset() int32                               { return 14 }
 func platformReturnPush() int32                               { return 10 }
 func platformVirtualGain(dx, dy int16, dtSec float64) float64 { return 1.0 }

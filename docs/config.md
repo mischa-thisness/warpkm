@@ -102,7 +102,9 @@ and start it. Both keys are required; while either is empty or malformed the app
   the daemon checks with `dumpsys package providers` that the authority belongs to the
   `com.droidrun.portal` package and drops the text otherwise (it does not check the app's signing
   certificate). When it is `false`, text synced to the phone is ignored; the phone never sends its
-  clipboard either way.
+  clipboard either way, because the shell cannot read it, so Android clipboard sync is one-way
+  (desktop to phone) at best. The Go peer's `warp_diagnostics` reports this as `clipboard.read` /
+  `clipboard.write`.
 
 `UsbHid` is a macOS-only transport (serial HID bridge). `WarpKMWin` has no such transport: it reads the
 value as `Auto` and writes `Auto` on its next save. `warpkm-peer` and `mcp/warpkm_mcp.py` accept and keep it.

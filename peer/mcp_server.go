@@ -1798,6 +1798,7 @@ func (s *MCPServer) buildDiagnostics(includeInterfaces bool) map[string]any {
 	if _, err := os.Stat("/dev/uhid"); err == nil {
 		uhidReady = true
 	}
+	clipRead, clipWrite, clipNote := platformClipboardCapability()
 	ifaces := []map[string]any{}
 	if includeInterfaces {
 		if list, err := net.Interfaces(); err == nil {
@@ -1828,6 +1829,8 @@ func (s *MCPServer) buildDiagnostics(includeInterfaces bool) map[string]any {
 			"port":      DefaultPort,
 		},
 		"uhid_available":     uhidReady,
+		"input_injection":    platformCanInject(),
+		"clipboard":          map[string]any{"read": clipRead, "write": clipWrite, "note": clipNote},
 		"config":             configInfo,
 		"network_interfaces": ifaces,
 	}

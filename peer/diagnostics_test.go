@@ -35,6 +35,17 @@ func TestDiagnosticsHideHomeAndInterfaces(t *testing.T) {
 	if ifaces, _ := diag["network_interfaces"].([]map[string]any); len(ifaces) != 0 {
 		t.Fatalf("network_interfaces = %v, want none without include_network_interfaces", ifaces)
 	}
+	// COR-21/COR-25: diagnostics say whether this build injects input and what clipboard sync can do.
+	if _, ok := diag["input_injection"].(bool); !ok {
+		t.Fatalf("input_injection = %v, want a bool", diag["input_injection"])
+	}
+	clip, _ := diag["clipboard"].(map[string]any)
+	if _, ok := clip["read"].(bool); !ok {
+		t.Fatalf("clipboard = %v, want read/write booleans", diag["clipboard"])
+	}
+	if _, ok := clip["write"].(bool); !ok {
+		t.Fatalf("clipboard = %v, want read/write booleans", diag["clipboard"])
+	}
 	cfg, _ := diag["config"].(map[string]any)
 	if cfg["path"] != want {
 		t.Fatalf("config.path = %v, want %q", cfg["path"], want)
