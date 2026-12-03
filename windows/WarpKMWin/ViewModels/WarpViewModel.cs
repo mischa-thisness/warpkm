@@ -276,7 +276,7 @@ public sealed class WarpViewModel : INotifyPropertyChanged, IDisposable
         get => _cfg.Role;
         set
         {
-            if (_cfg.Role == value) return;
+            if (_cfg.Role == value || !Enum.IsDefined(value)) return;
             _cfg.Role = value;
             SaveAndApply(syncPeerRole: !_applyingRemoteRoleSync);
             OnPropertyChanged();
@@ -300,7 +300,7 @@ public sealed class WarpViewModel : INotifyPropertyChanged, IDisposable
         get => _cfg.Transport;
         set
         {
-            if (_cfg.Transport == value) return;
+            if (_cfg.Transport == value || !Enum.IsDefined(value)) return;
             _cfg.Transport = value;
             SaveAndApply();
             OnPropertyChanged();
@@ -318,7 +318,7 @@ public sealed class WarpViewModel : INotifyPropertyChanged, IDisposable
         get => _cfg.CrossingEdge;
         set
         {
-            if (_cfg.CrossingEdge == value) return;
+            if (_cfg.CrossingEdge == value || !Enum.IsDefined(value)) return;
             _cfg.CrossingEdge = value;
             if (!_suppressPortalRecalc && _cfg.MacPortal.PhysicalInches > 0)
             {
@@ -482,7 +482,7 @@ public sealed class WarpViewModel : INotifyPropertyChanged, IDisposable
         get => _cfg.PixelEdge;
         set
         {
-            if (_cfg.PixelEdge == value) return;
+            if (_cfg.PixelEdge == value || !Enum.IsDefined(value)) return;
             _cfg.PixelEdge = value;
             if (!_suppressPortalRecalc && _cfg.PixelPortal.PhysicalInches > 0)
             {

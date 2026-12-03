@@ -1388,6 +1388,11 @@ public sealed class UdpEngine : IDisposable
 
                 case WkmProto.MsgEnter:
                     if (n < 24 || isPixelSender) break;
+                    if (!WkmProto.TryEdgeFromWire(span[20], out var enterEdge))
+                    {
+                        NoteDrop(rxAddr, $"ENTER ignored: invalid edge {span[20]}");
+                        break;
+                    }
                     bool dupEnter;
                     lock (_stateLock)
                     {
@@ -1403,12 +1408,17 @@ public sealed class UdpEngine : IDisposable
                     if (!dupEnter)
                     {
                         SystemHelpers.Log($"[client] ENTER from {SocketAddressToEndPoint(rxAddr)} session={peerSession:x8} edge={span[20]}");
-                        ClientEnterReceived?.Invoke((CrossingEdge)span[20], BinaryPrimitives.ReadUInt16LittleEndian(span[22..24]));
+                        ClientEnterReceived?.Invoke(enterEdge, BinaryPrimitives.ReadUInt16LittleEndian(span[22..24]));
                     }
                     break;
 
                 case WkmProto.MsgLeave:
                     if (n < 24) break;
+                    if (!WkmProto.TryEdgeFromWire(span[20], out var leaveEdge))
+                    {
+                        NoteDrop(rxAddr, $"LEAVE ignored: invalid edge {span[20]}");
+                        break;
+                    }
                     bool dupLeave;
                     lock (_stateLock)
                     {
@@ -1433,7 +1443,6 @@ public sealed class UdpEngine : IDisposable
                     }
                     if (!dupLeave)
                     {
-                        var leaveEdge = (CrossingEdge)span[20];
                         ushort leaveNorm = BinaryPrimitives.ReadUInt16LittleEndian(span[22..24]);
                         if ((span[21] & WkmProto.LeaveFlagRejected) != 0)
                         {
@@ -1507,8 +1516,8 @@ public sealed class UdpEngine : IDisposable
                         NoteDrop(rxAddr, "ROLE_SYNC ignored: remote role changes need a PairingSecret");
                         break;
                     }
-                    if (span[20] > WarpRole.Dual.ToWireByte() || span[21] > (byte)CrossingEdge.Bottom) break;
-                    RoleSyncReceived?.Invoke(WkmProto.RoleFromWire(span[20]), (CrossingEdge)span[21]);
+                    if (span[20] > WarpRole.Dual.ToWireByte() || !WkmProto.TryEdgeFromWire(span[21], out var syncEdge)) break;
+                    RoleSyncReceived?.Invoke(WkmProto.RoleFromWire(span[20]), syncEdge);
                     break;
             }
         }

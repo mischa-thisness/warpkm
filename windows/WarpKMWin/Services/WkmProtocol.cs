@@ -192,6 +192,13 @@ public static class WkmProto
         _ => WarpRole.Dual
     };
 
+    /// <summary>Edge byte from the wire; false for anything but Left/Right/Top/Bottom (0-3).</summary>
+    public static bool TryEdgeFromWire(byte b, out CrossingEdge edge)
+    {
+        edge = (CrossingEdge)b;
+        return b <= (byte)CrossingEdge.Bottom;
+    }
+
     public static WarpRole ComplementaryPeerRole(this WarpRole localRole) => localRole switch
     {
         WarpRole.Dual => WarpRole.Dual,

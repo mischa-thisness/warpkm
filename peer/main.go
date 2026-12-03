@@ -629,6 +629,10 @@ func (a *Agent) handlePacket(raw []byte, src *net.UDPAddr) {
 			return
 		}
 		hostEdge := data[20]
+		if hostEdge > EdgeBottom {
+			a.noteDrop(src, "ENTER ignored: invalid edge", recvStart)
+			return
+		}
 		normPos := binary.LittleEndian.Uint16(data[22:24])
 		ourEdge := oppositeEdge(hostEdge)
 
@@ -691,6 +695,10 @@ func (a *Agent) handlePacket(raw []byte, src *net.UDPAddr) {
 		// Only relevant when we are Host and remote client returns cursor to us
 		if a.role.Load() == uint32(RoleHost) && len(data) >= 24 {
 			remoteEdge := data[20]
+			if remoteEdge > EdgeBottom {
+				a.noteDrop(src, "LEAVE ignored: invalid edge", recvStart)
+				return
+			}
 			normPos := binary.LittleEndian.Uint16(data[22:24])
 			rejected := data[21]&LeaveFlagRejected != 0
 			a.mu.Lock()
