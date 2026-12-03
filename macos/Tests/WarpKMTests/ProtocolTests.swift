@@ -1,3 +1,4 @@
+import CoreGraphics
 import XCTest
 @testable import WarpKM
 
@@ -79,6 +80,57 @@ final class ProtocolTests: XCTestCase {
         XCTAssertTrue(low.overlaps(low))
         XCTAssertFalse(low.overlaps(high))
         XCTAssertFalse(high.overlaps(low))
+    }
+
+    /// Same table as EdgePortalTests.StartAndEnd in windows/WarpKMWin.Tests: keep them in step.
+    func testEdgePortalStartEndTable() {
+        let cases: [(position: Double, span: Double, start: Double, end: Double)] = [
+            (0.5, 0.54, 0.23, 0.77),
+            (0.0, 0.54, 0.0, 0.54),
+            (1.0, 0.54, 0.46, 1.0),
+            (0.5, 1.0, 0.0, 1.0),
+            (0.5, 0.01, 0.47, 0.53),  // span clamps to 0.06
+            (0.5, 2.0, 0.0, 1.0),  // span clamps to 1.0
+            (-1.0, 0.5, 0.0, 0.5),  // position clamps to 0
+            (7.0, 0.5, 0.5, 1.0),  // position clamps to 1
+        ]
+        for c in cases {
+            let p = EdgePortal(position: c.position, span: c.span, physicalInches: 16)
+            XCTAssertEqual(p.start, c.start, accuracy: 1e-9, "position \(c.position) span \(c.span)")
+            XCTAssertEqual(p.end, c.end, accuracy: 1e-9, "position \(c.position) span \(c.span)")
+            XCTAssertTrue(p.contains(c.start) && p.contains(c.end) && p.contains((c.start + c.end) / 2))
+        }
+    }
+
+    /// Every host fraction inside a portal maps to the remote edge and back within one norm step.
+    func testEdgePortalRoundTripAcrossThePortal() {
+        for (position, span) in [(0.5, 0.54), (0.0, 0.11), (1.0, 0.3), (0.25, 1.0)] {
+            let p = EdgePortal(position: position, span: span, physicalInches: 16)
+            for i in 0...20 {
+                let frac = p.start + (p.end - p.start) * Double(i) / 20.0
+                let back = p.remoteToHostFrac(p.hostToRemoteNormU16(frac))
+                XCTAssertEqual(back, frac, accuracy: p.clampedSpan / 65535.0 + 1e-9, "portal (\(position), \(span)) at \(frac)")
+            }
+        }
+    }
+
+    /// Same table as EdgePortalTests.PhysicalSpan in windows/WarpKMWin.Tests (host sizes above the
+    /// 50 mm fallback threshold, whose defaults differ: 699 mm here, 700 mm in C#).
+    func testPhysicalSpanTable() {
+        let cases: [(inches: Double, w: Int, h: Int, edge: CrossingEdge, hostW: Double, hostH: Double, want: Double)] = [
+            (16.0, 2560, 1600, .right, 600, 340, 215.3929 / 340.0),
+            (16.0, 2560, 1600, .bottom, 600, 340, 344.6286 / 600.0),
+            (2.0, 1080, 2400, .top, 1200, 700, 0.06),
+            (32.0, 3840, 2160, .left, 300, 200, 1.0),
+            (0.0, 2560, 1600, .right, 600, 340, 1.0),
+            (16.0, 0, 1600, .right, 600, 340, 1.0),
+        ]
+        for c in cases {
+            let got = EdgePortal.physicalSpan(
+                diagonalInches: c.inches, remoteW: c.w, remoteH: c.h, hostEdge: c.edge,
+                hostPhysicalMm: CGSize(width: c.hostW, height: c.hostH))
+            XCTAssertEqual(got, c.want, accuracy: 1e-4, "\(c)")
+        }
     }
 
     func testKeyCodeMapper() {
