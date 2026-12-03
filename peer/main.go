@@ -1164,43 +1164,54 @@ func (a *Agent) beaconLoop(stop <-chan struct{}) {
 			if ticks%5 == 0 {
 				a.refreshClipboardSync()
 			}
-			// Safety timeout: if remote host disappeared while controlling us, release stuck keys
-			a.mu.Lock()
-			stuck := a.controlled && !a.lastPeerRx.IsZero() && time.Since(a.lastPeerRx) > 2500*time.Millisecond
-			stuckDst := a.endpointFor(a.controllingPeer)
-			stuckEdge := a.returnEdge
-			if stuck {
-				a.controlled = false
-				a.controllingSessionID = 0
-				a.edgePushAccum = 0
-			}
-			a.mu.Unlock()
-			if stuck {
-				log.Println("[safety] Host heartbeat timeout while controlled — releasing all keys/buttons")
-				a.platform().ReleaseAllInjected()
-				a.platform().OnClientLeave()
-				// Tell the host too, in case only its packets to us are being lost: otherwise it
-				// keeps capturing while we no longer inject anything (COR-8).
-				a.sendLeave(stuckDst, stuckEdge, 32768)
-			}
-			// Paused while a host controls us: hand control back instead of ignoring its input
-			// while it keeps capturing (COR-1).
-			if a.paused.Load() {
-				a.mu.Lock()
-				wasCtrl := a.controlled
-				leaveDst := a.endpointFor(a.controllingPeer)
-				rEdge := a.returnEdge
-				a.controlled = false
-				a.controllingSessionID = 0
-				a.edgePushAccum = 0
-				a.mu.Unlock()
-				if wasCtrl {
-					log.Println("[client] paused while controlled — handing control back to the host")
-					a.platform().ReleaseAllInjected()
-					a.platform().OnClientLeave()
-					a.sendLeave(leaveDst, rEdge, 32768)
-				}
-			}
+			a.controlWatchdog(time.Now())
+		}
+	}
+}
+
+// controlHeartbeatTimeout: a controlled client releases everything when the controlling host has
+// been silent this long.
+const controlHeartbeatTimeout = 2500 * time.Millisecond
+
+// controlWatchdog runs once a second from beaconLoop. It ends a control session whose host went
+// silent (heartbeat timeout) or that arrives while this peer is paused, releasing every injected
+// key and button and telling the host with a LEAVE.
+func (a *Agent) controlWatchdog(now time.Time) {
+	// Safety timeout: if remote host disappeared while controlling us, release stuck keys
+	a.mu.Lock()
+	stuck := a.controlled && !a.lastPeerRx.IsZero() && now.Sub(a.lastPeerRx) > controlHeartbeatTimeout
+	stuckDst := a.endpointFor(a.controllingPeer)
+	stuckEdge := a.returnEdge
+	if stuck {
+		a.controlled = false
+		a.controllingSessionID = 0
+		a.edgePushAccum = 0
+	}
+	a.mu.Unlock()
+	if stuck {
+		log.Println("[safety] Host heartbeat timeout while controlled — releasing all keys/buttons")
+		a.platform().ReleaseAllInjected()
+		a.platform().OnClientLeave()
+		// Tell the host too, in case only its packets to us are being lost: otherwise it
+		// keeps capturing while we no longer inject anything (COR-8).
+		a.sendLeave(stuckDst, stuckEdge, 32768)
+	}
+	// Paused while a host controls us: hand control back instead of ignoring its input
+	// while it keeps capturing (COR-1).
+	if a.paused.Load() {
+		a.mu.Lock()
+		wasCtrl := a.controlled
+		leaveDst := a.endpointFor(a.controllingPeer)
+		rEdge := a.returnEdge
+		a.controlled = false
+		a.controllingSessionID = 0
+		a.edgePushAccum = 0
+		a.mu.Unlock()
+		if wasCtrl {
+			log.Println("[client] paused while controlled — handing control back to the host")
+			a.platform().ReleaseAllInjected()
+			a.platform().OnClientLeave()
+			a.sendLeave(leaveDst, rEdge, 32768)
 		}
 	}
 }
