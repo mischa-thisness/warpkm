@@ -131,6 +131,8 @@ final class AppModel: ObservableObject {
     @Published var activeRemoteTarget: RemoteTarget = .legion
     @Published var controlledByRemote: Bool = false
     @Published var hasAccessibility: Bool = false
+    /// Why UDP :48890 could not be bound at startup; nil while the engine listens (menu bar status).
+    @Published var udpBindError: String? = nil
     @Published var livePacketsPerSec: Int = 0
     @Published var usb4Status: USB4Status = USB4Status()
     @Published var availableSerialDevices: [String] = []
@@ -354,6 +356,7 @@ final class AppModel: ObservableObject {
         }
         applyAll()
         udp.start()
+        udpBindError = udp.bindError
         input.start()
         refreshHardwareStatus()
         startControlSocket()

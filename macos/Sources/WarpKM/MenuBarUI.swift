@@ -51,6 +51,11 @@ struct WarpKMPopoverView: View {
             headerBar
             Divider().opacity(0.35)
 
+            if let bindError = model.udpBindError {
+                udpBindBanner(bindError)
+                Divider().opacity(0.35)
+            }
+
             if !model.hasAccessibility {
                 accessibilityBanner
                 Divider().opacity(0.35)
@@ -155,6 +160,7 @@ struct WarpKMPopoverView: View {
 
     private var statusColor: Color {
         if !model.enabled { return .secondary }
+        if model.udpBindError != nil { return .red }
         if model.controllingRemote || model.controlledByRemote { return .cyan }
         switch latencyBand {
         case .fast: return .green
@@ -165,6 +171,7 @@ struct WarpKMPopoverView: View {
 
     private var statusBadgeText: String {
         if !model.enabled { return "PAUSED" }
+        if model.udpBindError != nil { return "NO UDP" }
         if model.controllingRemote { return model.activeRemoteTarget.activeBadge }
         if model.controlledByRemote { return "FROM LEGION" }
         if let t = model.activeTransport { return t.shortBadge }
@@ -186,7 +193,30 @@ struct WarpKMPopoverView: View {
         if let pinfo = model.pixelActivePathInfo, pinfo.isAlive {
             return "\(pinfo.osName) · \(pinfo.ip) · \(pinfo.screenW)×\(pinfo.screenH)"
         }
+        if model.udpBindError != nil {
+            return "UDP :48890 unavailable · see warp_diagnostics"
+        }
         return "Waiting for Legion or Pixel on UDP :48890…"
+    }
+
+    private func udpBindBanner(_ reason: String) -> some View {
+        HStack(alignment: .center, spacing: 10) {
+            Image(systemName: "exclamationmark.octagon.fill")
+                .font(.system(size: 15))
+                .foregroundColor(.red)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Peers Cannot Reach This Mac")
+                    .font(.system(size: 11.5, weight: .semibold))
+                Text(reason)
+                    .font(.system(size: 10))
+                    .foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 4)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 9)
+        .background(Color.red.opacity(0.12))
     }
 
     private var accessibilityBanner: some View {

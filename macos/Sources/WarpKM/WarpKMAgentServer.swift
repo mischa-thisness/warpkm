@@ -1470,11 +1470,12 @@ final class WarpKMAgentServer: @unchecked Sendable {
 
     private func buildDiagnosticsSnapshot(includeInterfaces: Bool) -> [String: Any] {
         let stats: (listening: Bool, port: UInt16, txPackets: Int64, rxPackets: Int64) = model?.udp.socketStats() ?? (false, WKMProto.defaultPort, 0, 0)
+        let bindError = model?.udp.bindError
         let configProblem = Self.configProblem()
         return onMain { model -> [String: Any] in
             var issues: [String] = []
             if let problem = configProblem { issues.append(problem) }
-            if !stats.listening { issues.append("UDP WKM1 socket is not bound on port 48890.") }
+            if !stats.listening { issues.append(bindError.map { "UDP WKM1 socket is not bound: \($0)" } ?? "UDP WKM1 socket is not bound on port 48890.") }
             if !model.hasAccessibility { issues.append("macOS Accessibility permission is not granted for WarpKM.app.") }
             if model.portalsConflict { issues.append("Primary peer and Android peer edge portals overlap on the same screen edge.") }
             if model.usb4PeerIP.isEmpty && model.lanPeerIP.isEmpty && model.tailscalePeerIP.isEmpty {
@@ -1490,7 +1491,7 @@ final class WarpKMAgentServer: @unchecked Sendable {
                 "ok": issues.isEmpty,
                 "platform": "macos",
                 "version": Self.serverVersion,
-                "udp_socket": ["listening": stats.listening, "port": Int(stats.port), "tx_packets": stats.txPackets, "rx_packets": stats.rxPackets],
+                "udp_socket": ["listening": stats.listening, "port": Int(stats.port), "bind_error": bindError.map { $0 as Any } ?? NSNull(), "tx_packets": stats.txPackets, "rx_packets": stats.rxPackets],
                 "mcp_server": ["listening": self.isListening, "port": Int(self.port)],
                 "permissions": ["accessibility_trusted": model.hasAccessibility, "launch_agent_installed": model.startAtLogin],
                 "usb4": ["bridge_up": model.usb4Status.bridgeUp, "local_ip": model.usb4Status.localIP ?? "", "interface": model.usb4Status.interfaceName],

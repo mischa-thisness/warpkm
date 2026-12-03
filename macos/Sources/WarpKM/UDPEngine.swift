@@ -54,6 +54,10 @@ final class UDPEngine {
     private var txPacketsCount: Int64 = 0
     private var rxPacketsCount: Int64 = 0
     private var boundPortVal: UInt16 = WKMProto.defaultPort
+    /// True only after bind() on boundPortVal succeeded (socketStats, warp_diagnostics).
+    private var isBoundVal = false
+    /// Why the last start() could not create or bind the socket; nil when bound or never started.
+    private var bindErrorVal: String? = nil
 
     // Discovered / configured endpoints keyed by TransportTag
     private var paths: [TransportTag: PeerPathInfo] = [:]
@@ -159,7 +163,12 @@ final class UDPEngine {
 
         sockFD = Darwin.socket(AF_INET, SOCK_DGRAM, 0)
         guard sockFD >= 0 else {
-            WarpLog.write("Failed to create UDP socket: errno=\(errno)")
+            let err = errno
+            WarpLog.write("Failed to create UDP socket: errno=\(err)")
+            stateLock.lock()
+            isBoundVal = false
+            bindErrorVal = "The UDP socket could not be created (errno \(err))."
+            stateLock.unlock()
             return
         }
 
@@ -187,9 +196,15 @@ final class UDPEngine {
             }
         }
         if bindRes != 0 {
-            WarpLog.write("Failed to bind UDP :\(port) errno=\(errno)")
+            // Not fatal: sends still work from an ephemeral port and peers' replies reach it, but
+            // unsolicited ENTER/LEAVE/HELLO to :port never arrive. Report it instead of claiming
+            // to listen (menu bar status, warp_diagnostics).
+            let err = errno
+            let why = Self.describeBindFailure(port: port, errno: err)
+            WarpLog.write("Failed to bind UDP :\(port) errno=\(err): \(why)")
+            stateLock.lock(); boundPortVal = port; isBoundVal = false; bindErrorVal = why; stateLock.unlock()
         } else {
-            stateLock.lock(); boundPortVal = port; stateLock.unlock()
+            stateLock.lock(); boundPortVal = port; isBoundVal = true; bindErrorVal = nil; stateLock.unlock()
             WarpLog.write(String(format: "UDP listening on 0.0.0.0:%d (session=%08x, DSCP EF, dual-peer)", port, sessionID))
         }
         refreshLocalSourceAddrs()
@@ -226,6 +241,7 @@ final class UDPEngine {
     func stop() {
         stateLock.lock()
         running = false
+        isBoundVal = false
         let fd = sockFD
         sockFD = -1
         stateLock.unlock()
@@ -533,7 +549,25 @@ final class UDPEngine {
     func socketStats() -> (listening: Bool, port: UInt16, txPackets: Int64, rxPackets: Int64) {
         stateLock.lock()
         defer { stateLock.unlock() }
-        return (sockFD >= 0 && running, boundPortVal, txPacketsCount, rxPacketsCount)
+        return (sockFD >= 0 && running && isBoundVal, boundPortVal, txPacketsCount, rxPacketsCount)
+    }
+
+    /// Why UDP :48890 could not be bound at start; nil when it is bound.
+    var bindError: String? {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return bindErrorVal
+    }
+
+    static func describeBindFailure(port: UInt16, errno err: Int32) -> String {
+        switch err {
+        case EADDRINUSE:
+            return "UDP \(port) is already in use by another program (a second WarpKM or a warpkm-peer). Quit it and restart WarpKM."
+        case EACCES:
+            return "macOS refused UDP \(port) (permission denied)."
+        default:
+            return "UDP \(port) could not be bound: \(String(cString: strerror(err))) (errno \(err))."
+        }
     }
 
     func sendMouseRel(dx: Int16, dy: Int16, buttons: UInt8 = 0, target: RemoteTarget? = nil) {
