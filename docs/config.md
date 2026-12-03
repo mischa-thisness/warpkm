@@ -52,7 +52,8 @@ These rules keep four independent writers from destroying each other's settings,
 8. **Backup and atomic replace.** Before each save the previous file is copied to `config.json.bak`.
    The new content is written to `config.json.tmp` and renamed over `config.json`.
 
-`UsbHid` is a macOS-only transport (serial HID bridge). The other implementations read it as `Auto`.
+`UsbHid` is a macOS-only transport (serial HID bridge). `WarpKMWin` has no such transport: it reads the
+value as `Auto` and writes `Auto` on its next save. `warpkm-peer` and `mcp/warpkm_mcp.py` accept and keep it.
 
 ## macOS
 
