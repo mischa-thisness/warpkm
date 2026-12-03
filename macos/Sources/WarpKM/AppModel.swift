@@ -373,7 +373,7 @@ final class AppModel: ObservableObject {
             Darwin.close(controlServerFD)
             controlServerFD = -1
         }
-        unlink("/tmp/warpkm.sock")
+        unlink(ControlSocket.path)
     }
 
     func setPopoverVisible(_ visible: Bool) {
@@ -909,10 +909,13 @@ final class AppModel: ObservableObject {
         }
     }
 
-    // MARK: - Local Unix Control Socket (/tmp/warpkm.sock) for CLI Companion
+    // MARK: - Local Unix Control Socket (ControlSocket.path) for CLI Companion
 
     private func startControlSocket() {
-        let sockPath = "/tmp/warpkm.sock"
+        let sockPath = ControlSocket.path
+        ControlSocket.removeLegacySocket()
+        guard ControlSocket.prepareDirectory(for: sockPath) else { return }
+        // Safe to unlink: the directory is ours and nobody else can write to it.
         unlink(sockPath)
         let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else { return }
@@ -927,7 +930,8 @@ final class AppModel: ObservableObject {
                 Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
             }
         }
-        guard bindRes == 0, Darwin.listen(fd, 8) == 0 else {
+        guard bindRes == 0, chmod(sockPath, 0o600) == 0, Darwin.listen(fd, 8) == 0 else {
+            WarpLog.write("Control socket: cannot listen on \(sockPath) (errno \(errno)); CLI disabled")
             Darwin.close(fd)
             return
         }
@@ -937,6 +941,11 @@ final class AppModel: ObservableObject {
             while let self = self, self.controlServerFD >= 0 {
                 let clientFD = Darwin.accept(self.controlServerFD, nil, nil)
                 if clientFD < 0 { break }
+                guard ControlSocket.peerIsSameUser(clientFD) else {
+                    WarpLog.write("Control socket: refused a client running as another user")
+                    Darwin.close(clientFD)
+                    continue
+                }
                 self.handleControlClient(fd: clientFD)
             }
         }

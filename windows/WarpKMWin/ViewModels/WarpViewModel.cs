@@ -1453,7 +1453,7 @@ public sealed class WarpViewModel : INotifyPropertyChanged, IDisposable
         };
     }
 
-    // MARK: - Local IPC Command Handler (1:1 Parity with macOS /tmp/warpkm.sock)
+    // MARK: - Local IPC Command Handler (1:1 Parity with the macOS CLI socket)
 
     private async Task<string> HandleIpcCommandAsync(string raw)
     {
