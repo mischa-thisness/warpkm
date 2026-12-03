@@ -1467,6 +1467,29 @@ public sealed class WarpViewModel : INotifyPropertyChanged, IDisposable
 
     // MARK: - Local IPC Command Handler (1:1 Parity with the macOS CLI socket)
 
+    /// <summary>
+    /// Arguments of the <c>bench</c> and <c>compare</c> CLI verbs, in any order as on macOS
+    /// (COR-30): a rate of 50-2000 Hz (default 500), a target (default the Mac) and, for bench, a
+    /// transport. parts[0] is the verb.
+    /// </summary>
+    internal static (int Hz, RemoteTarget Target, TransportTag? Tag) ParseBenchArgs(IReadOnlyList<string> parts)
+    {
+        int hz = 500;
+        RemoteTarget target = RemoteTarget.Mac;
+        TransportTag? tag = null;
+        for (int i = 1; i < parts.Count; i++)
+        {
+            string arg = parts[i].ToLowerInvariant();
+            if (int.TryParse(arg, NumberStyles.Integer, CultureInfo.InvariantCulture, out int n) && n >= 50 && n <= 2000) hz = n;
+            else if (arg is "pixel" or "android") target = RemoteTarget.Pixel;
+            else if (arg is "mac" or "macbook" or "legion") target = RemoteTarget.Mac;
+            else if (arg is "usb4" or "tb4") tag = TransportTag.Usb4;
+            else if (arg is "lan" or "wifi") tag = TransportTag.Lan;
+            else if (arg is "ts" or "tailscale") tag = TransportTag.Tailscale;
+        }
+        return (hz, target, tag);
+    }
+
     private async Task<string> HandleIpcCommandAsync(string raw)
     {
         var parts = raw.Split(' ', StringSplitOptions.RemoveEmptyEntries);
@@ -1580,27 +1603,14 @@ public sealed class WarpViewModel : INotifyPropertyChanged, IDisposable
                 return "{\"error\":\"usage: preset winToMacSmart|passthrough|bottomRowMac\"}";
 
             case "bench":
-                int hz = parts.Length > 1 && int.TryParse(parts[1], out int parsedHz) ? parsedHz : 500;
-                RemoteTarget benchTgt = RemoteTarget.Mac;
-                TransportTag? tag = null;
-                for (int ai = 2; ai < parts.Length; ai++)
-                {
-                    string arg = parts[ai].ToLowerInvariant();
-                    if (arg is "pixel" or "android") benchTgt = RemoteTarget.Pixel;
-                    else if (arg is "mac" or "macbook" or "legion") benchTgt = RemoteTarget.Mac;
-                    else if (arg == "usb4") tag = TransportTag.Usb4;
-                    else if (arg == "lan") tag = TransportTag.Lan;
-                    else if (arg is "ts" or "tailscale") tag = TransportTag.Tailscale;
-                }
+                var (hz, benchTgt, tag) = ParseBenchArgs(parts);
                 var benchRes = await _dispatcher.InvokeAsync(() => RunQuickBenchmarkAsync(hz, tag, benchTgt)).Task.Unwrap();
                 return benchRes != null
                     ? JsonSerializer.Serialize(benchRes)
                     : "{\"error\":\"no alive peer for benchmark\"}";
 
             case "compare":
-                int chz = parts.Length > 1 && int.TryParse(parts[1], out int ch) ? ch : 500;
-                RemoteTarget cmpTgt = (parts.Length > 2 && parts[2].ToLowerInvariant() is "pixel" or "android")
-                    ? RemoteTarget.Pixel : RemoteTarget.Mac;
+                var (chz, cmpTgt, _) = ParseBenchArgs(parts);
                 var list = await _dispatcher.InvokeAsync(() => RunCompareTransportsAsync(chz, cmpTgt)).Task.Unwrap();
                 return JsonSerializer.Serialize(list);
 
