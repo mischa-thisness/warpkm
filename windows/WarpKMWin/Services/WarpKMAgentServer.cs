@@ -1262,14 +1262,24 @@ public sealed class WarpKMAgentServer : IDisposable
             bool isPrimary = peerKey is "primary" or "mac" or "macbook" or "legion" || peerKey.Equals(cfg.PrimaryPeerName, StringComparison.OrdinalIgnoreCase);
             bool isPixel = peerKey is "pixel" or "android" or "secondary" || peerKey.Equals(cfg.PixelPeerName, StringComparison.OrdinalIgnoreCase);
 
+            // Route fields must be IP literals: they reach adb and the phone's shell (SEC-5).
+            var ipArgs = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (string field in new[] { "usb4_ip", "lan_ip", "tailscale_ip" })
+            {
+                if (!args.ContainsKey(field)) continue;
+                string? ip = PeerAddress.Normalize(GetString(args, field));
+                if (ip == null) return (false, new { ok = false, error = "invalid_ip", field, hint = "Use an IPv4 or IPv6 address literal, or \"\" to clear the route." });
+                ipArgs[field] = ip;
+            }
+
             await _vm.RunOnUiAsync(() =>
             {
                 if (isPrimary)
                 {
                     if (args.ContainsKey("name") && !string.IsNullOrWhiteSpace(GetString(args, "name"))) cfg.PrimaryPeerName = GetString(args, "name").Trim();
-                    if (args.ContainsKey("usb4_ip")) _vm.Usb4PeerIp = GetString(args, "usb4_ip").Trim();
-                    if (args.ContainsKey("lan_ip")) _vm.LanPeerIp = GetString(args, "lan_ip").Trim();
-                    if (args.ContainsKey("tailscale_ip")) _vm.TailscalePeerIp = GetString(args, "tailscale_ip").Trim();
+                    if (args.ContainsKey("usb4_ip")) _vm.Usb4PeerIp = ipArgs["usb4_ip"];
+                    if (args.ContainsKey("lan_ip")) _vm.LanPeerIp = ipArgs["lan_ip"];
+                    if (args.ContainsKey("tailscale_ip")) _vm.TailscalePeerIp = ipArgs["tailscale_ip"];
                     if (args.ContainsKey("edge") && WkmProto.ParseEdge(GetString(args, "edge")) is CrossingEdge ce) _vm.CrossingEdge = ce;
                     if (args.ContainsKey("position") || args.ContainsKey("span") || args.ContainsKey("physical_inches"))
                     {
@@ -1284,8 +1294,8 @@ public sealed class WarpKMAgentServer : IDisposable
                 {
                     if (args.ContainsKey("name") && !string.IsNullOrWhiteSpace(GetString(args, "name"))) cfg.PixelPeerName = GetString(args, "name").Trim();
                     if (args.ContainsKey("enabled")) _vm.PixelEnabled = GetBool(args, "enabled", cfg.PixelEnabled);
-                    if (args.ContainsKey("lan_ip")) _vm.PixelLanIp = GetString(args, "lan_ip").Trim();
-                    if (args.ContainsKey("tailscale_ip")) _vm.PixelTailscaleIp = GetString(args, "tailscale_ip").Trim();
+                    if (args.ContainsKey("lan_ip")) _vm.PixelLanIp = ipArgs["lan_ip"];
+                    if (args.ContainsKey("tailscale_ip")) _vm.PixelTailscaleIp = ipArgs["tailscale_ip"];
                     if (args.ContainsKey("edge") && WkmProto.ParseOptionalEdge(GetString(args, "edge")) is OptionalCrossingEdge pe) _vm.PixelEdge = pe;
                     if (args.ContainsKey("position") || args.ContainsKey("span") || args.ContainsKey("physical_inches"))
                     {
@@ -1311,9 +1321,9 @@ public sealed class WarpKMAgentServer : IDisposable
                     if (args.ContainsKey("name") && !string.IsNullOrWhiteSpace(GetString(args, "name"))) ep.Name = GetString(args, "name").Trim();
                     if (args.ContainsKey("os")) ep.Os = GetString(args, "os").Trim();
                     if (args.ContainsKey("enabled")) ep.Enabled = GetBool(args, "enabled", ep.Enabled);
-                    if (args.ContainsKey("usb4_ip")) ep.Usb4Ip = GetString(args, "usb4_ip").Trim();
-                    if (args.ContainsKey("lan_ip")) ep.LanIp = GetString(args, "lan_ip").Trim();
-                    if (args.ContainsKey("tailscale_ip")) ep.TailscaleIp = GetString(args, "tailscale_ip").Trim();
+                    if (args.ContainsKey("usb4_ip")) ep.Usb4Ip = ipArgs["usb4_ip"];
+                    if (args.ContainsKey("lan_ip")) ep.LanIp = ipArgs["lan_ip"];
+                    if (args.ContainsKey("tailscale_ip")) ep.TailscaleIp = ipArgs["tailscale_ip"];
                     if (args.ContainsKey("port")) ep.Port = Math.Clamp(GetInt(args, "port", WkmProto.DefaultPort), 1, 65535);
                     if (args.ContainsKey("edge") && GetString(args, "edge").Trim().ToLowerInvariant() is var edgeName && edgeName is "off" or "left" or "right" or "top" or "bottom") ep.Edge = edgeName;
                     if (args.ContainsKey("position") || args.ContainsKey("span") || args.ContainsKey("physical_inches"))

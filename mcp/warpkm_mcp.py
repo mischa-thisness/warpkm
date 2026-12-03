@@ -253,6 +253,35 @@ def canonical_enum(value: Any, allowed: Tuple[str, ...]) -> Optional[str]:
     return next((a for a in allowed if a.lower() == v), None)
 
 
+_PEER_IP_CHARS = frozenset("0123456789abcdefABCDEF.:")
+
+
+def peer_ip_or_none(value: Any) -> Optional[str]:
+    """Strict check for peer route fields (SEC-5): the canonical IP literal, "" for blank, else None.
+
+    The desktop apps hand these values to adb and to the shell command adb runs on the phone, so
+    host names, IPv4 shorthand or leading zeros, IPv6 zones and any character other than hex
+    digits, '.' and ':' are refused. Same rules as PeerAddress.cs, PeerAddress.swift and
+    peer/peeraddr.go.
+    """
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        return None
+    v = value.strip()
+    if not v:
+        return ""
+    if len(v) > 45 or any(c not in _PEER_IP_CHARS for c in v):
+        return None
+    try:
+        addr = ipaddress.ip_address(v)
+    except ValueError:
+        return None
+    if addr.version == 4 and str(addr) != v:
+        return None
+    return str(addr)
+
+
 def canonical_transport_arg(value: Any) -> Optional[str]:
     """Like canonical_enum for Transport, plus the "ts" shorthand the tools have always taken."""
     if isinstance(value, str) and value.strip().lower() == "ts":
@@ -1633,6 +1662,15 @@ class WarpKMStandaloneEngine:
             if edge is None:
                 return False, {"ok": False, "error": "invalid_edge", "edge": args["edge"], "allowed": [e.lower() for e in allowed]}
 
+        # Route fields must be IP literals: the desktop apps hand them to adb and the phone's shell (SEC-5).
+        ip_args: Dict[str, str] = {}
+        for field in ("usb4_ip", "lan_ip", "tailscale_ip"):
+            if field in args:
+                ip = peer_ip_or_none(args[field])
+                if ip is None:
+                    return False, {"ok": False, "error": "invalid_ip", "field": field, "hint": 'Use an IPv4 or IPv6 address literal, or "" to clear the route.'}
+                ip_args[field] = ip
+
         if action == "remove_peer":
             if is_primary:
                 cfg["Usb4PeerIp"] = ""
@@ -1659,11 +1697,11 @@ class WarpKMStandaloneEngine:
                 if args.get("name"):
                     cfg["PrimaryPeerName"] = str(args["name"]).strip()
                 if "usb4_ip" in args:
-                    cfg["Usb4PeerIp"] = str(args["usb4_ip"]).strip()
+                    cfg["Usb4PeerIp"] = ip_args["usb4_ip"]
                 if "lan_ip" in args:
-                    cfg["LanPeerIp"] = str(args["lan_ip"]).strip()
+                    cfg["LanPeerIp"] = ip_args["lan_ip"]
                 if "tailscale_ip" in args:
-                    cfg["TailscalePeerIp"] = str(args["tailscale_ip"]).strip()
+                    cfg["TailscalePeerIp"] = ip_args["tailscale_ip"]
                 if edge:
                     cfg["CrossingEdge"] = edge
                 portal = dict(cfg.get("MacPortal", {}))
@@ -1680,9 +1718,9 @@ class WarpKMStandaloneEngine:
                 if "enabled" in args and args["enabled"] is not None:
                     cfg["PixelEnabled"] = bool_arg(args, "enabled", True)
                 if "lan_ip" in args:
-                    cfg["PixelLanIp"] = str(args["lan_ip"]).strip()
+                    cfg["PixelLanIp"] = ip_args["lan_ip"]
                 if "tailscale_ip" in args:
-                    cfg["PixelTailscaleIp"] = str(args["tailscale_ip"]).strip()
+                    cfg["PixelTailscaleIp"] = ip_args["tailscale_ip"]
                 if edge:
                     cfg["PixelEdge"] = edge
                 portal = dict(cfg.get("PixelPortal", {}))
@@ -1717,11 +1755,11 @@ class WarpKMStandaloneEngine:
                 if "enabled" in args and args["enabled"] is not None:
                     found["Enabled"] = bool_arg(args, "enabled", True)
                 if "usb4_ip" in args:
-                    found["Usb4Ip"] = str(args["usb4_ip"]).strip()
+                    found["Usb4Ip"] = ip_args["usb4_ip"]
                 if "lan_ip" in args:
-                    found["LanIp"] = str(args["lan_ip"]).strip()
+                    found["LanIp"] = ip_args["lan_ip"]
                 if "tailscale_ip" in args:
-                    found["TailscaleIp"] = str(args["tailscale_ip"]).strip()
+                    found["TailscaleIp"] = ip_args["tailscale_ip"]
                 if "port" in args:
                     found["Port"] = max(1, min(65535, int(args["port"])))
                 if edge:
@@ -2820,6 +2858,24 @@ def run_self_test() -> int:
                 not ok_android and r_android.get("error") == "unsupported_on_this_server"
                 and tmp_cfg.read_text(encoding="utf-8") == before_android,
                 r_android,
+            )
+
+            # 7d2. Peer route fields must be IP literals; shell text is refused without writing (SEC-5)
+            before_ip = tmp_cfg.read_text(encoding="utf-8")
+            bad_ips = [
+                engine.execute_tool("warp_peers_config", {"action": "set_routes", "peer": peer, field: value})
+                for peer in ("primary", "pixel", "loopback-node")
+                for field in ("usb4_ip", "lan_ip", "tailscale_ip")
+                for value in ("192.0.2.10'; reboot; echo '", '192.0.2.10" & calc & "', "phone.local", "010.0.0.1")
+                if not (peer == "pixel" and field == "usb4_ip")
+            ]
+            check(
+                "warp_peers_config refuses non-IP route fields without writing (SEC-5)",
+                all(not ok and r.get("error") == "invalid_ip" for ok, r in bad_ips)
+                and tmp_cfg.read_text(encoding="utf-8") == before_ip
+                and peer_ip_or_none(" 192.0.2.10 ") == "192.0.2.10" and peer_ip_or_none("2001:DB8::1") == "2001:db8::1"
+                and peer_ip_or_none("") == "" and peer_ip_or_none("fe80::1%12") is None and peer_ip_or_none("1") is None,
+                [r for ok, r in bad_ips if ok or r.get("error") != "invalid_ip"][:3],
             )
 
             # 7e. Shared black-box MCP/REST conformance fixtures (spec/mcp-conformance.json, also run against

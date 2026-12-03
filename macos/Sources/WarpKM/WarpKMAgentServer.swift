@@ -1140,6 +1140,16 @@ final class WarpKMAgentServer: @unchecked Sendable {
         let peerKey = ((args["peer"] as? String) ?? "primary").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !action.isEmpty else { return (false, ["ok": false, "error": "missing_action"]) }
 
+        // Route fields must be IP literals: they reach adb and the phone's shell (SEC-5).
+        var ipArgs: [String: String] = [:]
+        for field in ["usb4_ip", "lan_ip", "tailscale_ip"] where args[field] != nil {
+            guard let raw = args[field] as? String, let ip = PeerAddress.normalize(raw) else {
+                return (false, ["ok": false, "error": "invalid_ip", "field": field,
+                                "hint": "Use an IPv4 or IPv6 address literal, or \"\" to clear the route."])
+            }
+            ipArgs[field] = ip
+        }
+
         return onMain { model -> (Bool, [String: Any]) in
             let isPrimary = (peerKey == "primary" || peerKey == "legion" || peerKey == "mac" || peerKey == model.primaryPeerName.lowercased())
             let isPixel = (peerKey == "pixel" || peerKey == "android" || peerKey == "secondary" || peerKey == model.pixelPeerName.lowercased())
@@ -1160,9 +1170,9 @@ final class WarpKMAgentServer: @unchecked Sendable {
                 func normFrac(_ v: Double) -> Double { v > 1.0 ? v / 100.0 : v }
                 if isPrimary {
                     if let n = args["name"] as? String, !n.trimmingCharacters(in: .whitespaces).isEmpty { model.primaryPeerName = n.trimmingCharacters(in: .whitespaces) }
-                    if let u = args["usb4_ip"] as? String { model.usb4PeerIP = u.trimmingCharacters(in: .whitespaces) }
-                    if let l = args["lan_ip"] as? String { model.lanPeerIP = l.trimmingCharacters(in: .whitespaces) }
-                    if let t = args["tailscale_ip"] as? String { model.tailscalePeerIP = t.trimmingCharacters(in: .whitespaces) }
+                    if let u = ipArgs["usb4_ip"] { model.usb4PeerIP = u }
+                    if let l = ipArgs["lan_ip"] { model.lanPeerIP = l }
+                    if let t = ipArgs["tailscale_ip"] { model.tailscalePeerIP = t }
                     if let e = args["edge"] as? String, let ce = CrossingEdge.fromCLI(e) { model.crossingEdge = ce }
                     if args["position"] != nil || args["span"] != nil || args["physical_inches"] != nil {
                         let pos = (args["position"] as? Double).map(normFrac) ?? model.legionPortal.position
@@ -1175,8 +1185,8 @@ final class WarpKMAgentServer: @unchecked Sendable {
                 if isPixel {
                     if let n = args["name"] as? String, !n.trimmingCharacters(in: .whitespaces).isEmpty { model.pixelPeerName = n.trimmingCharacters(in: .whitespaces) }
                     if let en = args["enabled"] as? Bool { model.pixelEnabled = en }
-                    if let l = args["lan_ip"] as? String { model.pixelLanIP = l.trimmingCharacters(in: .whitespaces) }
-                    if let t = args["tailscale_ip"] as? String { model.pixelTailscaleIP = t.trimmingCharacters(in: .whitespaces) }
+                    if let l = ipArgs["lan_ip"] { model.pixelLanIP = l }
+                    if let t = ipArgs["tailscale_ip"] { model.pixelTailscaleIP = t }
                     if let e = args["edge"] as? String, let pe = OptionalCrossingEdge.fromCLI(e) { model.pixelEdge = pe }
                     if args["position"] != nil || args["span"] != nil || args["physical_inches"] != nil {
                         let pos = (args["position"] as? Double).map(normFrac) ?? model.pixelPortal.position

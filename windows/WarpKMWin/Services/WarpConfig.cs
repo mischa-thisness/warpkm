@@ -474,27 +474,46 @@ Register-ScheduledTask -TaskName 'WarpKM-Peer' -Action $action -Trigger $trigger
     public static string? FindAdbExecutable()
     {
         string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        // adb.exe only: a .cmd/.bat wrapper would have to run through cmd.exe, which re-parses the
+        // arguments (SEC-5).
         string[] candidates =
         {
-            Path.Combine(home, ".local", "bin", "adb.cmd"),
             Path.Combine(home, "AppData", "Local", "Microsoft", "WinGet", "Packages", "Google.PlatformTools_Microsoft.Winget.Source_8wekyb3d8bbwe", "platform-tools", "adb.exe"),
             Path.Combine(home, "AppData", "Local", "Android", "Sdk", "platform-tools", "adb.exe"),
-            "adb.exe",
-            "adb"
+            "adb.exe"
         };
         foreach (var c in candidates)
         {
             if (c.Contains('\\') && File.Exists(c)) return c;
         }
-        return "adb";
+        return "adb.exe";
     }
 
+    /// <summary>
+    /// Bootstraps warpkm-android over adb. Every peer IP must be an IP literal (PeerAddress); the
+    /// launch is refused otherwise, because the peer list ends up in the shell command adb runs on
+    /// the phone. adb is always started directly with an argument list, never through cmd.exe.
+    /// </summary>
     public static Task<bool> StartPixelPeerDaemonAsync(string pixelLanIp, string pixelTsIp, string macLanIp, string macTsIp, string pairingSecret = "")
     {
         return Task.Run(() =>
         {
             try
             {
+                var ips = new[] { ("PixelLanIp", pixelLanIp), ("PixelTailscaleIp", pixelTsIp), ("LanPeerIp", macLanIp), ("TailscalePeerIp", macTsIp) };
+                foreach (var (field, value) in ips)
+                {
+                    if (!PeerAddress.IsValidOrEmpty(value))
+                    {
+                        Log($"[pixel] StartPeer refused: {field} is not an IP address");
+                        return false;
+                    }
+                }
+                pixelLanIp = PeerAddress.Normalize(pixelLanIp)!;
+                pixelTsIp = PeerAddress.Normalize(pixelTsIp)!;
+                macLanIp = PeerAddress.Normalize(macLanIp)!;
+                macTsIp = PeerAddress.Normalize(macTsIp)!;
+
                 string? adb = FindAdbExecutable();
                 if (string.IsNullOrEmpty(adb)) return false;
 
@@ -502,23 +521,23 @@ Register-ScheduledTask -TaskName 'WarpKM-Peer' -Action $action -Trigger $trigger
                 if (string.IsNullOrEmpty(serial))
                 {
                     // Try ADB mDNS discovery for wireless debugging (_adb-tls-connect._tcp)
-                    string mdns = RunProcessCapture(adb, "mdns services", 3000);
-                    var m = Regex.Match(mdns, @"_adb-tls-connect\._tcp\s+([^\s:]+):(\d+)");
-                    if (m.Success)
+                    string mdns = RunProcessCapture(adb, new[] { "mdns", "services" }, 3000);
+                    var m = Regex.Match(mdns, @"_adb-tls-connect\._tcp\s+([^\s:]+):(\d{1,5})\b");
+                    if (m.Success && PeerAddress.IsSafeHost(m.Groups[1].Value))
                     {
                         string host = m.Groups[1].Value;
                         string port = m.Groups[2].Value;
-                        RunProcessCapture(adb, $"connect {host}:{port}", 3000);
+                        RunProcessCapture(adb, new[] { "connect", $"{host}:{port}" }, 3000);
                         serial = FindFirstOnlineAdbDevice(adb);
                         if (string.IsNullOrEmpty(serial) && !string.IsNullOrWhiteSpace(pixelTsIp))
                         {
-                            RunProcessCapture(adb, $"connect {pixelTsIp}:{port}", 3000);
+                            RunProcessCapture(adb, new[] { "connect", $"{AdbHost(pixelTsIp)}:{port}" }, 3000);
                             serial = FindFirstOnlineAdbDevice(adb);
                         }
                     }
                     else if (!string.IsNullOrWhiteSpace(pixelLanIp))
                     {
-                        RunProcessCapture(adb, $"connect {pixelLanIp}:5555", 2000);
+                        RunProcessCapture(adb, new[] { "connect", $"{AdbHost(pixelLanIp)}:5555" }, 2000);
                         serial = FindFirstOnlineAdbDevice(adb);
                     }
                 }
@@ -544,20 +563,25 @@ Register-ScheduledTask -TaskName 'WarpKM-Peer' -Action $action -Trigger $trigger
                     }
                 }
 
-                RunProcessCapture(adb, $"-s {serial} shell \"pkill -x warpkm-android 2>/dev/null || true\"", 4000);
+                RunProcessCapture(adb, new[] { "-s", serial, "shell", "pkill -x warpkm-android 2>/dev/null || true" }, 4000);
                 if (File.Exists(localBin))
                 {
-                    RunProcessCapture(adb, $"-s {serial} push \"{localBin}\" /data/local/tmp/warpkm-android", 15000);
+                    RunProcessCapture(adb, new[] { "-s", serial, "push", localBin, "/data/local/tmp/warpkm-android" }, 15000);
                 }
 
                 string localLan = GetLocalLanIpv4() ?? "";
                 string localTs = GetLocalTailscaleIpv4() ?? "";
                 var peerList = new List<string>();
-                if (!string.IsNullOrWhiteSpace(macLanIp)) peerList.Add($"lan:{macLanIp.Trim()}:48890");
-                if (!string.IsNullOrWhiteSpace(macTsIp)) peerList.Add($"ts:{macTsIp.Trim()}:48890");
+                if (!string.IsNullOrWhiteSpace(macLanIp)) peerList.Add($"lan:{macLanIp}:48890");
+                if (!string.IsNullOrWhiteSpace(macTsIp)) peerList.Add($"ts:{macTsIp}:48890");
                 if (!string.IsNullOrWhiteSpace(localLan)) peerList.Add($"lan:{localLan}:48890");
                 if (!string.IsNullOrWhiteSpace(localTs)) peerList.Add($"ts:{localTs}:48890");
                 string peersArg = string.Join(",", peerList.Distinct(StringComparer.OrdinalIgnoreCase));
+                if (!PeerAddress.IsSafePeersArg(peersArg))
+                {
+                    Log("[pixel] StartPeer refused: the peer list holds characters other than [0-9a-z.:,]");
+                    return false;
+                }
 
                 // The pairing secret travels as a file (pushed, then chmod 600) rather than on a command
                 // line, where other processes on either device could read it.
@@ -569,22 +593,22 @@ Register-ScheduledTask -TaskName 'WarpKM-Peer' -Action $action -Trigger $trigger
                     try
                     {
                         File.WriteAllText(tmpSecret, pairingSecret.Trim());
-                        RunProcessCapture(adb, $"-s {serial} push \"{tmpSecret}\" {remoteSecret}", 15000);
+                        RunProcessCapture(adb, new[] { "-s", serial, "push", tmpSecret, remoteSecret }, 15000);
                     }
                     finally
                     {
                         try { File.Delete(tmpSecret); } catch { }
                     }
-                    RunProcessCapture(adb, $"-s {serial} shell \"chmod 600 {remoteSecret}\"", 4000);
+                    RunProcessCapture(adb, new[] { "-s", serial, "shell", $"chmod 600 {remoteSecret}" }, 4000);
                     secretArg = $"-pairing-secret-file {remoteSecret} ";
                 }
                 else
                 {
-                    RunProcessCapture(adb, $"-s {serial} shell \"rm -f {remoteSecret}\"", 4000);
+                    RunProcessCapture(adb, new[] { "-s", serial, "shell", $"rm -f {remoteSecret}" }, 4000);
                 }
 
-                string launchCmd = $"-s {serial} shell \"chmod 755 /data/local/tmp/warpkm-android && setsid /data/local/tmp/warpkm-android -listen :48890 -peers {peersArg} -role client {secretArg}-log /data/local/tmp/warpkm-android.log </dev/null >/dev/null 2>&1 &\"";
-                RunProcessCapture(adb, launchCmd, 5000);
+                string launchCmd = $"chmod 755 /data/local/tmp/warpkm-android && setsid /data/local/tmp/warpkm-android -listen :48890 -peers {peersArg} -role client {secretArg}-log /data/local/tmp/warpkm-android.log </dev/null >/dev/null 2>&1 &";
+                RunProcessCapture(adb, new[] { "-s", serial, "shell", launchCmd }, 5000);
                 Log($"[pixel] StartPeer launched on {serial} (peers={peersArg})");
                 return true;
             }
@@ -596,15 +620,18 @@ Register-ScheduledTask -TaskName 'WarpKM-Peer' -Action $action -Trigger $trigger
         });
     }
 
+    /// <summary>IPv6 literals need brackets in adb's host:port syntax.</summary>
+    private static string AdbHost(string ip) => ip.Contains(':') ? $"[{ip}]" : ip;
+
     private static string FindFirstOnlineAdbDevice(string adb)
     {
-        string outText = RunProcessCapture(adb, "devices", 3000);
+        string outText = RunProcessCapture(adb, new[] { "devices" }, 3000);
         foreach (var line in outText.Split('\n', StringSplitOptions.RemoveEmptyEntries))
         {
             var trimmed = line.Trim();
             if (trimmed.StartsWith("List of devices", StringComparison.OrdinalIgnoreCase)) continue;
             var cols = trimmed.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
-            if (cols.Length >= 2 && cols[1].Equals("device", StringComparison.OrdinalIgnoreCase))
+            if (cols.Length >= 2 && cols[1].Equals("device", StringComparison.OrdinalIgnoreCase) && PeerAddress.IsSafeAdbSerial(cols[0]))
                 return cols[0];
         }
         return "";
@@ -650,19 +677,27 @@ Register-ScheduledTask -TaskName 'WarpKM-Peer' -Action $action -Trigger $trigger
         return null;
     }
 
-    private static string RunProcessCapture(string exe, string args, int timeoutMs)
+    /// <summary>
+    /// Runs <paramref name="exe"/> directly with an argument list (no shell, no cmd.exe), so no
+    /// argument is ever re-parsed on this machine.
+    /// </summary>
+    private static string RunProcessCapture(string exe, IEnumerable<string> args, int timeoutMs)
     {
         try
         {
-            bool isCmd = exe.EndsWith(".cmd", StringComparison.OrdinalIgnoreCase)
-                      || exe.EndsWith(".bat", StringComparison.OrdinalIgnoreCase);
-            var psi = new ProcessStartInfo(isCmd ? "cmd.exe" : exe, isCmd ? $"/c \"\"{exe}\" {args}\"" : args)
+            if (exe.EndsWith(".cmd", StringComparison.OrdinalIgnoreCase) || exe.EndsWith(".bat", StringComparison.OrdinalIgnoreCase))
+            {
+                Log($"[adb] refusing to run a batch file: {exe}");
+                return "";
+            }
+            var psi = new ProcessStartInfo(exe)
             {
                 UseShellExecute = false,
                 CreateNoWindow = true,
                 RedirectStandardOutput = true,
                 RedirectStandardError = true
             };
+            foreach (var a in args) psi.ArgumentList.Add(a);
             using var p = Process.Start(psi);
             if (p == null) return "";
             var stdoutTask = p.StandardOutput.ReadToEndAsync();

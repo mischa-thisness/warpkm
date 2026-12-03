@@ -115,6 +115,7 @@ not read-only because it sends UDP probes. Error codes shared by all servers:
 | `unknown_tool` | no tool of that name |
 | `missing_action` / `unknown_action` | `action` absent or not in the tool's enum |
 | `invalid_role` / `invalid_transport` / `invalid_edge` | value outside the config schema (`config/schema.json`); nothing is written |
+| `invalid_ip` | a `usb4_ip`, `lan_ip` or `tailscale_ip` that is not a plain IPv4/IPv6 literal (no host names, IPv4 leading zeros or IPv6 zones; `""` clears the route); `field` names it and nothing is written. The desktop apps check the stored values again before they run adb |
 | `unknown_or_unrouted_peer` / `peer_not_found` | the peer is not configured or has no route |
 | `locked_to_current` | `warp_switch_target` while the edge is locked and `force` is not true |
 | `input_injection_disabled` / `confirmation_required` | `warp_send_input` guardrails (section 2) |

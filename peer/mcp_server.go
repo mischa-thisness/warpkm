@@ -1278,6 +1278,20 @@ func (s *MCPServer) executePeersConfig(args map[string]any, cfg warpPeerConfig) 
 		edge = v
 	}
 
+	// Route fields must be IP literals: the desktop apps hand them to adb and the
+	// phone's shell (SEC-5).
+	ipArgs := map[string]string{}
+	for _, field := range []string{"usb4_ip", "lan_ip", "tailscale_ip"} {
+		if _, ok := args[field]; !ok {
+			continue
+		}
+		ip, ok := normalizePeerIP(getArgStr(args, field))
+		if !ok {
+			return false, map[string]any{"ok": false, "error": "invalid_ip", "field": field, "hint": "Use an IPv4 or IPv6 address literal, or \"\" to clear the route."}
+		}
+		ipArgs[field] = ip
+	}
+
 	normFrac := func(v float64) float64 {
 		if v > 1.0 {
 			return v / 100.0
@@ -1319,13 +1333,13 @@ func (s *MCPServer) executePeersConfig(args map[string]any, cfg warpPeerConfig) 
 				cfg.PrimaryPeerName = n
 			}
 			if _, ok := args["usb4_ip"]; ok {
-				cfg.Usb4PeerIP = strings.TrimSpace(getArgStr(args, "usb4_ip"))
+				cfg.Usb4PeerIP = ipArgs["usb4_ip"]
 			}
 			if _, ok := args["lan_ip"]; ok {
-				cfg.LanPeerIP = strings.TrimSpace(getArgStr(args, "lan_ip"))
+				cfg.LanPeerIP = ipArgs["lan_ip"]
 			}
 			if _, ok := args["tailscale_ip"]; ok {
-				cfg.TailscalePeerIP = strings.TrimSpace(getArgStr(args, "tailscale_ip"))
+				cfg.TailscalePeerIP = ipArgs["tailscale_ip"]
 			}
 			if edge != "" {
 				cfg.CrossingEdge = edge
@@ -1347,10 +1361,10 @@ func (s *MCPServer) executePeersConfig(args map[string]any, cfg warpPeerConfig) 
 				cfg.PixelEnabled = getArgBool(args, "enabled", cfg.PixelEnabled)
 			}
 			if _, ok := args["lan_ip"]; ok {
-				cfg.PixelLanIP = strings.TrimSpace(getArgStr(args, "lan_ip"))
+				cfg.PixelLanIP = ipArgs["lan_ip"]
 			}
 			if _, ok := args["tailscale_ip"]; ok {
-				cfg.PixelTailscaleIP = strings.TrimSpace(getArgStr(args, "tailscale_ip"))
+				cfg.PixelTailscaleIP = ipArgs["tailscale_ip"]
 			}
 			if edge != "" {
 				cfg.PixelEdge = edge
@@ -1391,13 +1405,13 @@ func (s *MCPServer) executePeersConfig(args map[string]any, cfg warpPeerConfig) 
 				ep.Enabled = getArgBool(args, "enabled", ep.Enabled)
 			}
 			if _, ok := args["usb4_ip"]; ok {
-				ep.Usb4IP = strings.TrimSpace(getArgStr(args, "usb4_ip"))
+				ep.Usb4IP = ipArgs["usb4_ip"]
 			}
 			if _, ok := args["lan_ip"]; ok {
-				ep.LanIP = strings.TrimSpace(getArgStr(args, "lan_ip"))
+				ep.LanIP = ipArgs["lan_ip"]
 			}
 			if _, ok := args["tailscale_ip"]; ok {
-				ep.TailscaleIP = strings.TrimSpace(getArgStr(args, "tailscale_ip"))
+				ep.TailscaleIP = ipArgs["tailscale_ip"]
 			}
 			if raw, ok := args["port"]; ok {
 				ep.Port = int(clampInt32(int32(toInt(raw, DefaultPort)), 1, 65535))

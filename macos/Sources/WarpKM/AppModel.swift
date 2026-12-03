@@ -567,11 +567,18 @@ final class AppModel: ObservableObject {
 
     func startPixelPeerDaemon() {
         guard !pixelDaemonBusy else { return }
+        // Every peer IP reaches adb and the phone's shell, so only IP literals are used (SEC-5).
+        let fields = [("Pixel LAN IP", pixelLanIP), ("Pixel Tailscale IP", pixelTailscaleIP),
+                      ("LAN peer IP", lanPeerIP), ("Tailscale peer IP", tailscalePeerIP)]
+        for (label, value) in fields where !PeerAddress.isValidOrEmpty(value) {
+            WarpLog.write("Pixel UHID launcher refused: \(label) is not an IP address")
+            return
+        }
         pixelDaemonBusy = true
-        let pxLan = pixelLanIP
-        let pxTs = pixelTailscaleIP
-        let lgLan = lanPeerIP
-        let lgTs = tailscalePeerIP
+        let pxLan = PeerAddress.normalize(pixelLanIP) ?? ""
+        let pxTs = PeerAddress.normalize(pixelTailscaleIP) ?? ""
+        let lgLan = PeerAddress.normalize(lanPeerIP) ?? ""
+        let lgTs = PeerAddress.normalize(tailscalePeerIP) ?? ""
         let pairingSecret = (WarpKMAgentServer.loadSharedConfig()[WireAuth.configKey] as? String ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
@@ -589,6 +596,11 @@ final class AppModel: ObservableObject {
             addPeer("lan", lgLan)
             addPeer("ts", lgTs)
             let peersArg = peerParts.joined(separator: ",")
+            guard PeerAddress.isSafePeersArg(peersArg) else {
+                WarpLog.write("Pixel UHID launcher refused: the peer list holds characters other than [0-9a-z.:,]")
+                DispatchQueue.main.async { self?.pixelDaemonBusy = false }
+                return
+            }
 
             let script = #"""
             ADB=""
