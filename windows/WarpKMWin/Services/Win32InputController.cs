@@ -2001,20 +2001,22 @@ public sealed class Win32InputController : IDisposable
         {
             string txt = GetClipboardText();
             if (string.IsNullOrEmpty(txt)) return;
-            if (txt.Length > 1350)
-            {
-                txt = txt[..1350];
-                if (txt.Length > 0 && char.IsHighSurrogate(txt[^1]))
-                    txt = txt[..^1];
-            }
-            if (string.IsNullOrEmpty(txt)) return;
             bool changed;
             lock (_lock)
             {
                 changed = !_lastClipSentByTarget.TryGetValue(target, out var prev) || !string.Equals(txt, prev, StringComparison.Ordinal);
                 if (changed) _lastClipSentByTarget[target] = txt;
             }
-            if (changed) _udp.SendClipboardText(txt, target);
+            if (!changed) return;
+            // Never replace the peer's clipboard with a cut-off copy (COR-18): text over the
+            // CLIPBOARD_TEXT limit is not synced automatically, as on the Go peer.
+            int size = System.Text.Encoding.UTF8.GetByteCount(txt);
+            if (size > UdpEngine.MaxClipboardBytes)
+            {
+                SystemHelpers.Log($"[clipboard] not synced to {target}: {size} bytes exceeds the {UdpEngine.MaxClipboardBytes}-byte limit");
+                return;
+            }
+            _udp.SendClipboardText(txt, target);
         });
     }
 

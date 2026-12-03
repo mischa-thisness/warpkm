@@ -51,7 +51,7 @@ Licensed under the [MIT License](LICENSE).
 - **Full Windows ↔ macOS Feature Parity:**
   - Unified 4-tab dark flyout (`Control`, `Bindings`, `Latency`, `Tuning`), 5-pill transport bar, interactive drag-to-align desk canvas, and dual-target Latency & Jitter Lab.
   - Global flyout toggle (`Ctrl + Opt + W` on macOS / `Ctrl + Alt + W` on Windows) and hardware panic release (`Ctrl + Opt + Cmd + Esc` / `Ctrl + Alt + Win + Esc`).
-  - Zero-allocation lock-free input hooks (`WH_MOUSE_LL`/`WH_KEYBOARD_LL` + Raw Input on Windows; dual `CGEventTap` + `CGWarp` spike shield on macOS), bidirectional media keys, smooth wheel scrolling, and UTF-8 boundary-safe clipboard sync.
+  - Zero-allocation lock-free input hooks (`WH_MOUSE_LL`/`WH_KEYBOARD_LL` + Raw Input on Windows; dual `CGEventTap` + `CGWarp` spike shield on macOS), bidirectional media keys, smooth wheel scrolling, and clipboard sync for text up to 1350 UTF-8 bytes (longer text is not synced automatically; explicit agent pushes cut it at a character boundary and report `truncated`).
 
 ---
 

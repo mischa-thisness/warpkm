@@ -1058,13 +1058,16 @@ final class WarpKMAgentServer: @unchecked Sendable {
             let setLocal = (args["set_local"] as? Bool) ?? false
             guard !text.isEmpty else { return (false, ["ok": false, "error": "empty_clipboard_text"]) }
             if setLocal { InputController.writeLocalClipboardText(text) }
+            // An explicit push sends the longest UTF-8-safe prefix and says when it cut (COR-18).
+            let sentBytes = UDPEngine.utf8PrefixSafe(text, maxBytes: UDPEngine.maxClipboardBytes).count
+            let totalBytes = text.utf8.count
 
             if action == "push_to_peer" {
                 let peerArg = ((args["peer"] as? String) ?? "primary").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
                 let isPx = (peerArg == "pixel" || peerArg == "android" || peerArg == (onMain { $0.pixelPeerName.lowercased() } ?? "phone-peer"))
                 m.udp.sendClipboardText(text, target: isPx ? .pixel : .legion)
                 let peerName = onMain { isPx ? $0.pixelPeerName : $0.primaryPeerName } ?? peerArg
-                return (true, ["ok": true, "action": action, "peer": peerName, "bytes_utf8": min(1350, text.utf8.count), "set_local": setLocal])
+                return (true, ["ok": true, "action": action, "peer": peerName, "bytes_utf8": sentBytes, "bytes_total": totalBytes, "truncated": sentBytes < totalBytes, "set_local": setLocal])
             }
             if action == "sync_all" {
                 let names = onMain { model -> [String] in
@@ -1076,7 +1079,7 @@ final class WarpKMAgentServer: @unchecked Sendable {
                     }
                     return list
                 } ?? []
-                return (true, ["ok": true, "action": "sync_all", "peers_pushed": names, "bytes_utf8": min(1350, text.utf8.count), "set_local": setLocal])
+                return (true, ["ok": true, "action": "sync_all", "peers_pushed": names, "bytes_utf8": sentBytes, "bytes_total": totalBytes, "truncated": sentBytes < totalBytes, "set_local": setLocal])
             }
             return (false, ["ok": false, "error": "unknown_action", "action": action])
 

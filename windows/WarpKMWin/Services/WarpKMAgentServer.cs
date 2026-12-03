@@ -1026,6 +1026,10 @@ public sealed class WarpKMAgentServer : IDisposable
                     return (false, new { ok = false, error = "empty_clipboard_text" });
 
                 if (setLocal) Win32InputController.WriteLocalClipboardText(text);
+                // An explicit push sends the longest UTF-8-safe prefix and says when it cut (COR-18).
+                int sentBytes = UdpEngine.ClipboardPayloadBytes(text);
+                int totalBytes = Encoding.UTF8.GetByteCount(text);
+                bool truncated = sentBytes < totalBytes;
 
                 if (action == "push_to_peer")
                 {
@@ -1039,7 +1043,9 @@ public sealed class WarpKMAgentServer : IDisposable
                             ok = true,
                             action,
                             peer = resolved.Value == RemoteTarget.Pixel ? cfg.PixelPeerName : cfg.PrimaryPeerName,
-                            bytes_utf8 = Math.Min(1350, Encoding.UTF8.GetByteCount(text)),
+                            bytes_utf8 = sentBytes,
+                            bytes_total = totalBytes,
+                            truncated,
                             set_local = setLocal
                         });
                     }
@@ -1049,7 +1055,7 @@ public sealed class WarpKMAgentServer : IDisposable
                         string ip = FirstNonEmpty(extra.Usb4Ip, extra.LanIp, extra.TailscaleIp);
                         if (string.IsNullOrEmpty(ip)) return (false, new { ok = false, error = "peer_has_no_route", peer = extra.Name });
                         _vm.Udp.SendClipboardToIp(ip, extra.Port, text);
-                        return (true, new { ok = true, action, peer = extra.Name, ip, bytes_utf8 = Math.Min(1350, Encoding.UTF8.GetByteCount(text)) });
+                        return (true, new { ok = true, action, peer = extra.Name, ip, bytes_utf8 = sentBytes, bytes_total = totalBytes, truncated });
                     }
                     return (false, new { ok = false, error = "unknown_peer", peer = peerArg });
                 }
@@ -1078,7 +1084,9 @@ public sealed class WarpKMAgentServer : IDisposable
                         ok = true,
                         action = "sync_all",
                         peers_pushed = pushed,
-                        bytes_utf8 = Math.Min(1350, Encoding.UTF8.GetByteCount(text)),
+                        bytes_utf8 = sentBytes,
+                        bytes_total = totalBytes,
+                        truncated,
                         set_local = setLocal
                     });
                 }

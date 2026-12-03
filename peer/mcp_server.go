@@ -1053,7 +1053,9 @@ func (s *MCPServer) executeTool(name string, args map[string]any) (bool, map[str
 		if getArgBool(args, "set_local", false) {
 			s.platform().SetClipboardText(txt)
 		}
+		// An explicit push sends the longest UTF-8-safe prefix and says when it cut (COR-18).
 		clipBytes := utf8SafePrefix([]byte(txt), MaxClipboardBytes)
+		truncated := len(clipBytes) < len(txt)
 		sendClip := func(ip string, port int) {
 			_ = sendStandaloneUDPPacket(ip, port, func(sid uint32) []byte {
 				pkt := make([]byte, HeaderSize+len(clipBytes))
@@ -1072,7 +1074,7 @@ func (s *MCPServer) executeTool(name string, args map[string]any) (bool, map[str
 				return false, map[string]any{"ok": false, "error": "unknown_or_unrouted_peer", "peer": peer}
 			}
 			sendClip(ip, port)
-			return true, map[string]any{"ok": true, "action": action, "peer": peerName, "ip": ip, "bytes_utf8": len(clipBytes)}
+			return true, map[string]any{"ok": true, "action": action, "peer": peerName, "ip": ip, "bytes_utf8": len(clipBytes), "bytes_total": len(txt), "truncated": truncated}
 		}
 		if action == "sync_all" {
 			var pushed []string
@@ -1100,7 +1102,7 @@ func (s *MCPServer) executeTool(name string, args map[string]any) (bool, map[str
 					pushed = append(pushed, firstNonEmptyStr(ep.Name, ep.ID))
 				}
 			}
-			return true, map[string]any{"ok": true, "action": "sync_all", "peers_pushed": pushed, "bytes_utf8": len(clipBytes)}
+			return true, map[string]any{"ok": true, "action": "sync_all", "peers_pushed": pushed, "bytes_utf8": len(clipBytes), "bytes_total": len(txt), "truncated": truncated}
 		}
 		return false, map[string]any{"ok": false, "error": "unknown_action", "action": action}
 

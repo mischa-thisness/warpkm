@@ -504,13 +504,19 @@ func (a *Agent) sendLeave(addr *net.UDPAddr, edge uint8, norm uint16) {
 	if !a.clipboardSync.Load() {
 		return
 	}
-	if clip := a.platform().ClipboardText(); clip != "" && len(clip) <= MaxClipboardBytes {
+	if clip := a.platform().ClipboardText(); clip != "" {
 		a.mu.Lock()
 		changed := clip != a.lastClipSent
 		if changed {
 			a.lastClipSent = clip
 		}
 		a.mu.Unlock()
+		// Never replace the host's clipboard with a cut-off copy (COR-18): text over the
+		// CLIPBOARD_TEXT limit is not synced automatically; say so once per clipboard change.
+		if changed && len(clip) > MaxClipboardBytes {
+			log.Printf("[clipboard] not synced: %d bytes exceeds the %d-byte limit", len(clip), MaxClipboardBytes)
+			changed = false
+		}
 		if changed {
 			cbuf := make([]byte, HeaderSize+len(clip))
 			encodeHeader(cbuf, Header{

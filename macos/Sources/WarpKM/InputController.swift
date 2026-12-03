@@ -919,9 +919,15 @@ final class InputController {
                 self.lastClipSentByTarget[resolvedTarget] = str
             }
             self.lock.unlock()
-            if !alreadySent {
-                self.udp.sendClipboardText(str, target: resolvedTarget)
+            guard !alreadySent else { return }
+            // Never replace the peer's clipboard with a cut-off copy (COR-18): text over the
+            // CLIPBOARD_TEXT limit is not synced automatically, as on the Go peer.
+            let size = str.utf8.count
+            if size > UDPEngine.maxClipboardBytes {
+                WarpLog.write("[clipboard] not synced to \(resolvedTarget.label): \(size) bytes exceeds the \(UDPEngine.maxClipboardBytes)-byte limit")
+                return
             }
+            self.udp.sendClipboardText(str, target: resolvedTarget)
         }
     }
 

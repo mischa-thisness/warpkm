@@ -1547,7 +1547,10 @@ class WarpKMStandaloneEngine:
             set_local = bool_arg(args, "set_local", False)
             if set_local:
                 write_local_clipboard(text)
+            # An explicit push sends the longest UTF-8-safe prefix and says when it cut (COR-18).
             clip_bytes = utf8_safe_prefix(text, 1350)
+            total_bytes = len(text.encode("utf-8"))
+            clip_report = {"bytes_utf8": len(clip_bytes), "bytes_total": total_bytes, "truncated": len(clip_bytes) < total_bytes}
             sid = random.randint(1, 0xFFFFFFFF)
             pkt = wkm_encode_header(MSG_CLIPBOARD_TEXT, 1, time.monotonic_ns(), sid) + clip_bytes
             if action == "push_to_peer":
@@ -1557,7 +1560,7 @@ class WarpKMStandaloneEngine:
                     return False, {"ok": False, "error": "unknown_or_unrouted_peer", "peer": peer_arg}
                 if wkm_send_udp(ip, port, pkt):
                     self.tx_packets += 1
-                return True, {"ok": True, "action": action, "peer": peer_name, "ip": ip, "bytes_utf8": len(clip_bytes), "set_local": set_local}
+                return True, {"ok": True, "action": action, "peer": peer_name, "ip": ip, **clip_report, "set_local": set_local}
             if action == "sync_all":
                 pushed: List[str] = []
                 for key in ("primary", "pixel"):
@@ -1574,7 +1577,7 @@ class WarpKMStandaloneEngine:
                     if ip and wkm_send_udp(ip, port, pkt):
                         self.tx_packets += 1
                         pushed.append(pn)
-                return True, {"ok": True, "action": "sync_all", "peers_pushed": pushed, "bytes_utf8": len(clip_bytes), "set_local": set_local}
+                return True, {"ok": True, "action": "sync_all", "peers_pushed": pushed, **clip_report, "set_local": set_local}
             return False, {"ok": False, "error": "unknown_action", "action": action}
 
         if name == "warp_peers_config":
@@ -2684,6 +2687,18 @@ def run_self_test() -> int:
                 "params": {"name": "warp_clipboard", "arguments": {"action": "push_to_peer", "peer": "loopback-node", "text": "hello-warpkm"}},
             })
             check("warp_clipboard push_to_peer", st == 200 and not r_clip["result"]["isError"], r_clip)
+            clip_sc = r_clip.get("result", {}).get("structuredContent", {})
+            check("warp_clipboard short push is not truncated", clip_sc.get("truncated") is False and clip_sc.get("bytes_utf8") == 12, r_clip)
+            st, _, r_clip_long = http_call("POST", "/mcp", {
+                "jsonrpc": "2.0", "id": 13, "method": "tools/call",
+                "params": {"name": "warp_clipboard", "arguments": {"action": "push_to_peer", "peer": "loopback-node", "text": "é" * 700}},
+            })
+            long_sc = r_clip_long.get("result", {}).get("structuredContent", {})
+            check(
+                "warp_clipboard reports a cut at a UTF-8 boundary",
+                st == 200 and long_sc.get("truncated") is True and long_sc.get("bytes_utf8") == 1350 and long_sc.get("bytes_total") == 1400,
+                r_clip_long,
+            )
 
             # 5b. With a PairingSecret, probes are authenticated end to end and plain peers stop answering
             auth_key = os.urandom(32)

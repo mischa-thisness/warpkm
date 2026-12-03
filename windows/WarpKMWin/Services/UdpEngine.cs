@@ -774,7 +774,7 @@ public sealed class UdpEngine : IDisposable
         if (string.IsNullOrWhiteSpace(ip) || string.IsNullOrEmpty(text)) return;
         if (!IPAddress.TryParse(ip.Trim(), out var addr)) return;
         byte[] utf8 = Encoding.UTF8.GetBytes(text);
-        int len = Utf8SafePrefixLength(utf8, 1350);
+        int len = Utf8SafePrefixLength(utf8, MaxClipboardBytes);
         if (len <= 0) return;
         var pkt = new byte[WkmProto.HeaderSize + len];
         WkmProto.EncodeHeader(pkt, WkmProto.MsgClipboardText, NextSeq(), WkmProto.MonotonicNowNs(), SessionId);
@@ -855,13 +855,19 @@ public sealed class UdpEngine : IDisposable
     {
         if (string.IsNullOrEmpty(text)) return;
         byte[] utf8 = Encoding.UTF8.GetBytes(text);
-        int len = Utf8SafePrefixLength(utf8, 1350);
+        int len = Utf8SafePrefixLength(utf8, MaxClipboardBytes);
         if (len <= 0) return;
         var pkt = new byte[WkmProto.HeaderSize + len];
         WkmProto.EncodeHeader(pkt, WkmProto.MsgClipboardText, NextSeq(), WkmProto.MonotonicNowNs(), SessionId);
         Buffer.BlockCopy(utf8, 0, pkt, WkmProto.HeaderSize, len);
         SendToTarget(pkt, target);
     }
+
+    /// <summary>CLIPBOARD_TEXT payload limit in UTF-8 bytes (spec/wkm1.md).</summary>
+    public const int MaxClipboardBytes = 1350;
+
+    /// <summary>UTF-8 bytes an explicit clipboard push of <paramref name="text"/> sends: the longest character-safe prefix.</summary>
+    public static int ClipboardPayloadBytes(string text) => Utf8SafePrefixLength(Encoding.UTF8.GetBytes(text), MaxClipboardBytes);
 
     /// <summary>Length of the longest prefix of <paramref name="utf8"/> within <paramref name="maxBytes"/> that ends on a character boundary.</summary>
     internal static int Utf8SafePrefixLength(byte[] utf8, int maxBytes)

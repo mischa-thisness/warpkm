@@ -123,7 +123,10 @@ of silence.
 
 The payload is UTF-8 without a terminator. Text longer than 1350 bytes MUST be cut to the longest
 prefix of at most 1350 bytes that does not end inside a multi-byte character (back up while the
-byte at the cut position is a continuation byte `10xxxxxx`). Receivers MUST accept clipboard
+byte at the cut position is a continuation byte `10xxxxxx`). Automatic clipboard sync on a
+crossing MUST NOT send text longer than 1350 bytes at all (it logs and skips it, so a peer's
+clipboard is never replaced by a cut-off copy); only explicit pushes through the agent API send
+the cut prefix, and they report `truncated: true` (spec/mcp.md). Receivers MUST accept clipboard
 text only from the peer that currently controls them (or that handed control back within the
 last 3 s), at most one update per 200 ms, and only when `ClipboardSync` is on.
 
