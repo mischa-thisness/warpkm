@@ -1,0 +1,182 @@
+{
+ "$comment": "Black-box request/response fixtures for every WarpKM MCP/REST server (spec/mcp.md). Run them in order. 'expect.json' maps a dotted path into the response body to a value, or to a matcher: {\"$len\": n} or {\"$exists\": true}. Cases with 'mutates' change config.json and cases with 'needs_seed' need the server to run on a throwaway config that contains 'seed_config'; both run only in isolated mode, never against a real installation. 'servers' limits a case to the listed implementations (go, python, swift, csharp).",
+ "seed_config": {"agent_remote_token": "conformance-placeholder-token"},
+ "cases": [
+  {
+   "name": "discovery manifest",
+   "request": {"method": "GET", "path": "/.well-known/agent.json"},
+   "expect": {"status": 200, "headers": {"Cache-Control": "no-store"}, "json": {"name": "warpkm", "schema_version": "1.0"}}
+  },
+  {
+   "name": "openapi document",
+   "request": {"method": "GET", "path": "/openapi.json"},
+   "expect": {"status": 200, "json": {"openapi": "3.1.0"}}
+  },
+  {
+   "name": "browser Origin is refused",
+   "request": {"method": "GET", "path": "/api/v1/status", "headers": {"Origin": "https://evil.example"}},
+   "expect": {"status": 403, "json": {"error": "browser_origin_forbidden"}}
+  },
+  {
+   "name": "wrong bearer token is refused on loopback",
+   "needs_seed": true,
+   "request": {"method": "GET", "path": "/api/v1/status", "headers": {"Authorization": "Bearer conformance-wrong-token"}},
+   "expect": {"status": 403}
+  },
+  {
+   "name": "REST status",
+   "request": {"method": "GET", "path": "/api/v1/status"},
+   "expect": {"status": 200, "headers": {"Cache-Control": "no-store"}}
+  },
+  {
+   "name": "REST config redacts secrets",
+   "needs_seed": true,
+   "request": {"method": "GET", "path": "/api/v1/config"},
+   "expect": {"status": 200, "json": {"agent_remote_token": "***REDACTED***"}}
+  },
+  {
+   "name": "unknown REST route",
+   "request": {"method": "GET", "path": "/api/v1/conformance-no-such-route"},
+   "expect": {"status": 404, "json": {"error": "not_found"}}
+  },
+  {
+   "name": "initialize with a supported protocol version",
+   "request": {"method": "POST", "path": "/mcp", "body": {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2026-01-26"}}},
+   "expect": {"status": 200, "json": {"jsonrpc": "2.0", "id": 1, "result.protocolVersion": "2026-01-26", "result.serverInfo.name": "warpkm", "result.capabilities.tools": {"$exists": true}}}
+  },
+  {
+   "name": "initialize falls back for an unknown protocol version",
+   "request": {"method": "POST", "path": "/mcp", "body": {"jsonrpc": "2.0", "id": 2, "method": "initialize", "params": {"protocolVersion": "1999-01-01"}}},
+   "expect": {"status": 200, "json": {"result.protocolVersion": "2025-11-25"}}
+  },
+  {
+   "name": "notification gets 202 and no body",
+   "request": {"method": "POST", "path": "/mcp", "body": {"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}}},
+   "expect": {"status": 202}
+  },
+  {
+   "name": "ping",
+   "request": {"method": "POST", "path": "/mcp", "body": {"jsonrpc": "2.0", "id": 3, "method": "ping", "params": {}}},
+   "expect": {"status": 200, "json": {"id": 3, "result": {"$exists": true}}}
+  },
+  {
+   "name": "unknown JSON-RPC method",
+   "request": {"method": "POST", "path": "/mcp", "body": {"jsonrpc": "2.0", "id": 4, "method": "conformance/no-such-method", "params": {}}},
+   "expect": {"status": 200, "json": {"error.code": -32601}}
+  },
+  {
+   "name": "tools/list",
+   "request": {"method": "POST", "path": "/mcp", "body": {"jsonrpc": "2.0", "id": 5, "method": "tools/list", "params": {}}},
+   "expect": {"status": 200, "json": {"result.tools": {"$len": 10}}, "tools_contract": true}
+  },
+  {
+   "name": "resources/list",
+   "request": {"method": "POST", "path": "/mcp", "body": {"jsonrpc": "2.0", "id": 6, "method": "resources/list", "params": {}}},
+   "expect": {"status": 200, "json": {"result.resources": {"$len": 4}}, "resources_contract": true}
+  },
+  {
+   "name": "prompts/list",
+   "request": {"method": "POST", "path": "/mcp", "body": {"jsonrpc": "2.0", "id": 7, "method": "prompts/list", "params": {}}},
+   "expect": {"status": 200, "json": {"result.prompts": {"$len": 3}}, "prompts_contract": true}
+  },
+  {
+   "name": "prompts/get",
+   "request": {"method": "POST", "path": "/mcp", "body": {"jsonrpc": "2.0", "id": 8, "method": "prompts/get", "params": {"name": "diagnose-kvm-latency"}}},
+   "expect": {"status": 200, "json": {"result.messages": {"$len": 1}}}
+  },
+  {
+   "name": "prompts/get with an unknown prompt",
+   "request": {"method": "POST", "path": "/mcp", "body": {"jsonrpc": "2.0", "id": 9, "method": "prompts/get", "params": {"name": "conformance-no-such-prompt"}}},
+   "expect": {"status": 200, "json": {"error.code": -32602}}
+  },
+  {
+   "name": "resources/read redacts secrets",
+   "needs_seed": true,
+   "request": {"method": "POST", "path": "/mcp", "body": {"jsonrpc": "2.0", "id": 10, "method": "resources/read", "params": {"uri": "warpkm://config"}}},
+   "expect": {"status": 200, "json": {"result.contents": {"$len": 1}}, "text_contains": "***REDACTED***"}
+  },
+  {
+   "name": "resources/read with an unknown URI",
+   "request": {"method": "POST", "path": "/mcp", "body": {"jsonrpc": "2.0", "id": 11, "method": "resources/read", "params": {"uri": "warpkm://conformance-no-such-resource"}}},
+   "expect": {"status": 200, "json": {"error.code": -32602}}
+  },
+  {
+   "name": "tools/call warp_status",
+   "request": {"method": "POST", "path": "/mcp", "body": {"jsonrpc": "2.0", "id": 12, "method": "tools/call", "params": {"name": "warp_status", "arguments": {}}}},
+   "expect": {"status": 200, "json": {"result.isError": false, "result.structuredContent": {"$exists": true}, "result.content": {"$len": 1}}}
+  },
+  {
+   "name": "tools/call with an unknown tool",
+   "request": {"method": "POST", "path": "/mcp", "body": {"jsonrpc": "2.0", "id": 13, "method": "tools/call", "params": {"name": "warp_conformance_no_such_tool", "arguments": {}}}},
+   "expect": {"status": 200, "json": {"result.isError": true, "result.structuredContent.error": "unknown_tool"}}
+  },
+  {
+   "name": "warp_control without an action",
+   "request": {"method": "POST", "path": "/mcp", "body": {"jsonrpc": "2.0", "id": 14, "method": "tools/call", "params": {"name": "warp_control", "arguments": {}}}},
+   "expect": {"status": 200, "json": {"result.isError": true, "result.structuredContent.error": "missing_action"}}
+  },
+  {
+   "name": "warp_control with an unknown action",
+   "request": {"method": "POST", "path": "/mcp", "body": {"jsonrpc": "2.0", "id": 15, "method": "tools/call", "params": {"name": "warp_control", "arguments": {"action": "conformance_no_such_action"}}}},
+   "expect": {"status": 200, "json": {"result.isError": true, "result.structuredContent.error": "unknown_action"}}
+  },
+  {
+   "name": "start_android_peer is refused where it is not implemented",
+   "servers": ["go", "python"],
+   "request": {"method": "POST", "path": "/mcp", "body": {"jsonrpc": "2.0", "id": 16, "method": "tools/call", "params": {"name": "warp_control", "arguments": {"action": "start_android_peer"}}}},
+   "expect": {"status": 200, "json": {"result.isError": true, "result.structuredContent.error": "unsupported_on_this_server"}}
+  },
+  {
+   "name": "warp_send_input is off by default",
+   "needs_seed": true,
+   "request": {"method": "POST", "path": "/mcp", "body": {"jsonrpc": "2.0", "id": 17, "method": "tools/call", "params": {"name": "warp_send_input", "arguments": {"target": "primary", "action": "key_chord", "keys": ["a"], "confirm": true}}}},
+   "expect": {"status": 200, "json": {"result.isError": true, "result.structuredContent.error": "input_injection_disabled"}}
+  },
+  {
+   "name": "REST tool error maps to 400",
+   "request": {"method": "POST", "path": "/api/v1/control", "body": {"action": "conformance_no_such_action"}},
+   "expect": {"status": 400, "json": {"ok": false, "error": "unknown_action"}}
+  },
+  {
+   "name": "REST generic tool route",
+   "request": {"method": "POST", "path": "/api/v1/tool/warp_status", "body": {}},
+   "expect": {"status": 200}
+  },
+  {
+   "name": "the string \"false\" does not enable input injection",
+   "mutates": true,
+   "request": {"method": "POST", "path": "/mcp", "body": {"jsonrpc": "2.0", "id": 18, "method": "tools/call", "params": {"name": "warp_preferences", "arguments": {"action": "set", "agent_allow_input_injection": "false"}}}},
+   "expect": {"status": 200, "json": {"result.isError": false}}
+  },
+  {
+   "name": "warp_send_input stays off after the string \"false\"",
+   "mutates": true,
+   "request": {"method": "POST", "path": "/mcp", "body": {"jsonrpc": "2.0", "id": 19, "method": "tools/call", "params": {"name": "warp_send_input", "arguments": {"target": "primary", "action": "key_chord", "keys": ["a"], "confirm": true}}}},
+   "expect": {"status": 200, "json": {"result.isError": true, "result.structuredContent.error": "input_injection_disabled"}}
+  },
+  {
+   "name": "kill switch: agent_mcp_enabled=false",
+   "mutates": true,
+   "request": {"method": "POST", "path": "/mcp", "body": {"jsonrpc": "2.0", "id": 20, "method": "tools/call", "params": {"name": "warp_preferences", "arguments": {"action": "set", "agent_mcp_enabled": false}}}},
+   "expect": {"status": 200, "json": {"result.isError": false}}
+  },
+  {
+   "name": "kill switch: REST answers 503",
+   "mutates": true,
+   "request": {"method": "GET", "path": "/api/v1/status"},
+   "expect": {"status": 503, "json": {"error": "agent_mcp_disabled"}}
+  },
+  {
+   "name": "kill switch: MCP answers 503",
+   "mutates": true,
+   "request": {"method": "POST", "path": "/mcp", "body": {"jsonrpc": "2.0", "id": 21, "method": "ping", "params": {}}},
+   "expect": {"status": 503, "json": {"error": "agent_mcp_disabled"}}
+  },
+  {
+   "name": "kill switch: discovery still answers",
+   "mutates": true,
+   "request": {"method": "GET", "path": "/.well-known/agent.json"},
+   "expect": {"status": 200, "json": {"name": "warpkm"}}
+  }
+ ]
+}

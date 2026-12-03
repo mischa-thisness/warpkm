@@ -82,6 +82,8 @@ python3 mcp/warpkm_mcp.py --print-config [http|stdio|claude|cursor|antigravity|c
 
 ## MCP Capabilities
 
+The normative API is [`spec/mcp.md`](../spec/mcp.md) with the tool contract in `spec/mcp-tools.json`. Check any running server with `python3 tools/mcp_conformance.py --server go|python|swift|csharp --base-url http://127.0.0.1:18433` (read-only by default).
+
 ### 10 Tools (with MCP Annotations & `structuredContent`)
 
 | Tool | Read-Only | Destructive | What It Controls |

@@ -1,0 +1,101 @@
+{
+ "$comment": "The WarpKM MCP/REST tool contract (spec/mcp.md). Every control server (Go warpkm-peer, macOS app, Windows app, Python warpkm_mcp.py) must list exactly these tools, resources and prompts. 'properties' is the set every server must accept; a server may accept more. tools/mcp_conformance.py and peer/mcp_conformance_test.go check a live server against this file.",
+ "server_name": "warpkm",
+ "protocol_versions": ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25", "2026-01-26"],
+ "fallback_protocol_version": "2025-11-25",
+ "tools": [
+  {
+   "name": "warp_status",
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "required": [],
+   "properties": ["refresh"]
+  },
+  {
+   "name": "warp_list_peers",
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "required": [],
+   "properties": ["include_offline"]
+  },
+  {
+   "name": "warp_switch_target",
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "required": ["target"],
+   "properties": ["target", "force"]
+  },
+  {
+   "name": "warp_control",
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "idempotentHint": false,
+   "required": ["action"],
+   "properties": ["action", "role", "transport"],
+   "actions": ["pause", "resume", "toggle_pause", "lock_to_current", "unlock_screen_edge", "reconnect", "start_android_peer"],
+   "server_support": {
+    "start_android_peer": {
+     "supported": ["swift", "csharp"],
+     "elsewhere": "unsupported_on_this_server"
+    }
+   }
+  },
+  {
+   "name": "warp_clipboard",
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "idempotentHint": false,
+   "required": ["action"],
+   "properties": ["action", "peer", "text", "set_local"],
+   "actions": ["get", "push_to_peer", "sync_all"]
+  },
+  {
+   "name": "warp_peers_config",
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "required": ["action"],
+   "properties": ["action", "peer", "name", "usb4_ip", "lan_ip", "tailscale_ip", "port", "edge", "position", "span", "physical_inches"],
+   "actions": ["upsert_peer", "remove_peer", "set_routes", "set_edge_layout"]
+  },
+  {
+   "name": "warp_preferences",
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "required": ["action"],
+   "properties": ["action", "local_name", "role", "transport", "polling_rate_hz", "sensitivity", "barrier_ms", "swap_cmd_ctrl", "clipboard_sync", "scroll_natural", "hotkey_toggle", "hotkey_panic", "agent_mcp_enabled", "agent_allow_input_injection"],
+   "actions": ["get", "set"]
+  },
+  {
+   "name": "warp_probe_routes",
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "required": [],
+   "properties": ["peer", "samples", "timeout_ms"]
+  },
+  {
+   "name": "warp_send_input",
+   "readOnlyHint": false,
+   "destructiveHint": true,
+   "idempotentHint": false,
+   "required": ["target", "action", "confirm"],
+   "properties": ["target", "action", "keys", "text", "dx", "dy", "button", "confirm"],
+   "actions": ["key_chord", "type_text", "mouse_move", "mouse_click", "mouse_wheel", "release_all"]
+  },
+  {
+   "name": "warp_diagnostics",
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "required": [],
+   "properties": ["include_network_interfaces"]
+  }
+ ],
+ "resources": ["warpkm://status", "warpkm://peers", "warpkm://topology", "warpkm://config"],
+ "prompts": ["optimize-kvm-routing", "configure-three-node-desk", "diagnose-kvm-latency"]
+}

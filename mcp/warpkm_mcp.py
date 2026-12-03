@@ -29,6 +29,7 @@ import contextlib
 import copy
 import hmac
 import http.server
+import importlib.util
 import json
 import os
 import platform
@@ -2496,6 +2497,24 @@ def run_self_test() -> int:
                 and tmp_cfg.read_text(encoding="utf-8") == before_android,
                 r_android,
             )
+
+            # 7e. Shared black-box MCP/REST conformance fixtures (spec/mcp-conformance.json, also run against
+            # the Go server by peer/mcp_conformance_test.go) on a fresh seeded config.
+            conformance_py = Path(__file__).resolve().parent.parent / "tools" / "mcp_conformance.py"
+            if conformance_py.is_file():
+                spec_mod = importlib.util.spec_from_file_location("warpkm_mcp_conformance", conformance_py)
+                if spec_mod is None or spec_mod.loader is None:
+                    raise AssertionError(f"cannot load {conformance_py}")
+                conformance = importlib.util.module_from_spec(spec_mod)
+                spec_mod.loader.exec_module(conformance)
+                tmp_cfg.unlink()
+                save_config(dict(default_config(), **conformance.load_json(conformance.FIXTURES)["seed_config"]))
+                problems = conformance.run(base, "python", isolated=True)
+                check("MCP/REST conformance fixtures and tool contract (spec/mcp-tools.json)", not problems, problems)
+                tmp_cfg.unlink()
+                save_config(default_config())
+            else:
+                print("[SKIP] tools/mcp_conformance.py not found next to this script (installed copy)")
 
             # 8. Kill switch agent_mcp_enabled=false -> 503
             http_call("POST", "/mcp", {

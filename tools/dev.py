@@ -280,7 +280,7 @@ def swift_lint() -> None:
 
 
 def python_check() -> None:
-    for path in (MCP, Path(__file__).resolve(), WKM1_VECTORS):
+    for path in (MCP, Path(__file__).resolve(), WKM1_VECTORS, ROOT / "tools" / "mcp_conformance.py"):
         run([sys.executable, "-m", "py_compile", str(path)])
     # spec/wkm1-vectors.json must be exactly what the reference encoder generates.
     run([sys.executable, str(WKM1_VECTORS)])

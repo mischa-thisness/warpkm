@@ -340,6 +340,7 @@ This project — including its native platform implementations, embedded & stdio
 - [skills/warpkm/SKILL.md](skills/warpkm/SKILL.md) — Drop-in portable AI agent skill.
 - [config/config.example.json](config/config.example.json) — Shared `~/.config/warpkm/config.json` example.
 - [config/schema.json](config/schema.json) and [docs/config.md](docs/config.md) — Config schema and the rules every component follows when it writes the file.
+- [spec/wkm1.md](spec/wkm1.md) and [spec/mcp.md](spec/mcp.md) — The `WKM1` wire protocol and the MCP/REST API, with shared test vectors and conformance fixtures every implementation runs.
 - [SECURITY.md](SECURITY.md) — Security posture and vulnerability reporting.
 - [CONTRIBUTING.md](CONTRIBUTING.md) — Development workflow and test checklist.
 - [LICENSE](LICENSE) — MIT License.
