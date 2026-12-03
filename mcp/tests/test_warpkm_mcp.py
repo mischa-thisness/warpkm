@@ -192,6 +192,17 @@ class ConfigTests(IsolatedConfig):
         self.assertEqual(saved["config_version"], wk.CONFIG_VERSION)
         self.assertFalse(self.cfg_path.with_name("config.json.bak").exists())
 
+    @unittest.skipIf(os.name == "nt", "POSIX permission bits")
+    def test_config_files_are_private(self) -> None:
+        nested = Path(self._tmp.name) / "warpkm" / "config.json"
+        os.environ["WARPKM_CONFIG_PATH"] = str(nested)
+        wk.save_config(wk.load_config())
+        nested.chmod(0o644)
+        wk.save_config(wk.load_config())
+        self.assertEqual(nested.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(nested.with_name("config.json.bak").stat().st_mode & 0o777, 0o600)
+        self.assertEqual(nested.parent.stat().st_mode & 0o777, 0o700)
+
 
 class _FakeApp(http.server.BaseHTTPRequestHandler):
     """Stands in for a running WarpKM app's /mcp endpoint. Behaviour is chosen per request id."""

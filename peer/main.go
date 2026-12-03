@@ -1284,7 +1284,10 @@ func main() {
 	}
 
 	if *logFile != "" {
-		if f, err := os.OpenFile(*logFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644); err == nil {
+		// 0600: the log names peer addresses (SEC-19). Chmod also tightens a file an
+		// older build created 0644.
+		if f, err := os.OpenFile(*logFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600); err == nil {
+			_ = f.Chmod(0600)
 			log.SetOutput(f)
 		}
 	}

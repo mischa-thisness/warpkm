@@ -423,7 +423,7 @@ def save_config(cfg: Dict[str, Any]) -> None:
     unchanged, when it cannot be read or written."""
     path = resolve_config_path()
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         with _config_lock(path):
             raw, err = read_config_file(path)
             if err is not None:

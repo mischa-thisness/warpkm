@@ -143,7 +143,8 @@ final class WarpKMAgentServer: @unchecked Sendable {
     static func updateSharedConfig(_ mutate: (inout [String: Any]) -> Void) -> Bool {
         let path = configPath()
         let url = URL(fileURLWithPath: path)
-        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true,
+                                                 attributes: [.posixPermissions: 0o700])
         guard let unlock = lockConfigFile(path: path) else {
             logConfigOnce("\(path).lock is held by another writer; this change was not saved")
             return false
@@ -170,13 +171,39 @@ final class WarpKMAgentServer: @unchecked Sendable {
         }
         do {
             if let previous = previous {
-                try previous.write(to: URL(fileURLWithPath: path + ".bak"), options: .atomic)
+                try writePrivateFile(previous, to: path + ".bak")
             }
-            try data.write(to: url, options: .atomic)
+            try writePrivateFile(data, to: path)
             return true
         } catch {
             logConfigOnce("\(path) was not saved (\(error.localizedDescription))")
             return false
+        }
+    }
+
+    /// Writes `data` to `path` as a fresh 0600 file (SEC-19): config.json and its .bak hold
+    /// agent_remote_token and PairingSecret. The bytes go to `path`.tmp, created 0600 with O_EXCL
+    /// (so the default umask never applies), which is then renamed over `path`.
+    static func writePrivateFile(_ data: Data, to path: String) throws {
+        let tmp = path + ".tmp"
+        unlink(tmp)
+        let fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
+        guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        var ok = true
+        data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
+            var offset = 0
+            while offset < raw.count {
+                let n = Darwin.write(fd, raw.baseAddress! + offset, raw.count - offset)
+                if n <= 0 { ok = false; break }
+                offset += n
+            }
+        }
+        if fsync(fd) != 0 { ok = false }
+        Darwin.close(fd)
+        guard ok, rename(tmp, path) == 0 else {
+            let code = POSIXErrorCode(rawValue: errno) ?? .EIO
+            unlink(tmp)
+            throw POSIXError(code)
         }
     }
 

@@ -197,7 +197,7 @@ func finishWarpPeerConfig(cfg warpPeerConfig) warpPeerConfig {
 // releases) survive. It refuses, with an error wrapping errConfigUnreadable, when the file on
 // disk cannot be read, and leaves the file unchanged.
 func saveWarpPeerConfig(path string, cfg warpPeerConfig) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return err
 	}
 	unlock, err := lockConfigFile(path)
@@ -243,15 +243,33 @@ func saveWarpPeerConfig(path string, cfg warpPeerConfig) error {
 		return err
 	}
 	if exists {
-		if err := os.WriteFile(path+".bak", prev, 0600); err != nil {
+		if err := writePrivateFile(path+".bak", prev); err != nil {
 			return err
 		}
 	}
 	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0600); err != nil {
+	if err := writePrivateFile(tmp, data); err != nil {
 		return err
 	}
 	return os.Rename(tmp, path)
+}
+
+// writePrivateFile writes data to a fresh 0600 file (SEC-19). config.json and its
+// .bak hold agent_remote_token and PairingSecret; an existing file is removed
+// first so permissions an older writer left behind are not kept.
+func writePrivateFile(path string, data []byte) error {
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		return err
+	}
+	return f.Close()
 }
 
 // lockConfigFile takes config.json.lock, shared with the other WarpKM writers.

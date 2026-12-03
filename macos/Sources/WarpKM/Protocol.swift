@@ -1,5 +1,6 @@
 import Foundation
 import CoreGraphics
+import Darwin
 
 // MARK: - Wire Protocol Constants (WKM1)
 
@@ -62,12 +63,17 @@ enum WarpLog {
     static var configDir: String { NSHomeDirectory() + "/.warpkm" }
     static var logPath: String { configDir + "/warpkm-mac.log" }
 
+    /// The log names peer IPs and the Android launcher's peer list, so it is not mirrored to the
+    /// system log unless WARPKM_NSLOG=1 is set (SEC-19).
+    private static let mirrorToSystemLog = ProcessInfo.processInfo.environment["WARPKM_NSLOG"] == "1"
+
     static func write(_ message: String) {
-        NSLog("[WarpKM] %@", message)
+        if mirrorToSystemLog { NSLog("[WarpKM] %@", message) }
         lock.lock()
         defer { lock.unlock() }
         let fm = FileManager.default
-        try? fm.createDirectory(atPath: configDir, withIntermediateDirectories: true)
+        try? fm.createDirectory(atPath: configDir, withIntermediateDirectories: true,
+                                attributes: [.posixPermissions: 0o700])
         if let attrs = try? fm.attributesOfItem(atPath: logPath),
            let size = attrs[.size] as? UInt64,
            size >= maxBytes {
@@ -77,12 +83,13 @@ enum WarpLog {
         }
         let line = "\(formatter.string(from: Date())) \(message)\n"
         guard let data = line.data(using: .utf8) else { return }
-        if fm.fileExists(atPath: logPath), let fh = FileHandle(forWritingAtPath: logPath) {
-            _ = try? fh.seekToEnd()
-            try? fh.write(contentsOf: data)
-            try? fh.close()
-        } else {
-            try? data.write(to: URL(fileURLWithPath: logPath), options: .atomic)
+        // Created 0600, and tightened if an older build left it 0644 (SEC-19).
+        let fd = open(logPath, O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW, 0o600)
+        guard fd >= 0 else { return }
+        defer { Darwin.close(fd) }
+        _ = fchmod(fd, 0o600)
+        data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
+            if let base = raw.baseAddress { _ = Darwin.write(fd, base, raw.count) }
         }
     }
 }

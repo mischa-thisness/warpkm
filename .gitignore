@@ -37,3 +37,8 @@ warpkmwin-status.json
 *.env
 *.key
 *.pem
+config.json.*
+*.tmp
+*.old
+*.bak
+.warpkm/

@@ -53,6 +53,12 @@ These rules keep four independent writers from destroying each other's settings,
    treated as left behind by a crashed process and removed.
 8. **Backup and atomic replace.** Before each save the previous file is copied to `config.json.bak`.
    The new content is written to `config.json.tmp` and renamed over `config.json`.
+9. **Private files.** `config.json` holds `agent_remote_token` and `PairingSecret` in plain text. On
+   macOS and Linux every writer creates `config.json`, `.tmp` and `.bak` as fresh 0600 files (replacing
+   0644 files older builds left) and creates a missing config directory 0700. The logs (`warpkm-mac.log`,
+   `warpkm-peer -log`) are 0600 too; `WarpKM.app` copies log lines to the system log only with
+   `WARPKM_NSLOG=1`. On Windows the files inherit the user-only ACL of the profile folder. Keep
+   `WARPKM_CONFIG_PATH` inside a folder only you can read.
 
 Peer route keys (`Usb4PeerIp`, `LanPeerIp`, `TailscalePeerIp`, `PixelLanIp`, `PixelTailscaleIp`, and
 `Usb4Ip`/`LanIp`/`TailscaleIp` in `ExtraPeers`) hold plain IPv4 or IPv6 literals, or `""` for no route.
