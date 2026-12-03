@@ -252,6 +252,31 @@ public sealed class WarpKMAgentServer : IDisposable
             .Any(h => string.Equals(h.Trim('[', ']'), host, StringComparison.OrdinalIgnoreCase));
     }
 
+    /// <summary>
+    /// spec/mcp.md section 2 rule 1: without a token the Host header must name a loopback address
+    /// or localhost (any port), so a page whose DNS name rebinds to 127.0.0.1 cannot read the API.
+    /// A missing Host is allowed: browsers always send one.
+    /// </summary>
+    internal static bool HostHeaderAllowed(string? hostHeader)
+    {
+        string h = (hostHeader ?? "").Trim();
+        if (h.Length == 0) return true;
+        if (h.StartsWith('['))
+        {
+            int end = h.IndexOf(']');
+            if (end > 0) h = h[1..end];
+        }
+        else if (h.Count(c => c == ':') == 1)
+        {
+            h = h[..h.IndexOf(':')];
+        }
+        h = h.ToLowerInvariant().TrimEnd('.');
+        if (h == "localhost") return true;
+        if (!IPAddress.TryParse(h, out var ip)) return false;
+        if (ip.IsIPv4MappedToIPv6) ip = ip.MapToIPv4();
+        return IPAddress.IsLoopback(ip);
+    }
+
     private static bool ConstantTimeEquals(string a, string b)
     {
         var ab = Encoding.UTF8.GetBytes(a);
@@ -352,6 +377,7 @@ public sealed class WarpKMAgentServer : IDisposable
                 string routeKey = pathOnly.Trim('/').ToLowerInvariant();
 
                 bool hasOrigin = false;
+                string hostHeader = "";
                 string? providedToken = null;
                 foreach (var line in lines.Skip(1))
                 {
@@ -361,6 +387,7 @@ public sealed class WarpKMAgentServer : IDisposable
                     string hk = line[..colon].Trim();
                     string hv = line[(colon + 1)..].Trim();
                     if (hk.Equals("Origin", StringComparison.OrdinalIgnoreCase)) hasOrigin = true;
+                    else if (hk.Equals("Host", StringComparison.OrdinalIgnoreCase)) hostHeader = hv;
                     else if (hk.Equals("Authorization", StringComparison.OrdinalIgnoreCase) && hv.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
                         providedToken = hv[7..].Trim();
                     else if (hk.Equals("X-WarpKM-Token", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(hv))
@@ -376,6 +403,14 @@ public sealed class WarpKMAgentServer : IDisposable
                 }
 
                 var cfg = _vm.CurrentConfig;
+
+                // 1b. DNS rebinding: without a token, only loopback Host names are served
+                if (string.IsNullOrEmpty(ResolveConfiguredToken(cfg)) && !HostHeaderAllowed(hostHeader))
+                {
+                    await WriteHttpResponseAsync(stream, 403, "application/json",
+                        Encoding.UTF8.GetBytes("{\"ok\":false,\"error\":\"host_not_allowed\"}"), method, null, ct).ConfigureAwait(false);
+                    return;
+                }
 
                 // 2. Token (when configured, for every caller) or loopback-only, compared in constant time,
                 // with a per-address lockout after repeated wrong tokens

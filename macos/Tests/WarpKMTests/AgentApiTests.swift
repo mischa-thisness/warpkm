@@ -58,6 +58,15 @@ final class AgentApiTests: XCTestCase {
         XCTAssertFalse(limiter.blocked("192.0.2.7", now: 100 + WarpKMAgentServer.authFailWindow))
     }
 
+    func testHostHeaderAllowlist() {
+        for host in ["", "127.0.0.1:18433", "127.0.0.1", "localhost:18433", "LOCALHOST.:18433", "[::1]:18433", "::1"] {
+            XCTAssertTrue(WarpKMAgentServer.hostHeaderAllowed(host), host)
+        }
+        for host in ["rebind.example:18433", "rebind.example", "192.0.2.7:18433", "localhost.example", "127.0.0.1.example:80"] {
+            XCTAssertFalse(WarpKMAgentServer.hostHeaderAllowed(host), host)
+        }
+    }
+
     func testRemoteBindNeedsALongToken() {
         XCTAssertNotNil(WarpKMAgentServer.remoteBindRefusal(token: ""))
         XCTAssertNotNil(WarpKMAgentServer.remoteBindRefusal(token: String(repeating: "x", count: WarpKMAgentServer.minRemoteTokenLength - 1)))

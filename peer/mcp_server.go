@@ -256,6 +256,29 @@ func isLoopbackBindHost(host string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
+// hostHeaderAllowed applies spec/mcp.md section 2 rule 1: without a token the Host header must
+// name a loopback address or localhost (any port), so a page whose DNS name rebinds to 127.0.0.1
+// cannot read the API. A missing Host is allowed: browsers always send one.
+func hostHeaderAllowed(hostHeader string) bool {
+	h := strings.TrimSpace(hostHeader)
+	if h == "" {
+		return true
+	}
+	if strings.HasPrefix(h, "[") {
+		if end := strings.Index(h, "]"); end > 0 {
+			h = h[1:end]
+		}
+	} else if strings.Count(h, ":") == 1 {
+		h = h[:strings.Index(h, ":")]
+	}
+	h = strings.TrimSuffix(strings.ToLower(h), ".")
+	if h == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(h)
+	return ip != nil && ip.IsLoopback()
+}
+
 // remoteBindRefusal explains why a non-loopback bind must fall back to loopback, or is "" when
 // the token allows it.
 func remoteBindRefusal(token string) string {
@@ -429,6 +452,12 @@ func (s *MCPServer) serveHTTPRequest(w http.ResponseWriter, r *http.Request) {
 	}
 
 	cfg := loadWarpPeerConfig(s.cfgPath)
+
+	// 1b. DNS rebinding: without a token, only loopback Host names are served
+	if s.resolveToken(cfg) == "" && !hostHeaderAllowed(r.Host) {
+		writeJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": "host_not_allowed"})
+		return
+	}
 
 	// 2. Token (when configured, for every caller) or loopback-only, compared in constant time,
 	// with a per-address lockout after repeated wrong tokens

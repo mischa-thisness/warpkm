@@ -33,7 +33,13 @@ server, then `python3 tools/dev.py test`.
 
 ## 2. Security rules (every server, every transport over HTTP)
 
-1. A request with any `Origin` header is refused with 403 `browser_origin_forbidden`.
+1. A request with any `Origin` header is refused with 403 `browser_origin_forbidden`. Browsers
+   leave `Origin` off same-origin GETs, so without a configured token the `Host` header must also
+   name a loopback address or `localhost` (any port, e.g. `127.0.0.1:18433`, `localhost:18433`,
+   `[::1]:18433`); any other name answers 403 `host_not_allowed`, which stops a page whose DNS
+   name rebinds to 127.0.0.1 from reading the API. A request without `Host` is served (browsers
+   always send one). With a token configured, `Host` is not checked: a browser cannot attach the
+   token, and remote clients may use any name for the server.
 2. When `agent_remote_token` (or `WARPKM_MCP_TOKEN`) is set, **every** client, loopback
    included, must present it (`Authorization: Bearer ...` or `X-WarpKM-Token`), compared in
    constant time: no token answers 403 `token_required`, a different one 403 `invalid_token`.

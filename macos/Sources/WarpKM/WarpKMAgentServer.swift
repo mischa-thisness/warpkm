@@ -307,6 +307,31 @@ final class WarpKMAgentServer: @unchecked Sendable {
 
     private let authFails = AuthFailureLimiter()
 
+    /// spec/mcp.md section 2 rule 1: without a token the Host header must name a loopback address
+    /// or localhost (any port), so a page whose DNS name rebinds to 127.0.0.1 cannot read the API.
+    /// A missing Host is allowed: browsers always send one.
+    static func hostHeaderAllowed(_ header: String) -> Bool {
+        var h = header.trimmingCharacters(in: .whitespaces)
+        if h.isEmpty { return true }
+        if h.hasPrefix("[") {
+            if let end = h.firstIndex(of: "]") { h = String(h[h.index(after: h.startIndex)..<end]) }
+        } else if h.filter({ $0 == ":" }).count == 1, let colon = h.firstIndex(of: ":") {
+            h = String(h[..<colon])
+        }
+        h = h.lowercased()
+        while h.hasSuffix(".") { h.removeLast() }
+        if h == "localhost" { return true }
+        var v4 = in_addr()
+        if inet_pton(AF_INET, h, &v4) == 1 { return UInt32(bigEndian: v4.s_addr) >> 24 == 127 }
+        var v6 = in6_addr()
+        if inet_pton(AF_INET6, h, &v6) == 1 {
+            let b = withUnsafeBytes(of: &v6) { Array($0) }
+            if b[0..<15].allSatisfy({ $0 == 0 }) && b[15] == 1 { return true }
+            if b[0..<10].allSatisfy({ $0 == 0 }) && b[10] == 0xff && b[11] == 0xff { return b[12] == 127 }
+        }
+        return false
+    }
+
     /// spec/mcp.md section 2: with a token configured every caller, loopback included, must present
     /// it, so other local accounts and processes cannot use the API; without one only loopback
     /// callers are served. Returns nil when the request may proceed, else the error code (403).
@@ -556,12 +581,15 @@ final class WarpKMAgentServer: @unchecked Sendable {
         let routeKey = (rawPath.trimmingCharacters(in: CharacterSet(charactersIn: "/")).components(separatedBy: "?").first ?? "").lowercased()
 
         var hasOrigin = false
+        var hostHeader = ""
         var providedToken: String? = nil
         for line in lines.dropFirst() {
             if line.isEmpty { break }
             let low = line.lowercased()
             if low.hasPrefix("origin:") {
                 hasOrigin = true
+            } else if low.hasPrefix("host:") {
+                hostHeader = line.dropFirst("host:".count).trimmingCharacters(in: .whitespaces)
             } else if low.hasPrefix("authorization:") {
                 let val = line.dropFirst("authorization:".count).trimmingCharacters(in: .whitespaces)
                 if val.lowercased().hasPrefix("bearer ") {
@@ -580,6 +608,10 @@ final class WarpKMAgentServer: @unchecked Sendable {
         }
 
         let cfg = Self.loadSharedConfig()
+        if Self.resolveToken(cfg: cfg).isEmpty && !Self.hostHeaderAllowed(hostHeader) {
+            sendHTTP(fd, status: 403, contentType: "application/json", body: Data("{\"ok\":false,\"error\":\"host_not_allowed\"}".utf8), method: method)
+            return
+        }
         if authFails.blocked(remoteIP) {
             sendHTTP(fd, status: 429, contentType: "application/json", body: Data("{\"ok\":false,\"error\":\"too_many_auth_failures\"}".utf8), method: method, extra: ["Retry-After": String(Int(Self.authFailWindow))])
             return

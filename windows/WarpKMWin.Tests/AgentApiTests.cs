@@ -44,6 +44,24 @@ public sealed class AgentApiTests
         Assert.Equal(expected, WarpKMAgentServer.AuthorizeRequest(System.Net.IPAddress.Parse(ip), token, cfg));
     }
 
+    [Theory]
+    [InlineData("", true)]
+    [InlineData("127.0.0.1:18433", true)]
+    [InlineData("127.0.0.1", true)]
+    [InlineData("localhost:18433", true)]
+    [InlineData("LOCALHOST.:18433", true)]
+    [InlineData("[::1]:18433", true)]
+    [InlineData("::1", true)]
+    [InlineData("rebind.example:18433", false)]
+    [InlineData("rebind.example", false)]
+    [InlineData("192.0.2.7:18433", false)]
+    [InlineData("localhost.example", false)]
+    [InlineData("127.0.0.1.example:80", false)]
+    public void WithoutATokenOnlyLoopbackHostNamesAreServed(string host, bool expected)
+    {
+        Assert.Equal(expected, WarpKMAgentServer.HostHeaderAllowed(host));
+    }
+
     [Fact]
     public void RemoteBindNeedsALongToken()
     {

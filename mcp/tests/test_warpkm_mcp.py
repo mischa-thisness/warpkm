@@ -10,6 +10,7 @@ spec/wkm1-vectors.json, config.json handling, strict boolean arguments, and the 
 from __future__ import annotations
 
 import hashlib
+import http.client
 import http.server
 import importlib.util
 import json
@@ -43,7 +44,7 @@ wk = _load_module()
 class IsolatedConfig(unittest.TestCase):
     """Points WARPKM_CONFIG_PATH at a fresh temporary file and clears the token variables."""
 
-    _ENV = ("WARPKM_CONFIG_PATH", "WARPKM_MCP_TOKEN", "WARPKM_URL", "WARPKM_MCP_PORT")
+    _ENV = ("WARPKM_CONFIG_PATH", "WARPKM_MCP_TOKEN", "WARPKM_URL", "WARPKM_MCP_PORT", "WARPKM_TOKEN_HOSTS")
 
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory(prefix="warpkm-mcp-unittest-")
@@ -224,6 +225,64 @@ class _FakeApp(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(payload)))
         self.end_headers()
         self.wfile.write(payload)
+
+
+class HttpSecurityTests(IsolatedConfig):
+    """spec/mcp.md section 2 against the real --http server on an ephemeral loopback port."""
+
+    def _serve(self) -> int:
+        engine = wk.WarpKMStandaloneEngine(port=0)
+        srv = wk._ThreadingHTTPServer(("127.0.0.1", 0), wk.make_http_handler(engine))
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        return srv.server_address[1]
+
+    def _get(self, port: int, path: str, headers: Dict[str, str]) -> Tuple[int, Dict[str, Any]]:
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        try:
+            conn.putrequest("GET", path, skip_host=True)
+            for k, v in headers.items():
+                conn.putheader(k, v)
+            conn.endheaders()
+            resp = conn.getresponse()
+            raw = resp.read()
+            return resp.status, json.loads(raw) if raw.strip() else {}
+        finally:
+            conn.close()
+
+    def test_rebinding_host_is_refused_without_a_token(self) -> None:
+        port = self._serve()
+        status, body = self._get(port, "/api/v1/status", {"Host": "rebind.example:18433"})
+        self.assertEqual((status, body.get("error")), (403, "host_not_allowed"))
+        status, _ = self._get(port, "/api/v1/status", {"Host": f"127.0.0.1:{port}"})
+        self.assertEqual(status, 200)
+        status, _ = self._get(port, "/api/v1/status", {"Host": f"localhost:{port}"})
+        self.assertEqual(status, 200)
+
+    def test_token_mode_does_not_check_host(self) -> None:
+        os.environ["WARPKM_MCP_TOKEN"] = "placeholder-token-for-tests"
+        port = self._serve()
+        status, body = self._get(port, "/api/v1/status", {"Host": "agent.example:18433"})
+        self.assertEqual((status, body.get("error")), (403, "token_required"))
+        status, _ = self._get(port, "/api/v1/status", {"Host": "agent.example:18433", "Authorization": "Bearer placeholder-token-for-tests"})
+        self.assertEqual(status, 200)
+
+    def test_wrong_tokens_lock_the_address_out(self) -> None:
+        os.environ["WARPKM_MCP_TOKEN"] = "placeholder-token-for-tests"
+        port = self._serve()
+        for _ in range(wk.AUTH_FAIL_LIMIT):
+            status, _ = self._get(port, "/api/v1/status", {"Host": "127.0.0.1", "Authorization": "Bearer wrong-placeholder"})
+            self.assertEqual(status, 403)
+        status, body = self._get(port, "/api/v1/status", {"Host": "127.0.0.1", "Authorization": "Bearer placeholder-token-for-tests"})
+        self.assertEqual((status, body.get("error")), (429, "too_many_auth_failures"))
+
+    def test_bridge_sends_the_token_only_to_trusted_hosts(self) -> None:
+        self.assertTrue(wk.token_may_be_sent_to("http://127.0.0.1:18433"))
+        self.assertTrue(wk.token_may_be_sent_to("http://[::1]:18433"))
+        self.assertFalse(wk.token_may_be_sent_to("http://agent.example:18433"))
+        os.environ["WARPKM_TOKEN_HOSTS"] = "other.example, agent.example"
+        self.assertTrue(wk.token_may_be_sent_to("http://agent.example:18433"))
 
 
 class StdioTests(IsolatedConfig):

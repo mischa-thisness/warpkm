@@ -270,3 +270,47 @@ func TestRemoteBindNeedsALongToken(t *testing.T) {
 		}
 	}
 }
+
+func TestHostHeaderAllowlist(t *testing.T) {
+	for host, want := range map[string]bool{
+		"":                     true,
+		"127.0.0.1:18433":      true,
+		"127.0.0.1":            true,
+		"localhost:18433":      true,
+		"LOCALHOST.:18433":     true,
+		"[::1]:18433":          true,
+		"::1":                  true,
+		"rebind.example:18433": false,
+		"rebind.example":       false,
+		"192.0.2.7:18433":      false,
+		"localhost.example":    false,
+		"127.0.0.1.example:80": false,
+	} {
+		if got := hostHeaderAllowed(host); got != want {
+			t.Errorf("hostHeaderAllowed(%q) = %v, want %v", host, got, want)
+		}
+	}
+}
+
+func TestRebindingHostIsRefusedWithoutAToken(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "config.json")
+	if err := saveWarpPeerConfig(cfgPath, defaultWarpPeerConfig()); err != nil {
+		t.Fatalf("saveWarpPeerConfig: %v", err)
+	}
+	ts := httptest.NewServer(newMCPServer(nil, cfgPath).handler())
+	defer ts.Close()
+	for host, want := range map[string]int{"rebind.example:18433": http.StatusForbidden, "": http.StatusOK} {
+		req, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/status", nil)
+		if host != "" {
+			req.Host = host
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("GET with Host %q: %v", host, err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != want {
+			t.Fatalf("GET with Host %q = %d, want %d", host, resp.StatusCode, want)
+		}
+	}
+}

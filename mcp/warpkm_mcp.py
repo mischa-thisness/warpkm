@@ -527,6 +527,23 @@ def token_may_be_sent_to(url: str) -> bool:
     return host in allowed
 
 
+def host_header_allowed(host_header: str) -> bool:
+    """spec/mcp.md section 2 rule 1: without a token the Host header must name a loopback address
+    or localhost (any port), so a page whose DNS name rebinds to 127.0.0.1 cannot read the API.
+    A missing Host is allowed: browsers always send one."""
+    h = (host_header or "").strip()
+    if not h:
+        return True
+    if h.startswith("["):
+        end = h.find("]")
+        if end > 0:
+            h = h[1:end]
+    elif h.count(":") == 1:
+        h = h.split(":", 1)[0]
+    h = h.lower().rstrip(".")
+    return h == "localhost" or is_loopback_ip(h)
+
+
 def is_loopback_ip(addr: str) -> bool:
     """True for 127.0.0.0/8, ::1 and IPv4-mapped loopback; False for anything that is not an IP."""
     try:
@@ -2007,6 +2024,9 @@ def make_http_handler(engine: WarpKMStandaloneEngine):
             cfg = load_config()
             remote_ip = self.client_address[0]
             expected = resolve_remote_token(cfg)
+            if not expected and not host_header_allowed(self.headers.get("Host", "")):
+                self._send_json(403, {"ok": False, "error": "host_not_allowed"})
+                return None
             provided = ""
             auth = (self.headers.get("Authorization") or "").strip()
             if auth.lower().startswith("bearer "):
@@ -2445,6 +2465,11 @@ def run_self_test() -> int:
                 and token_may_be_sent_to("http://127.0.0.1:18433") and token_may_be_sent_to("http://localhost:18433")
                 and token_may_be_sent_to("http://[::1]:18433") and not token_may_be_sent_to("http://192.0.2.7:18433")
                 and not token_may_be_sent_to("http://agent.example:18433"),
+            )
+            check(
+                "without a token only loopback Host names are served (SEC-12)",
+                all(host_header_allowed(h) for h in ("", "127.0.0.1:18433", "localhost:18433", "LOCALHOST.:1", "[::1]:18433"))
+                and not any(host_header_allowed(h) for h in ("rebind.example:18433", "192.0.2.7:18433", "localhost.example", "127.0.0.1.example:80")),
             )
             check(
                 "is_loopback_ip",
