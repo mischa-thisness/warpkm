@@ -1118,14 +1118,14 @@ func (a *Agent) enableHostMode(edge uint8) {
 			}, btn, down)
 			a.sendTo(dst, buf[:n])
 		},
-		onWheel: func(dx, dy int16) {
+		onWheel: func(dx, dy int16, flags uint8) {
 			a.mu.Lock()
 			dst := a.activePeer
 			a.mu.Unlock()
 			var buf [25]byte
 			n := encodeMouseWheel(buf[:], Header{
 				MsgType: MsgMouseWheel, Seq: a.nextSeq(), TimestampNs: uint64(time.Now().UnixNano()), SessionID: a.sessionID,
-			}, dx, dy, 0)
+			}, dx, dy, flags)
 			a.sendTo(dst, buf[:n])
 		},
 		onKey: func(hid uint16, down bool) {

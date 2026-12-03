@@ -779,12 +779,15 @@ func startHostCapture(edge uint8, cb hostEventHandler) {
 							if hcb.onBtn != nil { hcb.onBtn(BtnMiddle, false) }
 							return 1
 						case WM_MOUSEWHEEL:
-							delta := int16(info.MouseData>>16) / 120
-							if hcb.onWheel != nil { hcb.onWheel(0, delta) }
+							// Sub-notch touchpad deltas go out as hi-res pixel deltas (COR-24).
+							if d, fl := wheelToWire(int16(info.MouseData>>16), false); d != 0 && hcb.onWheel != nil {
+								hcb.onWheel(0, d, fl)
+							}
 							return 1
 						case WM_MOUSEHWHEEL:
-							delta := int16(info.MouseData>>16) / 120
-							if hcb.onWheel != nil { hcb.onWheel(delta, 0) }
+							if d, fl := wheelToWire(int16(info.MouseData>>16), true); d != 0 && hcb.onWheel != nil {
+								hcb.onWheel(d, 0, fl)
+							}
 							return 1
 						}
 					}

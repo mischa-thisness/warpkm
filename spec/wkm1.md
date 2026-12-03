@@ -88,6 +88,11 @@ Payload offsets are from the start of the datagram (the payload starts at byte 2
 - **norm_pos**: position along the edge, 0 (top/left end) to 65535 (bottom/right end).
 - **button**: 0 left, 1 right, 2 middle, 3 X1 (back), 4 X2 (forward).
 - **buttons** (MOUSE_REL): bit i set while button i is held. Receivers MAY ignore it.
+- **dx / dy** (MOUSE_WHEEL): dy > 0 scrolls up, dx > 0 scrolls left, on every sender and
+  receiver. Windows `WM_MOUSEHWHEEL` / `MOUSEEVENTF_HWHEEL` and HID AC Pan are positive to the
+  right, so Windows hosts and injectors and the Android injector negate the horizontal axis.
+  Without flags bit 0 the values are notches; with it they are high-resolution pixel deltas,
+  which hosts use for sub-notch input (precision touchpads) instead of dropping it.
 - **hid_usage**: USB HID Usage Page 0x07 (keyboard) usage IDs, for example 0x04 `A`, 0x28 Return,
   0xE0-0xE7 modifiers. Media keys use 0x7F mute, 0x80/0x81 volume up/down, 0xE8 play/pause,
   0xE9 next, 0xEA previous.

@@ -193,6 +193,12 @@ func encodeMouseBtn(buf []byte, h Header, btn uint8, down bool) int {
 }
 
 // MouseWheel payload (5 bytes): dx:i16, dy:i16, flags:u8 (bit0 = hi-res pixel)
+// WheelFlagHiRes marks MOUSE_WHEEL deltas as high-resolution pixel deltas rather than notches.
+const WheelFlagHiRes uint8 = 0x01
+
+// encodeMouseWheel writes a MOUSE_WHEEL. Sign convention (spec/wkm1.md): dy > 0 scrolls up and
+// dx > 0 scrolls left, on every sender and receiver. Windows WM_MOUSEHWHEEL and HID AC Pan are
+// positive to the right, so Windows hosts and the Android injector negate the horizontal axis.
 func encodeMouseWheel(buf []byte, h Header, dx, dy int16, flags uint8) int {
 	encodeHeader(buf, h)
 	binary.LittleEndian.PutUint16(buf[20:22], uint16(dx))
@@ -249,4 +255,35 @@ func oppositeEdge(edge uint8) uint8 {
 	default:
 		return EdgeRight
 	}
+}
+
+// wheelToWire converts a WHEEL_DELTA value from a Windows low-level mouse hook (120 per notch)
+// into a MOUSE_WHEEL axis value and flags, as the C# host does. Whole notches are sent as notch
+// counts. Sub-notch deltas from precision touchpads and free-spinning wheels are sent as
+// high-resolution pixel deltas (raw/3, at least 1) instead of being truncated to 0. horizontal
+// negates the value: WM_MOUSEHWHEEL is positive to the right, the wire positive to the left.
+func wheelToWire(raw int16, horizontal bool) (int16, uint8) {
+	v := int32(raw)
+	if horizontal {
+		v = -v
+	}
+	if v == 0 {
+		return 0, 0
+	}
+	if v%120 == 0 {
+		return int16(v / 120), 0
+	}
+	var px int32
+	if v > 0 {
+		px = (v + 1) / 3
+	} else {
+		px = (v - 1) / 3
+	}
+	if px == 0 {
+		px = 1
+		if v < 0 {
+			px = -1
+		}
+	}
+	return int16(px), WheelFlagHiRes
 }

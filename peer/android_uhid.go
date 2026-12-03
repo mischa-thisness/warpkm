@@ -431,12 +431,15 @@ func trackMouseBtn(btn uint8, down bool) {
 }
 
 func injectMouseWheel(dx, dy int16, flags uint8) {
+	// On the wire positive dx scrolls left (see encodeMouseWheel); HID AC Pan / REL_HWHEEL
+	// positive scrolls right, so the horizontal axis is negated, as the Windows injectors do.
+	pan := -int32(dx)
 	hidMu.Lock()
 	var wv, wh int8
 	if (flags & 1) != 0 {
 		// Continuous trackpad pixel deltas: smooth down into discrete HID wheel ticks
 		wheelAccumV += float64(dy) / 18.0
-		wheelAccumH += float64(dx) / 18.0
+		wheelAccumH += float64(pan) / 18.0
 		if wheelAccumV >= 1.0 || wheelAccumV <= -1.0 {
 			step := int(wheelAccumV)
 			wheelAccumV -= float64(step)
@@ -466,12 +469,12 @@ func injectMouseWheel(dx, dy int16, flags uint8) {
 		} else {
 			wv = int8(dy)
 		}
-		if dx > 127 {
+		if pan > 127 {
 			wh = 127
-		} else if dx < -127 {
+		} else if pan < -127 {
 			wh = -127
 		} else {
-			wh = int8(dx)
+			wh = int8(pan)
 		}
 	}
 	if wv != 0 || wh != 0 {

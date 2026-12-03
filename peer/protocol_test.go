@@ -131,3 +131,30 @@ func TestOppositeEdgeSymmetry(t *testing.T) {
 		}
 	}
 }
+
+// The Go Windows host keeps sub-notch wheel input as hi-res pixel deltas and negates the
+// horizontal axis to the wire's positive-left convention, like the C# host (COR-24).
+func TestWheelToWire(t *testing.T) {
+	cases := []struct {
+		raw        int16
+		horizontal bool
+		want       int16
+		flags      uint8
+	}{
+		{120, false, 1, 0},
+		{-240, false, -2, 0},
+		{120, true, -1, 0},
+		{30, false, 10, WheelFlagHiRes},
+		{-30, false, -10, WheelFlagHiRes},
+		{1, false, 1, WheelFlagHiRes},
+		{-1, false, -1, WheelFlagHiRes},
+		{30, true, -10, WheelFlagHiRes},
+		{0, false, 0, 0},
+	}
+	for _, c := range cases {
+		got, flags := wheelToWire(c.raw, c.horizontal)
+		if got != c.want || flags != c.flags {
+			t.Errorf("wheelToWire(%d, %v) = %d, %#x; want %d, %#x", c.raw, c.horizontal, got, flags, c.want, c.flags)
+		}
+	}
+}
