@@ -82,6 +82,9 @@ const (
 	EdgeRight  uint8 = 1
 	EdgeTop    uint8 = 2
 	EdgeBottom uint8 = 3
+
+	// EdgeUnknown is never sent; it asks Platform.EdgeDisplaySize for the primary display.
+	EdgeUnknown uint8 = 0xFF
 )
 
 // Transport tags

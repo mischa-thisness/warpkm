@@ -68,6 +68,7 @@ type Agent struct {
 	lastPeerRx           time.Time
 	controlled         bool  // true when remote host is currently controlling our cursor
 	returnEdge         uint8 // edge on OUR screen that hands control back to remote host
+	returnEdgeKnown    bool  // returnEdge was set by an ENTER (for the HELLO screen size)
 	edgePushAccum      int32 // pixels pushed past returnEdge to confirm intentional return
 	enteredAt          time.Time
 	lastMoveAt         time.Time
@@ -597,7 +598,7 @@ func (a *Agent) handlePacket(raw []byte, src *net.UDPAddr) {
 	switch h.MsgType {
 	case MsgHello:
 		// Reply with HELLO_ACK carrying our current screen dimensions and role
-		b := a.platform().ScreenBounds()
+		sw, sh := a.helloScreenSize()
 		var resp [32]byte
 		tag := TransportLAN
 		if len(data) >= 22 {
@@ -608,7 +609,7 @@ func (a *Agent) handlePacket(raw []byte, src *net.UDPAddr) {
 			Seq:         a.nextSeq(),
 			TimestampNs: uint64(time.Now().UnixNano()),
 			SessionID:   a.sessionID,
-		}, uint8(a.role.Load()), tag, uint16(b.W), uint16(b.H), a.platform().OSCode(), helloFlags(a.acceptsControl()))
+		}, uint8(a.role.Load()), tag, sw, sh, a.platform().OSCode(), helloFlags(a.acceptsControl()))
 		a.sendTo(src, resp[:n])
 		a.noteTargetFlags(src, h.SessionID, data)
 
@@ -678,6 +679,7 @@ func (a *Agent) handlePacket(raw []byte, src *net.UDPAddr) {
 		a.activePeerSeen = now
 		a.lastPeerRx = now
 		a.returnEdge = ourEdge
+		a.returnEdgeKnown = true
 		a.edgePushAccum = 0
 		a.enteredAt = now
 		a.lastMoveAt = now
@@ -1148,12 +1150,28 @@ func (a *Agent) enableHostMode(edge uint8) {
 	})
 }
 
+// helloScreenSize is the screen_w/screen_h advertised in HELLO and HELLO_ACK: the local display
+// adjoining the crossing edge (spec/wkm1.md, COR-32). As host that is the host edge; as client the
+// edge the last ENTER came in on, or the primary display before the first ENTER.
+func (a *Agent) helloScreenSize() (uint16, uint16) {
+	edge := EdgeUnknown
+	a.mu.Lock()
+	if a.role.Load() == uint32(RoleHost) {
+		edge = a.hostEdge
+	} else if a.returnEdgeKnown {
+		edge = a.returnEdge
+	}
+	a.mu.Unlock()
+	w, h := a.platform().EdgeDisplaySize(edge)
+	return uint16(clampInt32(w, 0, 65535)), uint16(clampInt32(h, 0, 65535))
+}
+
 func (a *Agent) beaconLoop(stop <-chan struct{}) {
 	ticker := time.NewTicker(1 * time.Second)
 	defer ticker.Stop()
 
 	sendAll := func() {
-		b := a.platform().ScreenBounds()
+		sw, sh := a.helloScreenSize()
 		var buf [32]byte
 		for _, ep := range a.endpoints {
 			n := encodeHello(buf[:], Header{
@@ -1161,7 +1179,7 @@ func (a *Agent) beaconLoop(stop <-chan struct{}) {
 				Seq:         a.nextSeq(),
 				TimestampNs: uint64(time.Now().UnixNano()),
 				SessionID:   a.sessionID,
-			}, uint8(a.role.Load()), ep.Tag, uint16(b.W), uint16(b.H), a.platform().OSCode(), helloFlags(a.acceptsControl()))
+			}, uint8(a.role.Load()), ep.Tag, sw, sh, a.platform().OSCode(), helloFlags(a.acceptsControl()))
 			a.sendTo(ep.Addr, buf[:n])
 		}
 	}

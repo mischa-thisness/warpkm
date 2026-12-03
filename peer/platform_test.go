@@ -60,6 +60,12 @@ func (f *fakePlatform) ScreenBounds() ScreenBounds {
 	return f.st.bounds
 }
 
+func (f *fakePlatform) EdgeDisplaySize(edge uint8) (int32, int32) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.st.bounds.W, f.st.bounds.H
+}
+
 func (f *fakePlatform) CursorPos() (int32, int32, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -300,5 +306,34 @@ func TestHandlePacketMouseSeqFilter(t *testing.T) {
 		if got := len(fp.snapshot().rel); got != want {
 			t.Fatalf("seq %d (%s): %d moves injected, want %d", st.seq, st.why, got, want)
 		}
+	}
+}
+
+// HELLO advertises the display adjoining the crossing edge, picked like the desktop apps pick it
+// (COR-32): a 2560x1440 primary with a 1920x1080 display to its right, bottom-aligned.
+func TestOutermostOnEdge(t *testing.T) {
+	primary := ScreenBounds{X: 0, Y: 0, W: 2560, H: 1440}
+	right := ScreenBounds{X: 2560, Y: 360, W: 1920, H: 1080}
+	rects := []ScreenBounds{primary, right}
+	cases := []struct {
+		edge uint8
+		want ScreenBounds
+	}{
+		{EdgeLeft, primary},
+		{EdgeRight, right},
+		{EdgeTop, primary},
+		{EdgeBottom, primary},
+	}
+	for _, c := range cases {
+		got, ok := outermostOnEdge(rects, c.edge)
+		if !ok || got != c.want {
+			t.Errorf("edge %d: got %+v (ok=%v), want %+v", c.edge, got, ok, c.want)
+		}
+	}
+	if _, ok := outermostOnEdge(rects, EdgeUnknown); ok {
+		t.Error("EdgeUnknown picked a display; want the primary-display fallback")
+	}
+	if _, ok := outermostOnEdge(nil, EdgeLeft); ok {
+		t.Error("no displays picked a display")
 	}
 }

@@ -150,11 +150,7 @@ public sealed class Win32InputController : IDisposable
         _udp = udp;
         RefreshCachedDisplays();
 
-        _udp.ScreenDimensionsProvider = () =>
-        {
-            var u = GetCachedUnion();
-            return (u.W, u.H);
-        };
+        _udp.ScreenDimensionsProvider = AdvertisedScreenSize;
 
         _udp.LeaveReceived += HandleRemoteLeave;
         _udp.ClipboardReceived += HandleRemoteClipboard;
@@ -305,6 +301,18 @@ public sealed class Win32InputController : IDisposable
                 _ => _cachedDisplays[0]
             };
         }
+    }
+
+    /// <summary>
+    /// HELLO screen_w/screen_h: the display adjoining the crossing edge toward that peer, not the
+    /// virtual-desktop union, so the peer's physical portal presets see the real display (COR-32).
+    /// </summary>
+    private (int W, int H) AdvertisedScreenSize(bool toPixel)
+    {
+        CrossingEdge edge;
+        lock (_lock) edge = toPixel ? (_pixelEdge.ToCrossingEdge() ?? _edge.Opposite()) : _edge;
+        var d = OuterDisplayMetrics(edge);
+        return (d.W, d.H);
     }
 
     public HostDisplayMetrics MainDisplayMetrics()

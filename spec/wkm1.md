@@ -78,6 +78,11 @@ Payload offsets are from the start of the datagram (the payload starts at byte 2
 - **transport** (the route the sender used or prefers): 0 unknown, 1 USB4/Thunderbolt, 2 LAN,
   3 Tailscale, 4 USB-HID dongle.
 - **os**: 1 macOS, 2 Windows, 3 Linux, 4 Android.
+- **screen_w / screen_h** (HELLO, HELLO_ACK): the size in pixels of the sender's display that
+  adjoins the crossing edge toward the receiver, the outermost display on that side (the one an
+  ENTER lands on), not the bounding box of all displays. Receivers use it as the remote display's
+  aspect for physical portal presets. A sender that does not know its crossing edge yet (the Go
+  peer in client mode before the first ENTER) sends its primary display.
 - **edge**: 0 left, 1 right, 2 top, 3 bottom, from the sender's point of view. The receiver enters
   on the opposite edge.
 - **norm_pos**: position along the edge, 0 (top/left end) to 65535 (bottom/right end).

@@ -26,3 +26,8 @@ func platformEntryInset() int32                               { return 14 }
 func platformReturnPush() int32                               { return 10 }
 func platformVirtualGain(dx, dy int16, dtSec float64) float64 { return 1.0 }
 func onClientLeaveHook()                                      {}
+
+func edgeDisplaySize(edge uint8) (int32, int32) {
+	b := getScreenBounds()
+	return b.W, b.H
+}

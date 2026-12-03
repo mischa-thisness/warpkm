@@ -156,7 +156,12 @@ public sealed class UdpEngine : IDisposable
     /// </summary>
     public Func<bool>? AcceptsControlProvider { get; set; }
 
-    public Func<(int W, int H)>? ScreenDimensionsProvider { get; set; }
+    /// <summary>
+    /// The size advertised in HELLO / HELLO_ACK screen_w/screen_h: the local display adjoining the
+    /// crossing edge toward that peer (spec/wkm1.md, COR-32). The argument is true for the Android
+    /// (Pixel) peer, false for the primary peer.
+    /// </summary>
+    public Func<bool, (int W, int H)>? ScreenDimensionsProvider { get; set; }
 
     private static uint GenerateSessionId()
     {
@@ -960,7 +965,8 @@ public sealed class UdpEngine : IDisposable
 
     public void TickHeartbeatAndProbe()
     {
-        var (w, h) = ScreenDimensionsProvider?.Invoke() ?? (3840, 2160);
+        var (w, h) = ScreenDimensionsProvider?.Invoke(false) ?? (3840, 2160);
+        var (pw, ph) = ScreenDimensionsProvider?.Invoke(true) ?? (w, h);
         WarpRole role;
         Dictionary<TransportTag, string> cfg;
         List<(TransportTag Tag, IPEndPoint Ep)> aliveMac;
@@ -1024,8 +1030,8 @@ public sealed class UdpEngine : IDisposable
                 WkmProto.EncodeHeader(hello, WkmProto.MsgHello, NextSeq(), WkmProto.MonotonicNowNs(), SessionId);
                 hello[20] = WarpRole.Host.ToWireByte();
                 hello[21] = (byte)tag;
-                BinaryPrimitives.WriteUInt16LittleEndian(hello[22..24], (ushort)Math.Clamp(w, 0, 65535));
-                BinaryPrimitives.WriteUInt16LittleEndian(hello[24..26], (ushort)Math.Clamp(h, 0, 65535));
+                BinaryPrimitives.WriteUInt16LittleEndian(hello[22..24], (ushort)Math.Clamp(pw, 0, 65535));
+                BinaryPrimitives.WriteUInt16LittleEndian(hello[24..26], (ushort)Math.Clamp(ph, 0, 65535));
                 hello[26] = WkmProto.OsWindows;
                 hello[27] = WkmProto.HelloFlagAdvertised; // never takes control from the Android peer
                 RawSend(hello, new IPEndPoint(ip, WkmProto.DefaultPort));
@@ -1384,7 +1390,7 @@ public sealed class UdpEngine : IDisposable
 
                     if (msgType == WkmProto.MsgHello)
                     {
-                        var (mw, mh) = ScreenDimensionsProvider?.Invoke() ?? (3840, 2160);
+                        var (mw, mh) = ScreenDimensionsProvider?.Invoke(isPixelSender) ?? (3840, 2160);
                         Span<byte> ack = ackBuf;
                         ack.Clear();
                         WkmProto.EncodeHeader(ack, WkmProto.MsgHelloAck, NextSeq(), WkmProto.MonotonicNowNs(), SessionId);

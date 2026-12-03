@@ -139,6 +139,14 @@ final class InputController {
         self.udp = udp
         refreshDisplayBounds()
 
+        udp.screenSizeProvider = { [weak self] target in
+            guard let self = self else {
+                let main = CGMainDisplayID()
+                return (UInt16(clamping: CGDisplayPixelsWide(main)), UInt16(clamping: CGDisplayPixelsHigh(main)))
+            }
+            return self.advertisedScreenSize(for: target)
+        }
+
         udp.onLeaveReceived = { [weak self] fromTarget, remoteEdge, normPos in
             self?.handleRemoteLeave(from: fromTarget, remoteEdge: remoteEdge, normPos: normPos)
         }
@@ -661,6 +669,20 @@ final class InputController {
         case .top:    return list.min(by: { $0.rect.minY < $1.rect.minY }) ?? fallback
         case .bottom: return list.max(by: { $0.rect.maxY < $1.rect.maxY }) ?? fallback
         }
+    }
+
+    /// HELLO screen_w/screen_h toward `target`: the display adjoining the crossing edge toward that
+    /// peer (the one ENTER lands on), not the main display, so a multi-monitor peer's physical
+    /// portal presets see the right aspect (COR-32).
+    func advertisedScreenSize(for target: RemoteTarget) -> (UInt16, UInt16) {
+        lock.lock()
+        let crossing: CrossingEdge = target == .pixel ? (pixelEdge.crossingEdge ?? edge.opposite) : edge
+        lock.unlock()
+        let d = outerDisplayMetrics(for: crossing)
+        if d.displayID != 0 {
+            return (UInt16(clamping: CGDisplayPixelsWide(d.displayID)), UInt16(clamping: CGDisplayPixelsHigh(d.displayID)))
+        }
+        return (UInt16(clamping: Int(d.rect.width)), UInt16(clamping: Int(d.rect.height)))
     }
 
     func mainDisplayMetrics() -> HostDisplayMetrics {

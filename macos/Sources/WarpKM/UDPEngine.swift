@@ -145,6 +145,10 @@ final class UDPEngine {
     var onClientReleaseAll: (() -> Void)?
     var onRoleSyncReceived: ((HostRole, CrossingEdge) -> Void)?
     var onPeerRestarted: ((RemoteTarget) -> Void)?
+    /// The size advertised in HELLO / HELLO_ACK screen_w/screen_h toward a peer: the local display
+    /// adjoining the crossing edge toward it (spec/wkm1.md, COR-32). Set by InputController; the
+    /// main display is used while it is nil.
+    var screenSizeProvider: ((RemoteTarget) -> (UInt16, UInt16))?
     /// The peer we sent ENTER to accepted it (ENTER_ACK).
     var onEnterAcked: ((RemoteTarget) -> Void)?
     /// The peer we sent ENTER to refused it (LEAVE with leaveFlagRejected).
@@ -888,9 +892,15 @@ final class UDPEngine {
 
     // MARK: - Heartbeat, Discovery & Live RTT Probes
 
+    private func advertisedScreenSize(for target: RemoteTarget) -> (UInt16, UInt16) {
+        if let provider = screenSizeProvider { return provider(target) }
+        let main = CGMainDisplayID()
+        return (UInt16(clamping: CGDisplayPixelsWide(main)), UInt16(clamping: CGDisplayPixelsHigh(main)))
+    }
+
     func tickHeartbeatAndProbe() {
-        let screenW = UInt16(CGDisplayPixelsWide(CGMainDisplayID()))
-        let screenH = UInt16(CGDisplayPixelsHigh(CGMainDisplayID()))
+        let (screenW, screenH) = advertisedScreenSize(for: .legion)
+        let (pixelScreenW, pixelScreenH) = advertisedScreenSize(for: .pixel)
 
         stateLock.lock()
         let fd = sockFD
@@ -925,8 +935,8 @@ final class UDPEngine {
                     encodeHeaderPtr(ptr, type: WKMProto.msgHello)
                     ptr[20] = HostRole.macHost.wireByte
                     ptr[21] = tag.rawValue
-                    storeU16LE(ptr, 22, screenW)
-                    storeU16LE(ptr, 24, screenH)
+                    storeU16LE(ptr, 22, pixelScreenW)
+                    storeU16LE(ptr, 24, pixelScreenH)
                     ptr[26] = 1 // macOS
                     ptr[27] = WKMProto.helloFlagAdvertised // never takes control from the Android peer
                     rawSendUnsafe(ptr, count: 32, fd: fd, to: addr)
@@ -1312,8 +1322,7 @@ final class UDPEngine {
                     }
 
                     if msgType == WKMProto.msgHello {
-                        let sw = UInt16(CGDisplayPixelsWide(CGMainDisplayID()))
-                        let sh = UInt16(CGDisplayPixelsHigh(CGMainDisplayID()))
+                        let (sw, sh) = self.advertisedScreenSize(for: isPixel ? .pixel : .legion)
                         let ackFlags = isPixel ? WKMProto.helloFlagAdvertised : self.primaryHelloFlags()
                         withUnsafeTemporaryAllocation(of: UInt8.self, capacity: 32) { abuf in
                             guard let aptr = abuf.baseAddress else { return }

@@ -43,6 +43,11 @@ var (
 	procGetCurrentThreadId          = kernel32.NewProc("GetCurrentThreadId")
 )
 
+var (
+	procEnumDisplayMonitors = user32.NewProc("EnumDisplayMonitors")
+	procGetMonitorInfoW     = user32.NewProc("GetMonitorInfoW")
+)
+
 const (
 	INPUT_MOUSE    = 0
 	INPUT_KEYBOARD = 1
@@ -189,6 +194,66 @@ func getScreenBounds() ScreenBounds {
 		h = 1080
 	}
 	return ScreenBounds{X: int32(x), Y: int32(y), W: int32(w), H: int32(h)}
+}
+
+const (
+	SM_CXSCREEN = 0
+	SM_CYSCREEN = 1
+)
+
+type rectWin struct {
+	Left, Top, Right, Bottom int32
+}
+
+type monitorInfoWin struct {
+	CbSize    uint32
+	RcMonitor rectWin
+	RcWork    rectWin
+	DwFlags   uint32
+}
+
+var (
+	monitorEnumMu   sync.Mutex
+	monitorEnumOnce sync.Once
+	monitorEnumCB   uintptr
+	monitorRects    []ScreenBounds
+)
+
+// listMonitors returns the desktop rectangle of every active monitor, in virtual-screen pixels.
+func listMonitors() []ScreenBounds {
+	monitorEnumOnce.Do(func() {
+		monitorEnumCB = syscall.NewCallback(func(hMonitor, hdc, lprc, lparam uintptr) uintptr {
+			mi := monitorInfoWin{CbSize: uint32(unsafe.Sizeof(monitorInfoWin{}))}
+			if r, _, _ := procGetMonitorInfoW.Call(hMonitor, uintptr(unsafe.Pointer(&mi))); r != 0 {
+				rc := mi.RcMonitor
+				if rc.Right > rc.Left && rc.Bottom > rc.Top {
+					monitorRects = append(monitorRects, ScreenBounds{X: rc.Left, Y: rc.Top, W: rc.Right - rc.Left, H: rc.Bottom - rc.Top})
+				}
+			}
+			return 1
+		})
+	})
+	monitorEnumMu.Lock()
+	defer monitorEnumMu.Unlock()
+	monitorRects = monitorRects[:0]
+	procEnumDisplayMonitors.Call(0, 0, monitorEnumCB, 0)
+	return append([]ScreenBounds(nil), monitorRects...)
+}
+
+// edgeDisplaySize is the size of the monitor adjoining edge, or of the primary monitor for
+// EdgeUnknown, as HELLO advertises it (COR-32). The virtual-screen union is not used: a peer
+// derives the remote display's aspect from this size for its physical portal presets.
+func edgeDisplaySize(edge uint8) (int32, int32) {
+	if d, ok := outermostOnEdge(listMonitors(), edge); ok {
+		return d.W, d.H
+	}
+	w, _, _ := procGetSystemMetrics.Call(SM_CXSCREEN)
+	h, _, _ := procGetSystemMetrics.Call(SM_CYSCREEN)
+	if int32(w) <= 0 || int32(h) <= 0 {
+		b := getScreenBounds()
+		return b.W, b.H
+	}
+	return int32(w), int32(h)
 }
 
 func getCursorPos() (int32, int32, bool) {

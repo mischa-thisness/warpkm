@@ -27,6 +27,9 @@ type hostEventHandler struct {
 type Platform interface {
 	OSCode() uint8
 	ScreenBounds() ScreenBounds
+	// EdgeDisplaySize is the size of the local display adjoining edge (the outermost one on that
+	// side), or of the primary display for EdgeUnknown. HELLO advertises it (COR-32).
+	EdgeDisplaySize(edge uint8) (w, h int32)
 	CursorPos() (x, y int32, ok bool)
 	SetCursorPos(x, y int32)
 	InjectMouseRel(dx, dy int16) bool
@@ -63,6 +66,10 @@ func (nativePlatform) OSCode() uint8 {
 
 func (nativePlatform) ScreenBounds() ScreenBounds {
 	return getScreenBounds()
+}
+
+func (nativePlatform) EdgeDisplaySize(edge uint8) (int32, int32) {
+	return edgeDisplaySize(edge)
 }
 
 func (nativePlatform) CursorPos() (int32, int32, bool) {
@@ -135,4 +142,31 @@ func (a *Agent) platform() Platform {
 		return a.plat
 	}
 	return nativePlatform{}
+}
+
+// outermostOnEdge picks, from the displays in rects, the one adjoining edge: the leftmost for
+// EdgeLeft, the rightmost for EdgeRight and so on, the first one on a tie. This is the display the
+// macOS and Windows apps advertise in HELLO and enter on for that edge.
+func outermostOnEdge(rects []ScreenBounds, edge uint8) (ScreenBounds, bool) {
+	if len(rects) == 0 || edge > EdgeBottom {
+		return ScreenBounds{}, false
+	}
+	best := rects[0]
+	for _, r := range rects[1:] {
+		var better bool
+		switch edge {
+		case EdgeLeft:
+			better = r.X < best.X
+		case EdgeRight:
+			better = r.X+r.W > best.X+best.W
+		case EdgeTop:
+			better = r.Y < best.Y
+		case EdgeBottom:
+			better = r.Y+r.H > best.Y+best.H
+		}
+		if better {
+			best = r
+		}
+	}
+	return best, true
 }
