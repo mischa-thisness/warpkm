@@ -108,6 +108,13 @@ jobs:
         run: python3 tools/dev.py build --only swift
       - name: Verify the bundle signature
         run: codesign --verify --deep --strict "$RUNNER_TEMP/warpkm-dist/WarpKM.app"
+      - name: Check the bundle uses the hardened runtime without injection entitlements
+        run: |
+          codesign -d --verbose=2 "$RUNNER_TEMP/warpkm-dist/WarpKM.app" 2>&1 | grep -E 'flags=0x[0-9a-f]+\(.*runtime.*\)'
+          if codesign -d --entitlements - "$RUNNER_TEMP/warpkm-dist/WarpKM.app" 2>/dev/null | grep -E 'disable-library-validation|allow-dyld-environment-variables|get-task-allow'; then
+            echo "WarpKM.app carries an entitlement that allows code injection" >&2
+            exit 1
+          fi
       - name: SwiftPM unit tests
         run: python3 tools/dev.py test --only swift
       # Report-only until the Swift sources have been formatted once with `swift format`.

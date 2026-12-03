@@ -30,8 +30,18 @@ Environment:
   SIGN_ID            codesign identity. Default "-" (ad hoc): every rebuild
                      changes the CDHash, so macOS asks you to re-grant
                      Accessibility after each install. Set it to a stable
-                     identity (for example a self-signed "WarpKM Dev"
-                     code-signing certificate) to keep the grant.
+                     identity to keep the grant: a "Developer ID
+                     Application: ..." certificate for builds you hand to
+                     others, or a self-signed "WarpKM Dev" code-signing
+                     certificate for your own machine. The app is always
+                     signed with the hardened runtime and
+                     macos/WarpKM.entitlements (no entitlement that allows
+                     code injection); Developer ID identities also get a
+                     secure timestamp.
+  NOTARY_PROFILE     Optional `xcrun notarytool store-credentials` keychain
+                     profile. When set, the signed app is submitted for
+                     notarization, and the ticket is stapled to it.
+                     Requires a Developer ID SIGN_ID.
   WARPKM_BUILD_DIR   Build output directory (default: <repo>/dist).
   WARPKM_INSTALL_DIR Directory that receives WarpKM.app on `install`
                      (default: /Applications).
@@ -66,6 +76,12 @@ STAGED_APP="${BUILD_OUT}/${APP_NAME}.app"
 INSTALL_APP="${WARPKM_INSTALL_DIR:-/Applications}/${APP_NAME}.app"
 CLI_DEST="${WARPKM_CLI_DEST:-$HOME/.local/bin/warpkm}"
 SIGN_ID="${SIGN_ID:--}"
+NOTARY_PROFILE="${NOTARY_PROFILE:-}"
+ENTITLEMENTS="${MAC_DIR}/WarpKM.entitlements"
+if [ -n "$NOTARY_PROFILE" ] && [ "$SIGN_ID" = "-" ]; then
+  echo "build.sh: NOTARY_PROFILE needs SIGN_ID set to a Developer ID Application identity; ad-hoc signatures cannot be notarized." >&2
+  exit 2
+fi
 SDK_PATH="$(xcrun --show-sdk-path)"
 
 mkdir -p "$BUILD_OUT"
@@ -202,7 +218,31 @@ cp "${MAC_DIR}/Info.plist" "${STAGED_APP}/Contents/Info.plist"
 cp "$ICON_OUT" "${STAGED_APP}/Contents/Resources/AppIcon.icns"
 chmod +x "${STAGED_APP}/Contents/MacOS/WarpKM"
 
-codesign --force --deep --sign "$SIGN_ID" --identifier "$BUNDLE_ID" "$STAGED_APP"
+# Hardened runtime (--options runtime) with an entitlements file that allows no code injection, so
+# no other process can load a dylib (for example through DYLD_INSERT_LIBRARIES) into the app that
+# holds the Accessibility grant (SEC-17). macos/WarpKM.entitlements is deliberately empty: never add
+# disable-library-validation, allow-dyld-environment-variables, allow-unsigned-executable-memory
+# or get-task-allow to it (CI checks). The bundle has a single executable, so --deep is not
+# needed. Developer ID signatures (and anything being notarized) get a secure timestamp, which
+# notarization requires; ad-hoc and self-signed builds skip it so they still build offline.
+SIGN_ARGS=(--force --options runtime --entitlements "$ENTITLEMENTS" --sign "$SIGN_ID" --identifier "$BUNDLE_ID")
+case "$SIGN_ID" in
+  "Developer ID Application"*) SIGN_ARGS+=(--timestamp) ;;
+  *) if [ -n "$NOTARY_PROFILE" ]; then SIGN_ARGS+=(--timestamp); fi ;;
+esac
+codesign "${SIGN_ARGS[@]}" "$STAGED_APP"
+codesign --verify --strict "$STAGED_APP"
+
+if [ -n "$NOTARY_PROFILE" ]; then
+  echo "==> Notarizing ${STAGED_APP} (keychain profile: ${NOTARY_PROFILE})..."
+  NOTARY_ZIP="${BUILD_OUT}/${APP_NAME}-notarize.zip"
+  rm -f "$NOTARY_ZIP"
+  ditto -c -k --keepParent "$STAGED_APP" "$NOTARY_ZIP"
+  xcrun notarytool submit "$NOTARY_ZIP" --keychain-profile "$NOTARY_PROFILE" --wait
+  rm -f "$NOTARY_ZIP"
+  xcrun stapler staple "$STAGED_APP"
+  spctl --assess --type execute --verbose "$STAGED_APP"
+fi
 
 BUILT=("${STAGED_APP}/Contents/MacOS/WarpKM" "$CLI_BIN")
 if [ "$WITH_PEERS" -eq 1 ]; then

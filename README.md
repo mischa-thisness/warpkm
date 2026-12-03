@@ -276,6 +276,8 @@ For day-to-day development, `cd macos && swift build` and `swift test` use `maco
 > 1. Open **Keychain Access → Certificate Assistant → Create a Certificate…**, name it e.g. `WarpKM Dev`, Identity Type **Self-Signed Root**, Certificate Type **Code Signing**.
 > 2. Build with it: `SIGN_ID="WarpKM Dev" ./build.sh install` (grant Accessibility once more after the first install with the new identity).
 >
+> The app is always signed with the hardened runtime and the deliberately empty [`macos/WarpKM.entitlements`](macos/WarpKM.entitlements) (no `disable-library-validation` or `allow-dyld-environment-variables`), so other processes cannot inject a dylib into the process that holds the Accessibility grant. To ship builds to other Macs, sign with a Developer ID certificate and notarize: store App Store Connect credentials once with `xcrun notarytool store-credentials warpkm-notary`, then run `SIGN_ID="Developer ID Application: <your name> (<TEAMID>)" NOTARY_PROFILE=warpkm-notary ./build.sh`; the signature gets a secure timestamp and the notarization ticket is stapled to `dist/WarpKM.app`.
+>
 > Run `./build.sh --help` for all options (`WARPKM_BUILD_DIR`, `WARPKM_INSTALL_DIR`, `WARPKM_CLI_DEST`).
 
 #### Headless Go Peer (Linux / Android / Windows) with Embedded MCP
