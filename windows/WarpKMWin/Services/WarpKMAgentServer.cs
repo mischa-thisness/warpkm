@@ -145,39 +145,113 @@ public sealed class WarpKMAgentServer : IDisposable
             var (stream, wlock) = kv.Value;
             _ = Task.Run(async () =>
             {
-                if (!await wlock.WaitAsync(1500).ConfigureAwait(false)) return;
-                try
-                {
-                    await stream.WriteAsync(payload).ConfigureAwait(false);
-                    await stream.FlushAsync().ConfigureAwait(false);
-                }
-                catch
+                // A subscriber that stops reading is dropped instead of holding its lock forever.
+                if (!await TryWriteSseAsync(stream, wlock, payload, CancellationToken.None).ConfigureAwait(false))
                 {
                     _sseClients.TryRemove(id, out _);
                     try { stream.Close(); } catch { }
-                }
-                finally
-                {
-                    wlock.Release();
                 }
             });
         }
     }
 
+    // Connection limits (spec/mcp.md section 2 rule 9): at most MaxConnections sockets open, event
+    // streams included; a request has RequestReadTimeout in total to arrive, a response write gets
+    // ResponseWriteTimeout and an event-stream write SseWriteTimeout.
+    internal const int MaxConnections = 48;
+    internal const int MaxSseClients = 16;
+    internal static readonly TimeSpan RequestReadTimeout = TimeSpan.FromSeconds(10);
+    internal static readonly TimeSpan ResponseWriteTimeout = TimeSpan.FromSeconds(10);
+    internal static readonly TimeSpan SseWriteTimeout = TimeSpan.FromSeconds(2);
+    private int _openConnections;
+
+    internal static readonly byte[] TooManyConnectionsResponse = BuildTooManyConnectionsResponse();
+
+    private static byte[] BuildTooManyConnectionsResponse()
+    {
+        const string body = "{\"ok\":false,\"error\":\"too_many_connections\"}";
+        return Encoding.ASCII.GetBytes(
+            "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nCache-Control: no-store\r\nRetry-After: 1\r\n" +
+            $"Content-Length: {body.Length}\r\nConnection: close\r\n\r\n" + body);
+    }
+
+    internal static async Task<bool> TryWriteSseAsync(NetworkStream stream, SemaphoreSlim wlock, byte[] payload, CancellationToken ct)
+    {
+        try
+        {
+            if (!await wlock.WaitAsync(SseWriteTimeout, ct).ConfigureAwait(false)) return false;
+        }
+        catch
+        {
+            return false; // cancelled, or the stream already ended and disposed its lock
+        }
+        try
+        {
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            cts.CancelAfter(SseWriteTimeout);
+            await stream.WriteAsync(payload, cts.Token).ConfigureAwait(false);
+            await stream.FlushAsync(cts.Token).ConfigureAwait(false);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+        finally
+        {
+            try { wlock.Release(); } catch (ObjectDisposedException) { }
+        }
+    }
+
     private async Task AcceptLoopAsync(CancellationToken ct)
     {
-        while (!ct.IsCancellationRequested && _listener != null)
+        int backoffMs = 0;
+        while (!ct.IsCancellationRequested && _listener is { } listener)
         {
             TcpClient client;
             try
             {
-                client = await _listener.AcceptTcpClientAsync(ct).ConfigureAwait(false);
+                client = await listener.AcceptTcpClientAsync(ct).ConfigureAwait(false);
+                backoffMs = 0;
+            }
+            catch (SocketException ex) when (!ct.IsCancellationRequested && _listener != null)
+            {
+                // Out of sockets or memory: wait for resources instead of spinning or giving up.
+                if (backoffMs == 0) SystemHelpers.Log($"[mcp] accept failed ({ex.SocketErrorCode}); backing off");
+                backoffMs = Math.Clamp(backoffMs * 2, 10, 1000);
+                try { await Task.Delay(backoffMs, ct).ConfigureAwait(false); }
+                catch (OperationCanceledException) { break; }
+                continue;
             }
             catch
             {
-                break;
+                break; // cancelled or the listener was stopped
             }
-            _ = Task.Run(() => HandleClientAsync(client, ct), ct);
+
+            if (Interlocked.Increment(ref _openConnections) > MaxConnections)
+            {
+                Interlocked.Decrement(ref _openConnections);
+                _ = Task.Run(() => RejectBusy(client), CancellationToken.None);
+                continue;
+            }
+            _ = Task.Run(async () =>
+            {
+                try { await HandleClientAsync(client, ct).ConfigureAwait(false); }
+                finally { Interlocked.Decrement(ref _openConnections); }
+            }, CancellationToken.None);
+        }
+    }
+
+    private static void RejectBusy(TcpClient client)
+    {
+        using (client)
+        {
+            try
+            {
+                client.SendTimeout = 1000;
+                client.Client.Send(TooManyConnectionsResponse);
+            }
+            catch { }
         }
     }
 
@@ -321,8 +395,6 @@ public sealed class WarpKMAgentServer : IDisposable
         {
             try
             {
-                client.ReceiveTimeout = 10000;
-                client.SendTimeout = 10000;
                 using var stream = client.GetStream();
                 var remoteIp = (client.Client.RemoteEndPoint as IPEndPoint)?.Address ?? IPAddress.None;
 
@@ -332,9 +404,13 @@ public sealed class WarpKMAgentServer : IDisposable
                 int headerEnd = -1;
                 int contentLength = 0;
 
+                // TcpClient.ReceiveTimeout does not apply to ReadAsync; this token bounds the whole
+                // request (headers and body), so an idle or trickling client is cut off.
+                using var readCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                readCts.CancelAfter(RequestReadTimeout);
                 while (rawMs.Length < maxBytes)
                 {
-                    int n = await stream.ReadAsync(chunk, 0, chunk.Length, ct).ConfigureAwait(false);
+                    int n = await stream.ReadAsync(chunk.AsMemory(), readCts.Token).ConfigureAwait(false);
                     if (n <= 0) break;
                     rawMs.Write(chunk, 0, n);
                     var curBuf = rawMs.GetBuffer();
@@ -452,7 +528,7 @@ public sealed class WarpKMAgentServer : IDisposable
 
     private async Task HandleSseClientAsync(NetworkStream stream, CancellationToken ct)
     {
-        if (_sseClients.Count >= 16)
+        if (_sseClients.Count >= MaxSseClients)
         {
             var full = Encoding.UTF8.GetBytes("{\"ok\":false,\"error\":\"too_many_sse_clients\"}");
             await WriteHttpResponseAsync(stream, 503, "application/json", full, "GET", null, ct).ConfigureAwait(false);
@@ -465,12 +541,15 @@ public sealed class WarpKMAgentServer : IDisposable
             "Cache-Control: no-cache, no-transform\r\n" +
             "Connection: keep-alive\r\n" +
             "X-Accel-Buffering: no\r\n\r\n");
-        await stream.WriteAsync(hdr, ct).ConfigureAwait(false);
-
         string initial = JsonSerializer.Serialize(BuildStatusSnapshot(), CompactJson);
         var initBytes = Encoding.UTF8.GetBytes($"event: status\ndata: {initial.Replace("\r", "").Replace("\n", " ")}\n\n");
-        await stream.WriteAsync(initBytes, ct).ConfigureAwait(false);
-        await stream.FlushAsync(ct).ConfigureAwait(false);
+        using (var openCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
+        {
+            openCts.CancelAfter(ResponseWriteTimeout);
+            await stream.WriteAsync(hdr, openCts.Token).ConfigureAwait(false);
+            await stream.WriteAsync(initBytes, openCts.Token).ConfigureAwait(false);
+            await stream.FlushAsync(openCts.Token).ConfigureAwait(false);
+        }
 
         long id = Interlocked.Increment(ref _sseSeq);
         var wlock = new SemaphoreSlim(1, 1);
@@ -481,16 +560,7 @@ public sealed class WarpKMAgentServer : IDisposable
             while (!ct.IsCancellationRequested && _sseClients.ContainsKey(id))
             {
                 await Task.Delay(20000, ct).ConfigureAwait(false);
-                if (!await wlock.WaitAsync(2000, ct).ConfigureAwait(false)) break;
-                try
-                {
-                    await stream.WriteAsync(ping, ct).ConfigureAwait(false);
-                    await stream.FlushAsync(ct).ConfigureAwait(false);
-                }
-                finally
-                {
-                    wlock.Release();
-                }
+                if (!await TryWriteSseAsync(stream, wlock, ping, ct).ConfigureAwait(false)) break;
             }
         }
         catch { }
@@ -533,10 +603,13 @@ public sealed class WarpKMAgentServer : IDisposable
         }
         sb.Append($"Content-Length: {body.Length}\r\nConnection: close\r\n\r\n");
         var hdrBytes = Encoding.ASCII.GetBytes(sb.ToString());
-        await stream.WriteAsync(hdrBytes, ct).ConfigureAwait(false);
+        // A client that does not read its response is cut off after ResponseWriteTimeout.
+        using var writeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        writeCts.CancelAfter(ResponseWriteTimeout);
+        await stream.WriteAsync(hdrBytes, writeCts.Token).ConfigureAwait(false);
         if (method != "HEAD" && body.Length > 0)
-            await stream.WriteAsync(body, ct).ConfigureAwait(false);
-        await stream.FlushAsync(ct).ConfigureAwait(false);
+            await stream.WriteAsync(body, writeCts.Token).ConfigureAwait(false);
+        await stream.FlushAsync(writeCts.Token).ConfigureAwait(false);
     }
 
     private static (int, string, byte[], Dictionary<string, string>?) JsonResp(int status, object payload, Dictionary<string, string>? extra = null) =>

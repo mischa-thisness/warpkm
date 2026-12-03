@@ -133,4 +133,42 @@ public sealed class AgentApiTests
         var args = new JsonObject { ["action"] = "set", [key] = JsonNode.Parse(json) };
         Assert.Null(WarpKMAgentServer.RefuseGuardrailEnable(args));
     }
+    [Fact]
+    public void ConnectionLimitAnswerIsAWellFormed503()
+    {
+        string text = System.Text.Encoding.ASCII.GetString(WarpKMAgentServer.TooManyConnectionsResponse);
+        Assert.StartsWith("HTTP/1.1 503 ", text);
+        var parts = text.Split("\r\n\r\n");
+        Assert.Equal(2, parts.Length);
+        Assert.Contains($"Content-Length: {parts[1].Length}\r\n", parts[0]);
+        Assert.Contains("\"too_many_connections\"", parts[1]);
+        Assert.True(WarpKMAgentServer.MaxConnections > WarpKMAgentServer.MaxSseClients);
+    }
+
+    [Fact]
+    public async Task EventStreamWriteToAClientThatStopsReadingFailsInsteadOfHanging()
+    {
+        var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+        listener.Start();
+        try
+        {
+            using var reader = new System.Net.Sockets.TcpClient();
+            await reader.ConnectAsync(System.Net.IPAddress.Loopback, ((System.Net.IPEndPoint)listener.LocalEndpoint).Port);
+            using var server = await listener.AcceptTcpClientAsync();
+            using var stream = server.GetStream();
+            using var wlock = new SemaphoreSlim(1, 1);
+            var payload = new byte[1 << 20];
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            bool failed = false;
+            // The reader never reads, so the socket buffers fill and a write must time out.
+            for (int i = 0; i < 256 && !failed; i++)
+                failed = !await WarpKMAgentServer.TryWriteSseAsync(stream, wlock, payload, CancellationToken.None);
+            Assert.True(failed, "writes to a stalled subscriber never failed");
+            Assert.True(sw.Elapsed < TimeSpan.FromSeconds(30), $"took {sw.Elapsed}");
+        }
+        finally
+        {
+            listener.Stop();
+        }
+    }
 }
