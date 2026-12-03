@@ -235,6 +235,19 @@ public sealed class UdpEngine : IDisposable
         RefreshLocalAddresses();
     }
 
+    /// <summary>
+    /// Records the session ID a peer's HELLO or HELLO_ACK carries and reports whether it differs
+    /// from the last one seen, i.e. the peer restarted. Only HELLO traffic from a configured route
+    /// goes through here (COR-26, matching macOS); session 0 is ignored.
+    /// </summary>
+    internal static bool NoteHelloSession(ref uint lastSession, uint peerSession)
+    {
+        if (peerSession == 0) return false;
+        bool restarted = lastSession != 0 && peerSession != lastSession;
+        lastSession = peerSession;
+        return restarted;
+    }
+
     internal static string DescribeBindFailure(int port, SocketException ex) => ex.SocketErrorCode switch
     {
         SocketError.AddressAlreadyInUse =>
@@ -1283,28 +1296,15 @@ public sealed class UdpEngine : IDisposable
             bool isPixelSender = IsPixelSourceFast(srcIpv4Key);
             var senderTarget = isPixelSender ? RemoteTarget.Pixel : RemoteTarget.Mac;
 
-            bool restarted = false;
+            // Restart detection (a new session ID) runs only on HELLO/HELLO_ACK from a configured
+            // route, as on macOS. Any other packet with an unfamiliar session (a second sender, or a
+            // standalone MCP tool that uses a fresh session per packet) must not end an active
+            // session (COR-26).
             lock (_stateLock)
             {
-                if (isPixelSender)
-                {
-                    _lastPixelRxUtc = DateTime.UtcNow;
-                    if (_lastPixelSessionId != 0 && peerSession != _lastPixelSessionId)
-                        restarted = true;
-                    _lastPixelSessionId = peerSession;
-                }
-                else
-                {
-                    _lastMacRxUtc = DateTime.UtcNow;
-                    if (_lastMacSessionId != 0 && peerSession != _lastMacSessionId)
-                    {
-                        restarted = true;
-                        _hasClientMouseSeq = false;
-                    }
-                    _lastMacSessionId = peerSession;
-                }
+                if (isPixelSender) _lastPixelRxUtc = DateTime.UtcNow;
+                else _lastMacRxUtc = DateTime.UtcNow;
             }
-            if (restarted) PeerRestarted?.Invoke(senderTarget);
 
             switch (msgType)
             {
@@ -1326,10 +1326,12 @@ public sealed class UdpEngine : IDisposable
                     }
 
                     WarpRole myRole;
+                    bool restarted = false;
                     lock (_stateLock)
                     {
                         if (isPixelSender)
                         {
+                            restarted = NoteHelloSession(ref _lastPixelSessionId, peerSession);
                             double? existingRtt = _pixelPaths.TryGetValue(tag, out var ex) ? ex.LastRttMs : null;
                             _pixelPaths[tag] = new PeerPathInfo
                             {
@@ -1349,6 +1351,11 @@ public sealed class UdpEngine : IDisposable
                         }
                         else
                         {
+                            if (NoteHelloSession(ref _lastMacSessionId, peerSession))
+                            {
+                                restarted = true;
+                                _hasClientMouseSeq = false;
+                            }
                             double? existingRtt = _paths.TryGetValue(tag, out var ex) ? ex.LastRttMs : null;
                             _paths[tag] = new PeerPathInfo
                             {
@@ -1367,6 +1374,11 @@ public sealed class UdpEngine : IDisposable
                             };
                         }
                         myRole = _localRole;
+                    }
+                    if (restarted)
+                    {
+                        SystemHelpers.Log($"[udp] {senderTarget.Label()} peer restarted (session={peerSession:x8}) - releasing active state");
+                        PeerRestarted?.Invoke(senderTarget);
                     }
 
                     if (msgType == WkmProto.MsgHello)
