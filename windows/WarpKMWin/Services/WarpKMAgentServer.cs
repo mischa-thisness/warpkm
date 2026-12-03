@@ -1203,7 +1203,7 @@ public sealed class WarpKMAgentServer : IDisposable
                         hint = "warp_send_input requires explicit confirm=true on every call."
                     });
                 }
-                return ExecuteSendInput(args, cfg);
+                return await ExecuteSendInputAsync(args, cfg).ConfigureAwait(false);
             }
 
             case "warp_diagnostics":
@@ -1353,7 +1353,8 @@ public sealed class WarpKMAgentServer : IDisposable
         return (false, new { ok = false, error = "unknown_action", action });
     }
 
-    private (bool Ok, object Payload) ExecuteSendInput(JsonObject args, WarpConfig cfg)
+    // The pauses between press and release are awaited, not slept: this runs on the thread pool (PERF-17).
+    private async Task<(bool Ok, object Payload)> ExecuteSendInputAsync(JsonObject args, WarpConfig cfg)
     {
         string targetStr = GetString(args, "target").Trim().ToLowerInvariant();
         string action = GetString(args, "action").Trim().ToLowerInvariant();
@@ -1390,7 +1391,7 @@ public sealed class WarpKMAgentServer : IDisposable
                     _ => WkmProto.BtnLeft
                 };
                 _vm.Udp.SendMouseBtn(btn, true, target);
-                Thread.Sleep(15);
+                await Task.Delay(15).ConfigureAwait(false);
                 _vm.Udp.SendMouseBtn(btn, false, target);
                 return (true, new { ok = true, action, target = target.ToString().ToLowerInvariant(), button = btn });
             }
@@ -1416,7 +1417,7 @@ public sealed class WarpKMAgentServer : IDisposable
                     else return (false, new { ok = false, error = "unknown_key_name", key = k });
                 }
                 foreach (var h in hids) _vm.Udp.SendKey(h, true, 0, target);
-                Thread.Sleep(20);
+                await Task.Delay(20).ConfigureAwait(false);
                 for (int i = hids.Count - 1; i >= 0; i--) _vm.Udp.SendKey(hids[i], false, 0, target);
                 return (true, new { ok = true, action, target = target.ToString().ToLowerInvariant(), hids_sent = hids.Select(h => $"0x{h:X2}").ToArray() });
             }
@@ -1432,7 +1433,7 @@ public sealed class WarpKMAgentServer : IDisposable
                     if (!TryCharToHid(c, out ushort hid, out bool shift)) continue;
                     if (shift) _vm.Udp.SendKey(0xE1, true, 0, target);
                     _vm.Udp.SendKey(hid, true, 0, target);
-                    Thread.Sleep(4);
+                    await Task.Delay(4).ConfigureAwait(false);
                     _vm.Udp.SendKey(hid, false, 0, target);
                     if (shift) _vm.Udp.SendKey(0xE1, false, 0, target);
                     emitted++;
