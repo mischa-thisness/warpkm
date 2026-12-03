@@ -24,8 +24,11 @@ public sealed class StdioLiveBridgeTests
         private readonly CancellationTokenSource _stop = new();
         private int _accepted;
 
-        public FakeMcpServer(TimeSpan delay)
+        private readonly bool _notFound;
+
+        public FakeMcpServer(TimeSpan delay, bool notFound = false)
         {
+            _notFound = notFound;
             _listener.Start();
             _ = Task.Run(() => AcceptLoopAsync(delay));
         }
@@ -77,9 +80,10 @@ public sealed class StdioLiveBridgeTests
                         var req = JsonNode.Parse(Encoding.UTF8.GetString(buf.GetRange(headerEnd + 4, length).ToArray()))!;
                         buf.RemoveRange(0, headerEnd + 4 + length);
                         await Task.Delay(delay, _stop.Token);
-                        string body = new JsonObject { ["jsonrpc"] = "2.0", ["id"] = req["id"]?.DeepClone(), ["result"] = new JsonObject { ["live"] = true } }.ToJsonString();
+                        string body = _notFound ? "" : new JsonObject { ["jsonrpc"] = "2.0", ["id"] = req["id"]?.DeepClone(), ["result"] = new JsonObject { ["live"] = true } }.ToJsonString();
                         byte[] bodyBytes = Encoding.UTF8.GetBytes(body);
-                        byte[] resp = Encoding.ASCII.GetBytes($"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {bodyBytes.Length}\r\n\r\n");
+                        string statusLine = _notFound ? "404 Not Found" : "200 OK";
+                        byte[] resp = Encoding.ASCII.GetBytes($"HTTP/1.1 {statusLine}\r\nContent-Type: application/json\r\nContent-Length: {bodyBytes.Length}\r\n\r\n");
                         await stream.WriteAsync(resp, _stop.Token);
                         await stream.WriteAsync(bodyBytes, _stop.Token);
                     }
@@ -151,6 +155,17 @@ public sealed class StdioLiveBridgeTests
             Assert.False(answered);
         }
         Assert.Equal(1, bridge.ConnectAttempts);
+    }
+
+    [Fact]
+    public async Task NotFoundMeansNoAppAndFallsBack()
+    {
+        // Something else listens on the port and has no /mcp: nothing ran, answer locally.
+        using var server = new FakeMcpServer(TimeSpan.Zero, notFound: true);
+        using var bridge = new StdioLiveBridge(server.BaseUrl, "");
+        var (answered, line) = await bridge.TryProxyAsync(Ping);
+        Assert.False(answered);
+        Assert.Null(line);
     }
 
     [Fact]

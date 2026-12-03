@@ -2463,9 +2463,12 @@ def proxy_to_live_mcp(raw_line: str, bridge: Optional[LiveMcpBridge] = None) -> 
             sys.stderr.write(f"[warpkm-mcp] WARNING: WARPKM_URL {host!r} is plain HTTP; the token crosses the network in clear\n")
     if token and may_send:
         headers["Authorization"] = f"Bearer {token}"
-    # Any HTTP answer counts as answered: bridge_reply turns a refusal (403 token, 503 kill
+    # Any other HTTP answer counts as answered: bridge_reply turns a refusal (403 token, 503 kill
     # switch, 429 lockout, ...) into a JSON-RPC error for the client; it is not re-run locally.
-    return (bridge or _live_bridge).post(base_url, raw_line, headers, bridge_read_timeout(raw_line))
+    result = (bridge or _live_bridge).post(base_url, raw_line, headers, bridge_read_timeout(raw_line))
+    if result is not None and result[0] == 404:
+        return None  # no /mcp there, so not a WarpKM app and nothing ran: answer locally
+    return result
 
 
 def _bridge_request_id(raw_line: str) -> Tuple[bool, Any]:

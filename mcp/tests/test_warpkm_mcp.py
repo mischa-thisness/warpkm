@@ -384,11 +384,16 @@ class StdioTests(IsolatedConfig):
             json.dumps({"jsonrpc": "2.0", "id": 2, "method": "notifications/initialized"}),
             json.dumps({"jsonrpc": "2.0", "id": 3, "method": "tools/list"}),
         ], token="placeholder-token")
-        # 200 is passed through, 202 writes nothing, and the app's 503 refusal is relayed rather
-        # than answered by the standalone engine behind the app's back.
+        # 200 is passed through, 202 writes nothing, and the app's 503 refusal is relayed as a
+        # JSON-RPC error with the request id (COR-14) rather than answered by the standalone
+        # engine behind the app's back.
         self.assertEqual(out, [
             {"jsonrpc": "2.0", "id": 1, "result": {"proxied": True}},
-            {"ok": False, "error": "agent_mcp_disabled"},
+            {"jsonrpc": "2.0", "id": 3, "error": {
+                "code": -32000,
+                "message": "WarpKM app refused the request (HTTP 503): agent_mcp_disabled",
+                "data": {"http_status": 503, "body": {"ok": False, "error": "agent_mcp_disabled"}},
+            }},
         ])
         self.assertEqual([r["auth"] for r in _FakeApp.seen], ["Bearer placeholder-token"] * 3)
 
@@ -408,7 +413,7 @@ class StdioTests(IsolatedConfig):
         _FakeApp.seen = []
         url = self._fake_app("redirect", redirect_to=target + "/mcp")
         out = self._run_stdio(url, [json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})], token="placeholder-token")
-        # Only the redirecting server was contacted; the bridge answered from its standalone engine.
+        # Only the redirecting server was contacted; the 302 reached the client as an error.
         self.assertEqual([r["auth"] for r in _FakeApp.seen], ["Bearer placeholder-token"])
         self.assertEqual(len(out), 1)
         self.assertNotEqual(out[0].get("result"), {"proxied": True})

@@ -115,7 +115,9 @@ internal sealed class StdioLiveBridge : IDisposable
                 reqMsg.Headers.TryAddWithoutValidation("Authorization", $"Bearer {_token}");
             using var respMsg = await _http.SendAsync(reqMsg, cts.Token).ConfigureAwait(false);
             string body = await respMsg.Content.ReadAsStringAsync(cts.Token).ConfigureAwait(false);
-            // Any HTTP answer counts as answered: a refusal (403 token, 503 kill switch, ...)
+            // No /mcp there, so not a WarpKM app and nothing ran: answer locally.
+            if ((int)respMsg.StatusCode == 404) return (false, null);
+            // Any other HTTP answer counts as answered: a refusal (403 token, 503 kill switch, ...)
             // reaches the client as a JSON-RPC error with its id and is not re-run locally.
             return (true, WarpKMAgentServer.BridgeReply(requestLine, (int)respMsg.StatusCode, body));
         }
