@@ -76,20 +76,19 @@ public partial class App : System.Windows.Application
             return;
         }
 
-        _singleInstanceMutex = new Mutex(true, MutexName, out bool createdNew);
+        _singleInstanceMutex = SingleInstance.TryAcquire(MutexName, out bool createdNew);
         if (!createdNew)
         {
-            try
-            {
-                using var existing = EventWaitHandle.OpenExisting(WakeEventName);
-                existing.Set();
-            }
-            catch { }
+            // Another WarpKMWin owns the mutex, or (when it runs elevated) we may not even open it.
+            // Either way it is already running: ask it to show its flyout and exit cleanly.
+            _singleInstanceMutex?.Dispose();
+            _singleInstanceMutex = null;
+            SingleInstance.SignalWake(WakeEventName);
             Shutdown();
             return;
         }
 
-        _wakeEvent = new EventWaitHandle(false, EventResetMode.AutoReset, WakeEventName);
+        _wakeEvent = SingleInstance.CreateWakeEvent(WakeEventName);
         _wakeRegistration = ThreadPool.RegisterWaitForSingleObject(
             _wakeEvent,
             (_, _) => Dispatcher.BeginInvoke(() => _window?.ShowFlyout(_trayHost?.TryGetAnchorPoint())),
@@ -148,7 +147,8 @@ public partial class App : System.Windows.Application
         try { _wakeEvent?.Dispose(); } catch { }
         try { _trayHost?.Dispose(); } catch { }
         try { _vm?.Dispose(); } catch { }
-        try { _singleInstanceMutex?.ReleaseMutex(); _singleInstanceMutex?.Dispose(); } catch { }
+        try { _singleInstanceMutex?.ReleaseMutex(); } catch { }
+        try { _singleInstanceMutex?.Dispose(); } catch { }
         base.OnExit(e);
     }
 
