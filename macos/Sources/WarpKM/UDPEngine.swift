@@ -1329,7 +1329,10 @@ final class UDPEngine {
 
                 case WKMProto.msgLeave:
                     guard n >= 24 else { return }
-                    let edge = CrossingEdge(rawValue: ptr[20]) ?? .right
+                    guard let edge = CrossingEdge(rawValue: ptr[20]) else {
+                        self.noteDrop(senderAddr, reason: "LEAVE ignored: invalid edge \(ptr[20])")
+                        return
+                    }
                     let norm = readU16LE(ptr, 22)
                     let now = Date()
                     self.stateLock.lock()
@@ -1395,7 +1398,10 @@ final class UDPEngine {
 
                 case WKMProto.msgEnter:
                     guard n >= 24 else { return }
-                    let edge = CrossingEdge(rawValue: ptr[20]) ?? .right
+                    guard let edge = CrossingEdge(rawValue: ptr[20]) else {
+                        self.noteDrop(senderAddr, reason: "ENTER ignored: invalid edge \(ptr[20])")
+                        return
+                    }
                     let norm = readU16LE(ptr, 22)
                     let now = Date()
                     self.stateLock.lock()
