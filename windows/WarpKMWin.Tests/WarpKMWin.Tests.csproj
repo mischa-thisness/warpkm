@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Unit tests for WarpKMWin: WKM1 against spec/wkm1-vectors.json, edge-portal geometry, the
+       HID key table (checked against the Go peer's copy) and config.json round trips.
+       Run with: python3 tools/dev.py test (component dotnet), which runs dotnet test on windows/WarpKM.sln. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <!-- WarpKMWin.dll references WPF and Windows Forms, so the test host needs those frameworks. -->
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+    <RootNamespace>WarpKMWin.Tests</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.1" />
+    <PackageReference Include="xunit" Version="2.9.2" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- Same target framework as this project, so a command-line override such as
+         WARPKM_DOTNET_ARGS=-p:TargetFramework=net8.0-windows (tools/dev.py) reaches the app too. -->
+    <ProjectReference Include="..\WarpKMWin\WarpKMWin.csproj" SetTargetFramework="TargetFramework=$(TargetFramework)" />
+  </ItemGroup>
+</Project>

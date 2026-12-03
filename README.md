@@ -178,8 +178,9 @@ warpkm/
 │   └── launchagents/         # dev.warpkm.app.plist LaunchAgent template
 ├── windows/
 │   ├── WarpKMWin/            # Native .NET 10 WPF Fluent 2 KVM host/client + embedded MCP (:18433) & --mcp stdio
+│   ├── WarpKMWin.Tests/      # xUnit: WKM1 spec vectors, edge portals, HID table vs Go, config.json round trips
 │   ├── scripts/              # warpkm-usb4-autoip.ps1 (configurable USB4/TB4 P2P auto-IP)
-│   ├── WarpKM.sln            # Solution for `dotnet build` / `dotnet test` (app + future test projects)
+│   ├── WarpKM.sln            # Solution for `dotnet build` / `dotnet test` (app + tests)
 │   └── build.ps1             # Single-command publish & optional \WarpKM-Peer tray restart
 ├── peer/                     # Zero-dependency Go peer agent (Android UHID / Linux / headless Windows)
 │   ├── android_uhid.go       # Android /dev/uhid virtual HID keyboard+mouse daemon
@@ -305,6 +306,7 @@ All components (`WarpKMWin`, `WarpKM.app`, `warpkm-peer`, and `mcp/warpkm_mcp.py
 
 ### Environment Variables
 - `WARPKM_CONFIG_PATH`: Override config file path (used for custom installs and isolated tests).
+- `WARPKM_LOG_PATH`: Override the `WarpKMWin` log file (default `~/.warpkm/warpkm-win.log`; the .NET tests point it at a temporary folder).
 - `WARPKM_MCP_PORT`: Override embedded HTTP MCP/REST/SSE port (default `18433`).
 - `WARPKM_MCP_TOKEN`: Optional Bearer token for remote LAN/Tailscale MCP access.
 - `WARPKM_MCP_HOST`: Optional bind address (non-loopback bind is refused unless a Bearer token is set).

@@ -814,7 +814,8 @@ public sealed class UdpEngine : IDisposable
         SendToTarget(pkt, target);
     }
 
-    private static int Utf8SafePrefixLength(byte[] utf8, int maxBytes)
+    /// <summary>Length of the longest prefix of <paramref name="utf8"/> within <paramref name="maxBytes"/> that ends on a character boundary.</summary>
+    internal static int Utf8SafePrefixLength(byte[] utf8, int maxBytes)
     {
         if (utf8.Length <= maxBytes) return utf8.Length;
         int end = maxBytes;

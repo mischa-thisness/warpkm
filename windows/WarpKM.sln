@@ -5,6 +5,8 @@ VisualStudioVersion = 17.0.31903.59
 MinimumVisualStudioVersion = 10.0.40219.1
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "WarpKMWin", "WarpKMWin\WarpKMWin.csproj", "{810BE3C3-CADA-490E-B170-39D3A9A085AA}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "WarpKMWin.Tests", "WarpKMWin.Tests\WarpKMWin.Tests.csproj", "{BC1A3F35-A5BD-4BB1-877A-F91BB22611B7}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -18,5 +20,9 @@ Global
 		{810BE3C3-CADA-490E-B170-39D3A9A085AA}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{810BE3C3-CADA-490E-B170-39D3A9A085AA}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{810BE3C3-CADA-490E-B170-39D3A9A085AA}.Release|Any CPU.Build.0 = Release|Any CPU
+		{BC1A3F35-A5BD-4BB1-877A-F91BB22611B7}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{BC1A3F35-A5BD-4BB1-877A-F91BB22611B7}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{BC1A3F35-A5BD-4BB1-877A-F91BB22611B7}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{BC1A3F35-A5BD-4BB1-877A-F91BB22611B7}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 EndGlobal

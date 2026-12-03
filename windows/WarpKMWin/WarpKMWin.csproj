@@ -14,4 +14,7 @@
     <Version>0.5.0</Version>
     <Product>WarpKM — Ultra-Low-Latency Multi-Peer KVM</Product>
   </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="WarpKMWin.Tests" />
+  </ItemGroup>
 </Project>

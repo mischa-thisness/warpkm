@@ -100,7 +100,15 @@ public sealed class WarpConfig
         }
     }
 
-    public static string LogPath => Path.Combine(LegacyConfigDir, "warpkm-win.log");
+    /// <summary>The app log; WARPKM_LOG_PATH overrides it (the tests use this to stay out of the user's profile).</summary>
+    public static string LogPath
+    {
+        get
+        {
+            var envPath = Environment.GetEnvironmentVariable("WARPKM_LOG_PATH")?.Trim();
+            return string.IsNullOrEmpty(envPath) ? Path.Combine(LegacyConfigDir, "warpkm-win.log") : envPath;
+        }
+    }
     public static string AndroidBinaryPath => Path.Combine(LegacyConfigDir, "warpkm-android");
 
     private static readonly JsonSerializerOptions JsonOpts = new()
@@ -364,17 +372,19 @@ public static class SystemHelpers
         {
             lock (LogLock)
             {
-                Directory.CreateDirectory(WarpConfig.ConfigDir);
-                if (File.Exists(WarpConfig.LogPath))
+                string logPath = WarpConfig.LogPath;
+                string? logDir = Path.GetDirectoryName(logPath);
+                if (!string.IsNullOrEmpty(logDir)) Directory.CreateDirectory(logDir);
+                if (File.Exists(logPath))
                 {
-                    var fi = new FileInfo(WarpConfig.LogPath);
+                    var fi = new FileInfo(logPath);
                     if (fi.Length >= MaxLogBytes)
                     {
-                        string oldPath = WarpConfig.LogPath + ".old";
-                        File.Move(WarpConfig.LogPath, oldPath, overwrite: true);
+                        string oldPath = logPath + ".old";
+                        File.Move(logPath, oldPath, overwrite: true);
                     }
                 }
-                File.AppendAllText(WarpConfig.LogPath, $"{DateTime.Now:yyyy/MM/dd HH:mm:ss} {msg}{Environment.NewLine}");
+                File.AppendAllText(logPath, $"{DateTime.Now:yyyy/MM/dd HH:mm:ss} {msg}{Environment.NewLine}");
             }
         }
         catch { }
