@@ -756,6 +756,9 @@ final class WarpKMAgentServer: @unchecked Sendable {
         case "warp_control":
             let action = ((args["action"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             guard !action.isEmpty else { return (false, ["ok": false, "error": "missing_action"]) }
+            // Refuse an unknown action before anything is applied, as the other servers do (spec/mcp.md).
+            let controlActions: Set<String> = ["pause", "resume", "toggle_pause", "lock_to_current", "unlock_screen_edge", "reconnect", "start_android_peer"]
+            guard controlActions.contains(action) else { return (false, ["ok": false, "error": "unknown_action", "action": action]) }
             var applied: [String: Any] = ["action": action]
             var ok = true
             onMain { model in
