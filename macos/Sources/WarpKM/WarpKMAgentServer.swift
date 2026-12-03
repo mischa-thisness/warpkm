@@ -264,16 +264,17 @@ final class WarpKMAgentServer: @unchecked Sendable {
         return diff == 0
     }
 
-    static func authorize(remoteIP: String, providedToken: String?, cfg: [String: Any]) -> Bool {
+    /// spec/mcp.md section 2: with a token configured every caller, loopback included, must present
+    /// it, so other local accounts and processes cannot use the API; without one only loopback
+    /// callers are served. Returns nil when the request may proceed, else the error code (403).
+    static func authorize(remoteIP: String, providedToken: String?, cfg: [String: Any]) -> String? {
         let expected = resolveToken(cfg: cfg)
-        if remoteIP == "127.0.0.1" {
-            if !expected.isEmpty, let tok = providedToken, !tok.isEmpty {
-                return constantTimeEquals(tok, expected)
-            }
-            return true
+        let provided = providedToken ?? ""
+        if !expected.isEmpty {
+            if provided.isEmpty { return "token_required" }
+            return constantTimeEquals(provided, expected) ? nil : "invalid_token"
         }
-        guard !expected.isEmpty, let tok = providedToken, !tok.isEmpty else { return false }
-        return constantTimeEquals(tok, expected)
+        return remoteIP.hasPrefix("127.") ? nil : "loopback_or_token_required"
     }
 
     // MARK: - HTTP + SSE Server Lifecycle
@@ -527,8 +528,8 @@ final class WarpKMAgentServer: @unchecked Sendable {
         }
 
         let cfg = Self.loadSharedConfig()
-        guard Self.authorize(remoteIP: remoteIP, providedToken: providedToken, cfg: cfg) else {
-            sendHTTP(fd, status: 403, contentType: "application/json", body: Data("{\"ok\":false,\"error\":\"loopback_or_token_required\"}".utf8), method: method)
+        if let authError = Self.authorize(remoteIP: remoteIP, providedToken: providedToken, cfg: cfg) {
+            sendHTTP(fd, status: 403, contentType: "application/json", body: Data("{\"ok\":false,\"error\":\"\(authError)\"}".utf8), method: method)
             return
         }
 

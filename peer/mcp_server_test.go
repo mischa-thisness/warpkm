@@ -25,11 +25,25 @@ func TestMCPHandshakeToolsResourcesPromptsAndGuardrails(t *testing.T) {
 	srv := newMCPServer(nil, cfgPath)
 	ts := httptest.NewServer(srv.handler())
 	defer ts.Close()
+	// A token is configured, so every request (loopback too) must carry it (spec/mcp.md section 2).
+	client := &http.Client{Transport: bearerTransport{token: cfg.AgentRemoteToken}}
+
+	// 0. Loopback without the token is refused once a token is configured (403 token_required)
+	respNoTok, err := http.Get(ts.URL + "/api/v1/status")
+	if err != nil {
+		t.Fatalf("no-token request: %v", err)
+	}
+	var noTok map[string]any
+	_ = json.NewDecoder(respNoTok.Body).Decode(&noTok)
+	respNoTok.Body.Close()
+	if respNoTok.StatusCode != http.StatusForbidden || noTok["error"] != "token_required" {
+		t.Fatalf("loopback without token = %d %v, want 403 token_required", respNoTok.StatusCode, noTok)
+	}
 
 	// 1. Browser Origin CSRF block (403)
 	req, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/status", nil)
 	req.Header.Set("Origin", "https://evil.example")
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		t.Fatalf("origin request: %v", err)
 	}
@@ -41,7 +55,7 @@ func TestMCPHandshakeToolsResourcesPromptsAndGuardrails(t *testing.T) {
 	// 2. Wrong Bearer token rejected on loopback when token configured (403)
 	reqBadTok, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/status", nil)
 	reqBadTok.Header.Set("Authorization", "Bearer wrong-token")
-	respBadTok, err := http.DefaultClient.Do(reqBadTok)
+	respBadTok, err := client.Do(reqBadTok)
 	if err != nil {
 		t.Fatalf("bad token request: %v", err)
 	}
@@ -52,7 +66,7 @@ func TestMCPHandshakeToolsResourcesPromptsAndGuardrails(t *testing.T) {
 
 	// 3. Discovery endpoints + Cache-Control: no-store
 	for _, p := range []string{"/openapi.json", "/.well-known/agent.json", "/api/v1/status", "/api/v1/config"} {
-		r, err := http.Get(ts.URL + p)
+		r, err := client.Get(ts.URL + p)
 		if err != nil {
 			t.Fatalf("GET %s: %v", p, err)
 		}
@@ -77,7 +91,7 @@ func TestMCPHandshakeToolsResourcesPromptsAndGuardrails(t *testing.T) {
 
 	postRPC := func(payload map[string]any) map[string]any {
 		raw, _ := json.Marshal(payload)
-		r, err := http.Post(ts.URL+"/mcp", "application/json", bytes.NewReader(raw))
+		r, err := client.Post(ts.URL+"/mcp", "application/json", bytes.NewReader(raw))
 		if err != nil {
 			t.Fatalf("POST /mcp: %v", err)
 		}
@@ -157,7 +171,7 @@ func TestMCPHandshakeToolsResourcesPromptsAndGuardrails(t *testing.T) {
 		"jsonrpc": "2.0", "id": 6, "method": "tools/call",
 		"params": map[string]any{"name": "warp_preferences", "arguments": map[string]any{"action": "set", "agent_mcp_enabled": false}},
 	})
-	r503, err := http.Get(ts.URL + "/api/v1/status")
+	r503, err := client.Get(ts.URL + "/api/v1/status")
 	if err != nil {
 		t.Fatalf("kill switch check: %v", err)
 	}
@@ -165,6 +179,17 @@ func TestMCPHandshakeToolsResourcesPromptsAndGuardrails(t *testing.T) {
 	if r503.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("expected 503 when agent_mcp_enabled=false, got %d", r503.StatusCode)
 	}
+}
+
+// bearerTransport adds the configured token to requests that do not set Authorization themselves.
+type bearerTransport struct{ token string }
+
+func (b bearerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.Header.Get("Authorization") == "" {
+		r = r.Clone(r.Context())
+		r.Header.Set("Authorization", "Bearer "+b.token)
+	}
+	return http.DefaultTransport.RoundTrip(r)
 }
 
 func TestWarpControlStartAndroidPeerIsUnsupported(t *testing.T) {

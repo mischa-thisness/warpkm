@@ -118,7 +118,7 @@ def http_request(base_url: str, req: Dict[str, Any], token: Optional[str]) -> Tu
 
 def run_case(base_url: str, case: Dict[str, Any], contract: Dict[str, Any], token: Optional[str]) -> List[str]:
     """Problems with one fixture case; an empty list means it passed."""
-    status, headers, raw = http_request(base_url, case["request"], token)
+    status, headers, raw = http_request(base_url, case["request"], None if case.get("no_token") else token)
     exp = case["expect"]
     problems: List[str] = []
     if status != exp["status"]:
@@ -151,6 +151,9 @@ def run(base_url: str, server: str, isolated: bool, token: Optional[str] = None,
     """Run every applicable fixture; returns 'case: problem' strings (empty when conformant)."""
     fixtures = load_json(FIXTURES)
     contract = load_json(CONTRACT)
+    if token is None and isolated:
+        # An isolated server runs on seed_config, whose token every caller must present.
+        token = fixtures.get("seed_config", {}).get("agent_remote_token") or None
     failures: List[str] = []
     for case in fixtures["cases"]:
         if server not in case.get("servers", SERVERS):

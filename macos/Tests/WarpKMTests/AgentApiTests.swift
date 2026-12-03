@@ -33,6 +33,20 @@ final class AgentApiTests: XCTestCase {
         }
     }
 
+    func testConfiguredTokenIsRequiredFromEveryCaller() throws {
+        if let env = ProcessInfo.processInfo.environment["WARPKM_MCP_TOKEN"], !env.isEmpty {
+            throw XCTSkip("WARPKM_MCP_TOKEN is set in this environment")
+        }
+        let cfg: [String: Any] = ["agent_remote_token": "placeholder-token-for-tests"]
+        XCTAssertEqual(WarpKMAgentServer.authorize(remoteIP: "127.0.0.1", providedToken: nil, cfg: cfg), "token_required")
+        XCTAssertEqual(WarpKMAgentServer.authorize(remoteIP: "127.0.0.1", providedToken: "wrong-placeholder", cfg: cfg), "invalid_token")
+        XCTAssertNil(WarpKMAgentServer.authorize(remoteIP: "127.0.0.1", providedToken: "placeholder-token-for-tests", cfg: cfg))
+        XCTAssertNil(WarpKMAgentServer.authorize(remoteIP: "192.0.2.7", providedToken: "placeholder-token-for-tests", cfg: cfg))
+        let open: [String: Any] = [:]
+        XCTAssertNil(WarpKMAgentServer.authorize(remoteIP: "127.0.0.1", providedToken: nil, cfg: open))
+        XCTAssertEqual(WarpKMAgentServer.authorize(remoteIP: "192.0.2.7", providedToken: nil, cfg: open), "loopback_or_token_required")
+    }
+
     func testTurningAGuardrailFlagOnIsRefused() {
         for key in WarpKMAgentServer.guardrailFlags {
             let refused = WarpKMAgentServer.refuseGuardrailEnable(["action": "set", key: true])

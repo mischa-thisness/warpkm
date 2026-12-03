@@ -1,5 +1,5 @@
 {
- "$comment": "Black-box request/response fixtures for every WarpKM MCP/REST server (spec/mcp.md). Run them in order. 'expect.json' maps a dotted path into the response body to a value, or to a matcher: {\"$len\": n} or {\"$exists\": true}. Cases with 'mutates' change config.json and cases with 'needs_seed' need the server to run on a throwaway config that contains 'seed_config'; both run only in isolated mode, never against a real installation. 'servers' limits a case to the listed implementations (go, python, swift, csharp).",
+ "$comment": "Black-box request/response fixtures for every WarpKM MCP/REST server (spec/mcp.md). Run them in order. Runners send the bearer token (in isolated mode the seed_config token) with every request except cases marked 'no_token'. 'expect.json' maps a dotted path into the response body to a value, or to a matcher: {\"$len\": n} or {\"$exists\": true}. Cases with 'mutates' change config.json and cases with 'needs_seed' need the server to run on a throwaway config that contains 'seed_config'; both run only in isolated mode, never against a real installation. 'servers' limits a case to the listed implementations (go, python, swift, csharp).",
  "seed_config": {"agent_remote_token": "conformance-placeholder-token"},
  "cases": [
   {
@@ -21,7 +21,14 @@
    "name": "wrong bearer token is refused on loopback",
    "needs_seed": true,
    "request": {"method": "GET", "path": "/api/v1/status", "headers": {"Authorization": "Bearer conformance-wrong-token"}},
-   "expect": {"status": 403}
+   "expect": {"status": 403, "json": {"error": "invalid_token"}}
+  },
+  {
+   "name": "missing token is refused on loopback when one is configured",
+   "needs_seed": true,
+   "no_token": true,
+   "request": {"method": "GET", "path": "/api/v1/status"},
+   "expect": {"status": 403, "json": {"error": "token_required"}}
   },
   {
    "name": "REST status",

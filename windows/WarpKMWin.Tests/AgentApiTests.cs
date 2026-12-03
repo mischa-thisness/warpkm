@@ -31,6 +31,32 @@ public sealed class AgentApiTests
     }
 
     [Theory]
+    [InlineData("127.0.0.1", null, "token_required")]
+    [InlineData("::1", "", "token_required")]
+    [InlineData("127.0.0.1", "wrong-placeholder", "invalid_token")]
+    [InlineData("127.0.0.1", "placeholder-token-for-tests", null)]
+    [InlineData("192.0.2.7", "placeholder-token-for-tests", null)]
+    [InlineData("192.0.2.7", null, "token_required")]
+    public void ConfiguredTokenIsRequiredFromEveryCaller(string ip, string? token, string? expected)
+    {
+        if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WARPKM_MCP_TOKEN"))) return;
+        var cfg = new WarpConfig { AgentRemoteToken = "placeholder-token-for-tests" };
+        Assert.Equal(expected, WarpKMAgentServer.AuthorizeRequest(System.Net.IPAddress.Parse(ip), token, cfg));
+    }
+
+    [Theory]
+    [InlineData("127.0.0.1", null)]
+    [InlineData("::1", null)]
+    [InlineData("::ffff:127.0.0.1", null)]
+    [InlineData("192.0.2.7", "loopback_or_token_required")]
+    public void WithoutATokenOnlyLoopbackIsServed(string ip, string? expected)
+    {
+        if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WARPKM_MCP_TOKEN"))) return;
+        var cfg = new WarpConfig { AgentRemoteToken = "" };
+        Assert.Equal(expected, WarpKMAgentServer.AuthorizeRequest(System.Net.IPAddress.Parse(ip), null, cfg));
+    }
+
+    [Theory]
     [InlineData("agent_allow_input_injection", "true")]
     [InlineData("agent_allow_input_injection", "\"true\"")]
     [InlineData("agent_mcp_enabled", "true")]

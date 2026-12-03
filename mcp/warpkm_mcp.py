@@ -30,6 +30,7 @@ import copy
 import hmac
 import http.server
 import importlib.util
+import ipaddress
 import json
 import os
 import platform
@@ -466,6 +467,17 @@ def refuse_guardrail_enable(args: Dict[str, Any]) -> Optional[Dict[str, Any]]:
                 "hint": f"{key} can only be turned on by editing config.json by hand; through the API it can only be set to false. Nothing was changed.",
             }
     return None
+
+
+def is_loopback_ip(addr: str) -> bool:
+    """True for 127.0.0.0/8, ::1 and IPv4-mapped loopback; False for anything that is not an IP."""
+    try:
+        ip = ipaddress.ip_address(str(addr).split("%", 1)[0])
+    except ValueError:
+        return False
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return ip.is_loopback
 
 
 def constant_time_eq(a: str, b: str) -> bool:
@@ -1930,13 +1942,17 @@ def make_http_handler(engine: WarpKMStandaloneEngine):
                 provided = auth[7:].strip()
             if self.headers.get("X-WarpKM-Token"):
                 provided = self.headers.get("X-WarpKM-Token", "").strip()
-            is_loopback = remote_ip in ("127.0.0.1", "::1", "localhost")
-            if is_loopback:
-                if expected and provided and not constant_time_eq(provided, expected):
+            # spec/mcp.md section 2: with a token configured every caller, loopback included, must
+            # present it; without one only loopback callers are served.
+            if expected:
+                if not provided:
+                    self._send_json(403, {"ok": False, "error": "token_required"})
+                    return None
+                if not constant_time_eq(provided, expected):
                     self._send_json(403, {"ok": False, "error": "invalid_token"})
                     return None
                 return cfg
-            if not expected or not constant_time_eq(provided, expected):
+            if not is_loopback_ip(remote_ip):
                 self._send_json(403, {"ok": False, "error": "loopback_or_token_required"})
                 return None
             return cfg
@@ -2201,6 +2217,9 @@ def run_self_test() -> int:
 
             def http_call(method: str, path: str, body: Optional[Dict[str, Any]] = None, headers: Optional[Dict[str, str]] = None) -> Tuple[int, Dict[str, str], Any]:
                 hdrs = {"Accept": "application/json"}
+                token = resolve_remote_token()
+                if token:  # every caller, loopback included, presents the configured token (SEC-4)
+                    hdrs["Authorization"] = f"Bearer {token}"
                 data = None
                 if body is not None:
                     data = json.dumps(body).encode("utf-8")
@@ -2329,7 +2348,14 @@ def run_self_test() -> int:
             st, _, err_o = http_call("GET", "/api/v1/status", headers={"Origin": "https://evil.example"})
             check("Origin CSRF block (403)", st == 403 and err_o.get("error") == "browser_origin_forbidden", (st, err_o))
             st, _, err_t = http_call("GET", "/api/v1/status", headers={"Authorization": "Bearer wrong-token"})
-            check("Wrong Bearer token rejected (403)", st == 403, (st, err_t))
+            check("Wrong Bearer token rejected (403)", st == 403 and err_t.get("error") == "invalid_token", (st, err_t))
+            st, _, err_n = http_call("GET", "/api/v1/status", headers={"Authorization": ""})
+            check("Loopback caller without the configured token rejected (403 token_required)", st == 403 and err_n.get("error") == "token_required", (st, err_n))
+            check(
+                "is_loopback_ip",
+                is_loopback_ip("127.0.0.1") and is_loopback_ip("::1") and is_loopback_ip("::ffff:127.0.0.1")
+                and not is_loopback_ip("192.0.2.1") and not is_loopback_ip("localhost"),
+            )
 
             # 3. Secret redaction in /api/v1/config
             st, _, scfg = http_call("GET", "/api/v1/config")

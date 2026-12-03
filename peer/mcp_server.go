@@ -220,8 +220,8 @@ func isLoopbackRemote(remoteAddr string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
-func (s *MCPServer) authorizeHTTP(r *http.Request, cfg warpPeerConfig) bool {
-	expected := s.resolveToken(cfg)
+// requestToken is the token a request presents (Authorization: Bearer or X-WarpKM-Token).
+func requestToken(r *http.Request) string {
 	provided := ""
 	auth := strings.TrimSpace(r.Header.Get("Authorization"))
 	if strings.HasPrefix(strings.ToLower(auth), "bearer ") {
@@ -230,16 +230,29 @@ func (s *MCPServer) authorizeHTTP(r *http.Request, cfg warpPeerConfig) bool {
 	if tok := strings.TrimSpace(r.Header.Get("X-WarpKM-Token")); tok != "" {
 		provided = tok
 	}
-	if isLoopbackRemote(r.RemoteAddr) {
-		if expected != "" && provided != "" {
-			return constantTimeTokenEq(provided, expected)
+	return provided
+}
+
+// authorizeHTTP applies spec/mcp.md section 2: with a token configured every caller, loopback
+// included, must present it, so other local accounts and processes cannot use the API; without
+// one only loopback callers are served. It returns 0 when the request may proceed, else the
+// HTTP status and error code to answer with.
+func (s *MCPServer) authorizeHTTP(r *http.Request, cfg warpPeerConfig) (int, string) {
+	expected := s.resolveToken(cfg)
+	provided := requestToken(r)
+	if expected != "" {
+		if provided == "" {
+			return http.StatusForbidden, "token_required"
 		}
-		return true
+		if !constantTimeTokenEq(provided, expected) {
+			return http.StatusForbidden, "invalid_token"
+		}
+		return 0, ""
 	}
-	if expected == "" || provided == "" {
-		return false
+	if isLoopbackRemote(r.RemoteAddr) {
+		return 0, ""
 	}
-	return constantTimeTokenEq(provided, expected)
+	return http.StatusForbidden, "loopback_or_token_required"
 }
 
 func (s *MCPServer) handler() http.Handler {
@@ -324,9 +337,9 @@ func (s *MCPServer) serveHTTPRequest(w http.ResponseWriter, r *http.Request) {
 
 	cfg := loadWarpPeerConfig(s.cfgPath)
 
-	// 2. Loopback-only or constant-time Bearer token check
-	if !s.authorizeHTTP(r, cfg) {
-		writeJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": "loopback_or_token_required"})
+	// 2. Token (when configured, for every caller) or loopback-only, compared in constant time
+	if status, code := s.authorizeHTTP(r, cfg); status != 0 {
+		writeJSON(w, status, map[string]any{"ok": false, "error": code})
 		return
 	}
 

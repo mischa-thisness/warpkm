@@ -34,10 +34,13 @@ server, then `python3 tools/dev.py test`.
 ## 2. Security rules (every server, every transport over HTTP)
 
 1. A request with any `Origin` header is refused with 403 `browser_origin_forbidden`.
-2. Loopback clients are accepted without a token. When `agent_remote_token` (or
-   `WARPKM_MCP_TOKEN`) is set, a loopback request that presents a different token is refused
-   with 403, and non-loopback clients must present it (`Authorization: Bearer ...` or
-   `X-WarpKM-Token`), compared in constant time.
+2. When `agent_remote_token` (or `WARPKM_MCP_TOKEN`) is set, **every** client, loopback
+   included, must present it (`Authorization: Bearer ...` or `X-WarpKM-Token`), compared in
+   constant time: no token answers 403 `token_required`, a different one 403 `invalid_token`.
+   This is what keeps other local accounts, other logon sessions and same-machine processes out.
+   Without a configured token only loopback clients are served and others get 403
+   `loopback_or_token_required`. The stdio bridges (Python, `WarpKMWin.exe --mcp`) read the token
+   from config.json and send it; HTTP clients add the header themselves.
 3. `agent_mcp_enabled: false` is a kill switch: everything except the two discovery documents
    answers 503 `agent_mcp_disabled`.
 4. Every JSON response carries `Cache-Control: no-store`.

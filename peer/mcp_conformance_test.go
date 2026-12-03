@@ -25,6 +25,7 @@ type conformanceCase struct {
 	Servers   []string `json:"servers"`
 	Mutates   bool     `json:"mutates"`
 	NeedsSeed bool     `json:"needs_seed"`
+	NoToken   bool     `json:"no_token"`
 	Request   struct {
 		Method  string            `json:"method"`
 		Path    string            `json:"path"`
@@ -244,6 +245,10 @@ func TestMCPConformanceFixtures(t *testing.T) {
 			t.Fatalf("%s: %v", c.Name, err)
 		}
 		req.Header.Set("Accept", "application/json")
+		// The seed config sets a token, which every caller must then present (spec/mcp.md section 2).
+		if tok := fixtures.SeedConfig["agent_remote_token"]; tok != "" && !c.NoToken {
+			req.Header.Set("Authorization", "Bearer "+tok)
+		}
 		if body != nil {
 			req.Header.Set("Content-Type", "application/json")
 		}

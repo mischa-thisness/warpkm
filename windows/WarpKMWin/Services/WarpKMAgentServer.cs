@@ -182,18 +182,22 @@ public sealed class WarpKMAgentServer : IDisposable
         return diff == 0;
     }
 
-    private static bool AuthorizeRequest(IPAddress remoteIp, string? providedToken, WarpConfig cfg)
+    /// <summary>
+    /// spec/mcp.md section 2: with a token configured every caller, loopback included, must present
+    /// it, so other local accounts and logon sessions cannot use the API; without one only loopback
+    /// callers are served. Returns null when the request may proceed, else the error code (403).
+    /// </summary>
+    internal static string? AuthorizeRequest(IPAddress remoteIp, string? providedToken, WarpConfig cfg)
     {
         string expected = ResolveConfiguredToken(cfg);
-        if (IPAddress.IsLoopback(remoteIp))
+        string provided = providedToken?.Trim() ?? "";
+        if (!string.IsNullOrEmpty(expected))
         {
-            // Loopback is authorized by default; if a token is configured and client sends one, verify it
-            if (!string.IsNullOrEmpty(expected) && !string.IsNullOrEmpty(providedToken))
-                return ConstantTimeEquals(providedToken.Trim(), expected);
-            return true;
+            if (provided.Length == 0) return "token_required";
+            return ConstantTimeEquals(provided, expected) ? null : "invalid_token";
         }
-        if (string.IsNullOrEmpty(expected) || string.IsNullOrEmpty(providedToken)) return false;
-        return ConstantTimeEquals(providedToken.Trim(), expected);
+        if (remoteIp.IsIPv4MappedToIPv6) remoteIp = remoteIp.MapToIPv4();
+        return IPAddress.IsLoopback(remoteIp) ? null : "loopback_or_token_required";
     }
 
     private static int FindHeaderEnd(byte[] buf, int count)
@@ -293,11 +297,11 @@ public sealed class WarpKMAgentServer : IDisposable
 
                 var cfg = _vm.CurrentConfig;
 
-                // 2. Loopback or constant-time Bearer token check
-                if (!AuthorizeRequest(remoteIp, providedToken, cfg))
+                // 2. Token (when configured, for every caller) or loopback-only, compared in constant time
+                if (AuthorizeRequest(remoteIp, providedToken, cfg) is { } authError)
                 {
                     await WriteHttpResponseAsync(stream, 403, "application/json",
-                        Encoding.UTF8.GetBytes("{\"ok\":false,\"error\":\"loopback_or_token_required\"}"), method, null, ct).ConfigureAwait(false);
+                        Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { ok = false, error = authError }, CompactJson)), method, null, ct).ConfigureAwait(false);
                     return;
                 }
 

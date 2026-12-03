@@ -128,7 +128,7 @@ Base URL: `http://127.0.0.1:18433` (override via `WARPKM_MCP_PORT`).
 
 - **Loopback-Only Default:** Binds `127.0.0.1:18433`. Non-loopback bind is refused unless `agent_remote_token` (or `WARPKM_MCP_TOKEN`) is configured.
 - **Browser CSRF / DNS-Rebinding Block:** Any request carrying a browser `Origin:` header is immediately rejected (`403 browser_origin_forbidden`). All JSON responses include `Cache-Control: no-store`.
-- **Constant-Time Token Auth:** Remote requests require `Authorization: Bearer <token>` (or `X-WarpKM-Token`) compared in constant time.
+- **Constant-Time Token Auth:** Once `agent_remote_token` (or `WARPKM_MCP_TOKEN`) is set, every request, including those from `127.0.0.1`, needs `Authorization: Bearer <token>` (or `X-WarpKM-Token`), compared in constant time (`403 token_required` / `403 invalid_token` otherwise). Setting a token is how you keep other accounts and processes on the same machine out of the API. The stdio bridges read the token from `config.json` and send it; an HTTP client config needs a header, for example `"headers": {"Authorization": "Bearer <your agent_remote_token>"}`. Without a token, loopback callers are served without one.
 - **Master Kill Switch (`agent_mcp_enabled`):** Set `"agent_mcp_enabled": false` in `~/.config/warpkm/config.json` to immediately return `503 agent_mcp_disabled` on all MCP/REST/SSE endpoints.
 - **Zero-Hijack Input Injection Gate:** `agent_allow_input_injection` defaults to `false`. Synthetic input via `warp_send_input` is rejected unless BOTH `agent_allow_input_injection: true` AND `"confirm": true` are explicitly provided.
 - **Secret Redaction:** `warpkm://config`, `GET /api/v1/config`, and `warp_preferences(action="get")` automatically redact `agent_remote_token`.
