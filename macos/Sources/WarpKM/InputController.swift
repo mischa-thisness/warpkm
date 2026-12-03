@@ -694,6 +694,31 @@ final class InputController {
         } ?? rects.first ?? CGDisplayBounds(CGMainDisplayID())
     }
 
+    /// Clamps `pt` into the nearest active display rectangle (inclusive of the
+    /// last pixel row/column). Clamping to the union bounding box instead would
+    /// let the virtual client cursor drift into the empty gaps between offset or
+    /// mixed-size monitors, where the WindowServer pins the real cursor to a
+    /// display edge and the two positions diverge.
+    static func clampToDisplays(_ pt: CGPoint, rects: [CGRect], union: CGRect) -> CGPoint {
+        func clamp(_ p: CGPoint, into r: CGRect) -> CGPoint {
+            CGPoint(x: min(max(p.x, r.minX), r.maxX - 1),
+                    y: min(max(p.y, r.minY), r.maxY - 1))
+        }
+        guard !rects.isEmpty else { return clamp(pt, into: union) }
+        var best = pt
+        var bestDist = Double.greatestFiniteMagnitude
+        for r in rects {
+            let c = clamp(pt, into: r)
+            if c == pt { return pt }
+            let dist = hypot(Double(c.x - pt.x), Double(c.y - pt.y))
+            if dist < bestDist {
+                bestDist = dist
+                best = c
+            }
+        }
+        return best
+    }
+
     private func hideCursorOnAllDisplays() {
         var count: UInt32 = 0
         CGGetActiveDisplayList(0, nil, &count)
@@ -1728,9 +1753,8 @@ final class InputController {
 
         let scaledDX = Double(dx) * sens
         let scaledDY = Double(dy) * sens
-        var next = CGPoint(x: clientCursor.x + scaledDX, y: clientCursor.y + scaledDY)
-        next.x = min(max(next.x, union.minX), union.maxX - 1)
-        next.y = min(max(next.y, union.minY), union.maxY - 1)
+        let next = Self.clampToDisplays(CGPoint(x: clientCursor.x + scaledDX, y: clientCursor.y + scaledDY),
+                                        rects: cachedDisplayRects, union: union)
         clientCursor = next
 
         var shouldLeave = false
