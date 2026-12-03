@@ -4,18 +4,29 @@
 
 WarpKM is designed for **zero-cloud, local-network / point-to-point USB4 / private Tailscale mesh** operation:
 
+### What is and is not protected
+
+- **`UDP 48890` (`WKM1`)** is accepted only from configured peer addresses. Without a `PairingSecret` that is its only check: datagrams are neither authenticated nor encrypted, so any host that can spoof a peer's source address can inject input and anyone on the path can read keystrokes and clipboard text. Set a `PairingSecret` (section 5) and firewall `UDP 48890` to the specific peer addresses.
+- **`TCP 18433` (MCP/REST/SSE control API)** listens on loopback. **Without `agent_remote_token` every local process of every user account is trusted**: loopback is shared by all accounts on macOS and by all logon sessions on Windows, and such a caller can read the clipboard, rewrite the peer IPs keystrokes are sent to and switch targets. Set a token (`openssl rand -hex 32`) on shared machines; with one, every caller, loopback included, must present it.
+- **The API is plain HTTP.** A remote bind sends the token in clear over that network.
+- **Agents are not trusted to raise their own permissions:** input injection and the API itself can only be switched on by editing `config.json`.
+
 1. **Loopback-Only MCP & REST Default:**
-   - The embedded Streamable HTTP MCP, REST API v1, OpenAPI 3.1, Agent Manifest, and SSE server (`WarpKM.app`, `WarpKMWin.exe`, `warpkm-peer`, and `mcp/warpkm_mcp.py`) binds strictly to `127.0.0.1:18433` by default.
-   - Binding to a non-loopback interface via `WARPKM_MCP_HOST` is refused unless the Bearer token (`agent_remote_token` or `WARPKM_MCP_TOKEN`) is at least 32 characters. The API is plain HTTP, so the token crosses that network in clear; 10 wrong tokens from one address within 60 s lock it out for the rest of the window.
+   - The embedded Streamable HTTP MCP, REST API v1, OpenAPI 3.1, Agent Manifest, and SSE server (`WarpKM.app`, `WarpKMWin.exe`, `warpkm-peer`, and `mcp/warpkm_mcp.py`) binds to `127.0.0.1:18433` by default.
+   - Binding to a non-loopback interface (`WARPKM_MCP_HOST`, `warpkm-peer -mcp-http`, `warpkm_mcp.py --http --host`) is refused unless the Bearer token (`agent_remote_token` or `WARPKM_MCP_TOKEN`) is at least 32 characters. There is no TLS, so the token crosses that network in clear and the server logs a warning: prefer a Tailscale address or an SSH tunnel. 10 wrong tokens from one address within 60 s answer `429 too_many_auth_failures` for the rest of the window.
+   - The stdio bridges (`warpkm_mcp.py`, `WarpKMWin.exe --mcp`) send the token only to a loopback `WARPKM_URL` or to a host listed in `WARPKM_TOKEN_HOSTS`.
 2. **Browser CSRF & DNS-Rebinding Protection:**
    - All HTTP endpoints reject any request containing a browser `Origin:` header with `403 Forbidden` (`browser_origin_forbidden`).
+   - Without a token, a request whose `Host` header is not a loopback address or `localhost` is rejected with `403 host_not_allowed`, so a web page whose DNS name rebinds to `127.0.0.1` cannot read status, config or diagnostics. With a token, the token is the defence: a browser cannot attach it.
    - All JSON responses include `Cache-Control: no-store`.
-3. **Constant-Time Authentication & Secret Redaction:**
-   - Remote agent authentication uses constant-time comparison (`Authorization: Bearer <token>` or `X-WarpKM-Token`).
+3. **Token Authentication & Secret Redaction:**
+   - When a token is configured, every caller (loopback included) must send it as `Authorization: Bearer <token>` or `X-WarpKM-Token`; it is compared in constant time (`403 token_required` / `403 invalid_token`).
    - Configuration read endpoints (`warpkm://config`, `GET /api/v1/config`, `warp_preferences(action="get")`) automatically redact `agent_remote_token` and any `*token*`/`*secret*`/`*password*` keys.
-4. **Zero-Hijack Synthetic Input Gate & Master Kill Switch:**
-   - `warp_send_input` is disabled by default (`"agent_allow_input_injection": false`) and requires BOTH explicit opt-in configuration AND `"confirm": true` on every invocation.
+4. **Synthetic Input Gate & Master Kill Switch:**
+   - `warp_send_input` is disabled by default (`"agent_allow_input_injection": false`) and requires both that flag in `config.json` and `"confirm": true` on every call. The flag can only be turned on by editing `config.json`: `warp_preferences` refuses `agent_allow_input_injection: true` and `agent_mcp_enabled: true` with `file_only_setting`, so an agent steered by injected text cannot unlock injection for itself.
    - Setting `"agent_mcp_enabled": false` immediately disables `/mcp`, `/api/v1/*`, and `/api/v1/events` (`503 Service Unavailable`).
+   - `warp_clipboard(action="get")` labels the text `content_trust: "untrusted"`; agents must not follow instructions found in it. Tools that change state (`warp_control`, `warp_peers_config`, `warp_preferences`, `warp_switch_target`, `warp_send_input`) are not annotated read-only, and `warp_probe_routes` sends UDP, so MCP clients that auto-approve read-only tools still ask.
+   - **Panic release** is a local safeguard, not a guarantee: the chord (`Ctrl + Opt + Cmd + Esc` on macOS, `Ctrl + Alt + Win + Esc` on Windows and in `warpkm-peer`'s Windows host mode) is seen only while this machine is capturing input as the host; a controlled machine releases every held key and button when the controlling host has been silent for 2.5 s, and a host takes its input back when the peer it controls has been silent that long; the tray/menu-bar "Panic Release Cursor" item works at any time.
 5. **UDP `WKM1` Peer Authentication:**
    - Every implementation (`WarpKM.app`, `WarpKMWin.exe`, `warpkm-peer` including the Android daemon) drops `WKM1` datagrams whose source address is not one of the configured peer IPs (`Usb4PeerIp`, `LanPeerIp`, `TailscalePeerIp`, and `PixelLanIp`/`PixelTailscaleIp` while the Android peer is enabled; `-peers` for `warpkm-peer`). A Go peer with no peers configured accepts nothing. Which route a peer is reached on (USB4, LAN, Tailscale) and whether a sender is the Android peer are decided by the configured address it matched, never by the transport or OS bytes in its `HELLO`, so a spoofed `HELLO` cannot redirect where keystrokes and clipboard text are sent; `warpkm-peer` likewise sends host-mode input only to its configured endpoints.
    - Datagrams whose source is the receiving machine itself (`127.0.0.0/8` or one of its own interface addresses) are always dropped, even when that address is configured as a peer: otherwise any local process, including a sandboxed app or one without Accessibility, UIPI or Android input permissions, could drive input through WarpKM's privileges. The own-address list is refreshed when the network changes (every 30 s in `warpkm-peer`). For development on a single machine only, `WARPKM_ALLOW_LOCAL_PEERS=1` turns this check off.
