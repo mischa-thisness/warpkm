@@ -974,20 +974,27 @@ func (s *MCPServer) executeTool(name string, args map[string]any) (bool, map[str
 			cfg.Enabled = false
 			s.releaseControl()
 			if s.agent != nil {
-				s.agent.paused.Store(true)
+				s.agent.setPaused(true)
 				s.agent.platform().ReleaseAllInjected()
 			}
 			applied["enabled"] = false
 		case "resume":
 			cfg.Enabled = true
 			if s.agent != nil {
-				s.agent.paused.Store(false)
+				s.agent.setPaused(false)
 			}
 			applied["enabled"] = true
 		case "toggle_pause":
-			cfg.Enabled = !cfg.Enabled
 			if s.agent != nil {
-				s.agent.paused.Store(!cfg.Enabled)
+				cfg.Enabled = s.agent.paused.Load() // the daemon's state, not a possibly stale file
+			} else {
+				cfg.Enabled = !cfg.Enabled
+			}
+			if !cfg.Enabled {
+				s.releaseControl()
+			}
+			if s.agent != nil {
+				s.agent.setPaused(!cfg.Enabled)
 			}
 			applied["enabled"] = cfg.Enabled
 		case "lock_to_current":
@@ -1011,15 +1018,10 @@ func (s *MCPServer) executeTool(name string, args map[string]any) (bool, map[str
 			return false, map[string]any{"ok": false, "error": "unknown_action", "action": action}
 		}
 		if role != "" {
-			r := strings.ToLower(role)
 			cfg.Role = role
-			applied["role"] = r
+			applied["role"] = strings.ToLower(role)
 			if s.agent != nil {
-				if r == "host" {
-					s.agent.role.Store(uint32(RoleHost))
-				} else {
-					s.agent.role.Store(uint32(RoleClient))
-				}
+				applied["agent_role"] = s.agent.applyConfiguredRole(role, cfg.CrossingEdge)
 			}
 		}
 		if transport != "" {
@@ -1139,6 +1141,9 @@ func (s *MCPServer) executeTool(name string, args map[string]any) (bool, map[str
 		if role != "" {
 			cfg.Role = role
 			updated["role"] = strings.ToLower(role)
+			if s.agent != nil {
+				updated["agent_role"] = s.agent.applyConfiguredRole(role, cfg.CrossingEdge)
+			}
 		}
 		if transport != "" {
 			cfg.Transport = transport
@@ -1622,6 +1627,10 @@ func (s *MCPServer) buildStatus() map[string]any {
 		rx = s.agent.rxPackets.Load()
 		udpPort = s.agent.boundPort
 	}
+	paused, locked := !cfg.Enabled, cfg.LockToCurrent
+	if s.agent != nil { // what the daemon does, not only what the file says (COR-15)
+		paused, locked = s.agent.paused.Load(), s.agent.locked.Load()
+	}
 	activeNode := s.currentTarget()
 	return map[string]any{
 		"ok":                   true,
@@ -1634,9 +1643,9 @@ func (s *MCPServer) buildStatus() map[string]any {
 		"active_target":        activeNode,
 		"controlling_remote":   activeNode != "local",
 		"controlled_by_remote": controlled,
-		"enabled":              cfg.Enabled,
-		"paused":               !cfg.Enabled,
-		"locked_to_current":    cfg.LockToCurrent,
+		"enabled":              !paused,
+		"paused":               paused,
+		"locked_to_current":    locked,
 		"transport_preference": strings.ToLower(cfg.Transport),
 		"active_transport":     activeTransport,
 		"rtt_ms":               nil,

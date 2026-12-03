@@ -1006,29 +1006,78 @@ func (a *Agent) handlePacket(raw []byte, src *net.UDPAddr) {
 				a.noteDrop(src, "ROLE_SYNC ignored: invalid role or edge", recvStart)
 				return
 			}
-			oldRole := uint8(a.role.Swap(uint32(newRole)))
-			if newRole == RoleHost {
-				a.mu.Lock()
-				a.controlled = false
-				a.mu.Unlock()
-				a.platform().ReleaseAllInjected()
-				a.enableHostMode(newEdge)
-				log.Printf("[role] Switched to HOST mode (edge=%d)", newEdge)
-			} else if oldRole == RoleHost {
-				a.mu.Lock()
-				wasCapturing := a.hostCapturing
-				dst := a.activePeer
-				a.hostCapturing = false
-				a.hostAwaitAck = false
-				a.mu.Unlock()
-				a.platform().StopHostCapture()
-				if wasCapturing {
-					a.sendReleaseAll(dst)
-				}
-				log.Printf("[role] Switched to CLIENT mode")
-			}
+			a.setRole(newRole, newEdge)
 		}
 	}
+}
+
+// setRole switches this daemon between client and host, for ROLE_SYNC and for the MCP tools
+// (COR-15): host mode installs the capture hooks for edge; leaving host mode removes them and
+// ends a capture in progress.
+func (a *Agent) setRole(newRole, edge uint8) {
+	oldRole := uint8(a.role.Swap(uint32(newRole)))
+	if newRole == RoleHost {
+		a.mu.Lock()
+		a.controlled = false
+		a.mu.Unlock()
+		a.platform().ReleaseAllInjected()
+		a.enableHostMode(edge)
+		log.Printf("[role] Switched to HOST mode (edge=%d)", edge)
+	} else if oldRole == RoleHost {
+		a.mu.Lock()
+		wasCapturing := a.hostCapturing
+		dst := a.activePeer
+		a.hostCapturing = false
+		a.hostAwaitAck = false
+		a.mu.Unlock()
+		a.platform().StopHostCapture()
+		if wasCapturing {
+			a.sendReleaseAll(dst)
+		}
+		log.Printf("[role] Switched to CLIENT mode")
+	}
+}
+
+// applyConfiguredRole applies a Role value ("host", "client" or "dual") set through the MCP tools
+// and returns the role in effect. Dual exists only in the desktop apps: the daemon keeps its role.
+func (a *Agent) applyConfiguredRole(role, crossingEdge string) string {
+	switch strings.ToLower(role) {
+	case "host":
+		if a.role.Load() != uint32(RoleHost) {
+			a.setRole(RoleHost, edgeFromName(crossingEdge))
+		}
+	case "client":
+		if a.role.Load() == uint32(RoleHost) {
+			a.setRole(RoleClient, EdgeRight)
+		}
+	}
+	if a.role.Load() == uint32(RoleHost) {
+		return "host"
+	}
+	return "client"
+}
+
+// edgeFromName maps a CrossingEdge value to its wire edge; anything else is the default, right.
+func edgeFromName(name string) uint8 {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "left":
+		return EdgeLeft
+	case "top":
+		return EdgeTop
+	case "bottom":
+		return EdgeBottom
+	}
+	return EdgeRight
+}
+
+// setPaused pauses or resumes this peer (COR-15). Pausing also ends a host-mode capture and hands
+// a control session of a remote host back at once, instead of only refusing the next ENTER.
+func (a *Agent) setPaused(paused bool) {
+	if a.paused.Swap(paused) == paused || !paused {
+		return
+	}
+	a.hostReleaseCapture("paused")
+	a.controlWatchdog(time.Now())
 }
 
 // noteTargetFlags records the HELLO / HELLO_ACK flags byte when it comes from the host-mode
@@ -1415,6 +1464,10 @@ func main() {
 	}
 	agent.clipboardSync.Store(peerCfg.ClipboardSync)
 	agent.locked.Store(peerCfg.LockToCurrent)
+	agent.paused.Store(!peerCfg.Enabled) // a pause persisted in config.json holds across restarts
+	if !peerCfg.Enabled {
+		log.Printf("[control] paused (Enabled=false in config.json): ENTERs are refused and host mode does not cross")
+	}
 	if !peerCfg.ClipboardSync {
 		log.Printf("[clipboard] ClipboardSync is off: the clipboard is neither sent nor accepted")
 	}
