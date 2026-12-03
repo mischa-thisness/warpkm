@@ -2142,8 +2142,19 @@ public sealed class WarpKMAgentServer : IDisposable
                 await writer.WriteLineAsync(Encoding.UTF8.GetString(JsonRpcErrorBytes(null, -32700, ex.Message))).ConfigureAwait(false);
                 continue;
             }
-            if (reqObj == null) continue;
-            var fallbackResp = await HandleStandaloneRpcAsync(reqObj).ConfigureAwait(false);
+            if (reqObj == null)
+            {
+                await writer.WriteLineAsync(Encoding.UTF8.GetString(JsonRpcErrorBytes(null, -32600, "Invalid Request: expected a JSON-RPC request object"))).ConfigureAwait(false);
+                continue;
+            }
+            JsonObject? fallbackResp;
+            try { fallbackResp = await HandleStandaloneRpcAsync(reqObj).ConfigureAwait(false); }
+            catch (Exception ex)
+            {
+                // A malformed field (say a numeric "method") must fail this request, not end the session (ENG-8).
+                var (expectsReply, id) = BridgeRequestId(trimmed);
+                fallbackResp = expectsReply ? JsonRpcError(id, -32603, $"Internal error: {ex.GetType().Name}: {ex.Message}") : null;
+            }
             if (fallbackResp != null)
                 await writer.WriteLineAsync(fallbackResp.ToJsonString(CompactJson)).ConfigureAwait(false);
         }
