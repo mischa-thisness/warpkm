@@ -32,6 +32,29 @@ public sealed class AndroidBootstrapTests
         Assert.Null(SystemHelpers.ParseSha256Output(""));
     }
 
+    [Theory]
+    [InlineData("running\r\n", true)]
+    [InlineData("running", true)]
+    [InlineData("stopped\r\n", false)]
+    [InlineData("", false)]
+    [InlineData("error: device offline", false)]
+    public void DaemonRunningCheckOutput(string output, bool running)
+    {
+        Assert.Equal(running, SystemHelpers.IsDaemonRunningOutput(output));
+    }
+
+    [Fact]
+    public void AndroidBinaryIsNotLookedForInAFixedSourceTreePath()
+    {
+        // COR-11: the per-user install location first, then only paths relative to WarpKMWin.exe.
+        string oldFixedPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Projects", "warpkm", "dist", "warpkm-android");
+        string appRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", ".."));
+        var candidates = SystemHelpers.AndroidBinaryCandidates();
+        Assert.Equal(WarpConfig.AndroidBinaryPath, candidates[0]);
+        Assert.DoesNotContain(oldFixedPath, candidates, StringComparer.OrdinalIgnoreCase);
+        Assert.All(candidates.Skip(1), c => Assert.StartsWith(appRoot, c, StringComparison.OrdinalIgnoreCase));
+    }
+
     [Fact]
     public void FileHashIsLowerCaseHex()
     {

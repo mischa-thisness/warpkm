@@ -17,7 +17,9 @@ Commands:
                 WarpKM.app inside the build directory (default: <repo>/dist).
                 Nothing outside the build directory is modified. (default)
   install       Run `build`, then replace /Applications/WarpKM.app and copy
-                the CLI to ~/.local/bin/warpkm.
+                the CLI to ~/.local/bin/warpkm. With --with-peers it also
+                copies warpkm-android to ~/.warpkm/warpkm-android, where
+                "Start Pixel UHID Peer" looks for it.
 
 Options:
   --with-peers  Also cross-compile the Go peer agents (Windows amd64,
@@ -47,6 +49,8 @@ Environment:
                      (default: /Applications).
   WARPKM_CLI_DEST    CLI destination on `install`
                      (default: ~/.local/bin/warpkm).
+  WARPKM_ANDROID_DEST warpkm-android destination on `install --with-peers`
+                     (default: ~/.warpkm/warpkm-android).
 USAGE
 }
 
@@ -75,6 +79,7 @@ BUILD_OUT="${WARPKM_BUILD_DIR:-${PROJECT_DIR}/dist}"
 STAGED_APP="${BUILD_OUT}/${APP_NAME}.app"
 INSTALL_APP="${WARPKM_INSTALL_DIR:-/Applications}/${APP_NAME}.app"
 CLI_DEST="${WARPKM_CLI_DEST:-$HOME/.local/bin/warpkm}"
+ANDROID_DEST="${WARPKM_ANDROID_DEST:-$HOME/.warpkm/warpkm-android}"
 SIGN_ID="${SIGN_ID:--}"
 NOTARY_PROFILE="${NOTARY_PROFILE:-}"
 ENTITLEMENTS="${MAC_DIR}/WarpKM.entitlements"
@@ -261,6 +266,15 @@ if [ "$COMMAND" = "install" ]; then
   cp "$CLI_BIN" "$CLI_DEST"
   chmod +x "$CLI_DEST"
   BUILT+=("${INSTALL_APP}/Contents/MacOS/WarpKM" "$CLI_DEST")
+
+  if [ "$WITH_PEERS" -eq 1 ]; then
+    # The app looks for warpkm-android in ~/.warpkm (and next to its bundle), not in the clone,
+    # so an installed /Applications/WarpKM.app finds it wherever the repo lives (COR-11).
+    mkdir -p "$(dirname "$ANDROID_DEST")"
+    cp "${BUILD_OUT}/warpkm-android" "$ANDROID_DEST"
+    chmod 755 "$ANDROID_DEST"
+    BUILT+=("$ANDROID_DEST")
+  fi
 
   if [ "$SIGN_ID" = "-" ]; then
     echo "note: ad-hoc signature. Re-enable WarpKM in System Settings > Privacy & Security > Accessibility,"

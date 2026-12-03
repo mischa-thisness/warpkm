@@ -659,7 +659,8 @@ final class AppModel: ObservableObject {
             }
 
             // Exit codes: 2 adb missing, 3 AndroidSerial not online, 4 no binary matching
-            // AndroidBinarySha256 on the phone, 5 pairing secret push failed.
+            // AndroidBinarySha256 on the phone, 5 pairing secret push failed, 6 the daemon did not
+            // stay up after the launch.
             let script = #"""
             ADB=""
             for cand in /opt/homebrew/bin/adb /usr/local/bin/adb "$HOME/Library/Android/sdk/platform-tools/adb" "$(command -v adb 2>/dev/null || true)"; do
@@ -674,7 +675,10 @@ final class AppModel: ObservableObject {
             fi
             REMOTE_BIN=/data/local/tmp/warpkm-android
             BIN=""
-            for cand in "$HOME/.warpkm/warpkm-android" "$HOME/Projects/warpkm/dist/warpkm-android" "$BUNDLE_DIR/../../dist/warpkm-android"; do
+            # ~/.warpkm/warpkm-android is where `build.sh install --with-peers` puts it; a staged
+            # build (dist/WarpKM.app) also finds the dist/warpkm-android next to the bundle. No fixed
+            # source-tree path (COR-11); every candidate must match AndroidBinarySha256.
+            for cand in "$HOME/.warpkm/warpkm-android" "$BUNDLE_DIR/Contents/Resources/warpkm-android" "$(dirname "$BUNDLE_DIR")/warpkm-android"; do
               if [ -f "$cand" ] && [ "$(shasum -a 256 "$cand" | awk '{print $1}')" = "$ANDROID_SHA256" ]; then
                 BIN="$cand"
                 break
@@ -711,7 +715,11 @@ final class AppModel: ObservableObject {
             fi
             "$ADB" -s "$SERIAL" shell "pkill -x warpkm-android 2>/dev/null || true"
             if [ -n "$BIN" ]; then
-              "$ADB" -s "$SERIAL" push "$BIN" "$REMOTE_BIN" >/dev/null 2>&1 || true
+              if ! "$ADB" -s "$SERIAL" push "$BIN" "$REMOTE_BIN" >/dev/null 2>&1; then
+                echo "adb push of $BIN failed; checking the copy already on the phone" >&2
+              fi
+            else
+              echo "no warpkm-android matching AndroidBinarySha256 in ~/.warpkm or next to WarpKM.app" >&2
             fi
             REMOTE_SHA=$("$ADB" -s "$SERIAL" shell "sha256sum $REMOTE_BIN 2>/dev/null" | awk '{print $1}' | tr -d '\r')
             if [ "$REMOTE_SHA" != "$ANDROID_SHA256" ]; then
@@ -738,7 +746,14 @@ final class AppModel: ObservableObject {
               "$ADB" -s "$SERIAL" shell "rm -f /data/local/tmp/warpkm-pairing.secret" || true
             fi
             # The hash is checked once more in the same shell command that starts the daemon.
-            "$ADB" -s "$SERIAL" shell "if [ \"\$(sha256sum $REMOTE_BIN 2>/dev/null | cut -d ' ' -f 1)\" = '$ANDROID_SHA256' ]; then chmod 755 $REMOTE_BIN && $CLIP_ENV setsid $REMOTE_BIN -listen :48890 -peers '$PEERS_ARG' -role client $SECRET_ARG -log /data/local/tmp/warpkm-android.log </dev/null >/dev/null 2>&1 & else exit 4; fi"
+            "$ADB" -s "$SERIAL" shell "if [ \"\$(sha256sum $REMOTE_BIN 2>/dev/null | cut -d ' ' -f 1)\" = '$ANDROID_SHA256' ]; then chmod 755 $REMOTE_BIN && $CLIP_ENV setsid $REMOTE_BIN -listen :48890 -peers '$PEERS_ARG' -role client $SECRET_ARG -log /data/local/tmp/warpkm-android.log </dev/null >/dev/null 2>&1 & else exit 4; fi" || exit 4
+            # The shell returns as soon as the daemon is backgrounded, even if it dies at once (for
+            # example when /dev/uhid cannot be opened), so check that it is still running.
+            STATE=$("$ADB" -s "$SERIAL" shell "sleep 1; if pidof warpkm-android >/dev/null 2>&1; then echo running; else echo stopped; fi" | tr -d '\r')
+            if [ "$STATE" != "running" ]; then
+              echo "warpkm-android exited right after it was started; see /data/local/tmp/warpkm-android.log on the phone" >&2
+              exit 6
+            fi
             """#
 
             let proc = Process()
@@ -766,6 +781,7 @@ final class AppModel: ObservableObject {
                 case 3: reason = "the AndroidSerial device is not online in adb (connect it over USB or paired wireless debugging)"
                 case 4: reason = "no warpkm-android matching AndroidBinarySha256 was found to push, or the copy on the phone differs"
                 case 5: reason = "pushing the pairing secret failed"
+                case 6: reason = "warpkm-android exited right after it was started (see /data/local/tmp/warpkm-android.log on the phone)"
                 default: reason = "failed"
                 }
                 WarpLog.write("Pixel UHID launcher finished (exit=\(proc.terminationStatus): \(reason), peers=\(peersArg))")

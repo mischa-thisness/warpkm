@@ -819,6 +819,14 @@ public static class SystemHelpers
                 string launchCmd = $"[ \"$(sha256sum {RemoteAndroidBinary} 2>/dev/null | cut -d ' ' -f 1)\" = {wantHash} ] && " +
                                    $"chmod 755 {RemoteAndroidBinary} && {clipEnv}setsid {RemoteAndroidBinary} -listen :48890 -peers {peersArg} -role client {secretArg}-log /data/local/tmp/warpkm-android.log </dev/null >/dev/null 2>&1 &";
                 RunProcessCapture(adb, new[] { "-s", serial, "shell", launchCmd }, 5000);
+                // The shell returns as soon as the daemon is backgrounded, even when it dies at once
+                // (for example when /dev/uhid cannot be opened), so check that it is still running.
+                string pids = RunProcessCapture(adb, new[] { "-s", serial, "shell", DaemonRunningCheck }, 8000);
+                if (!IsDaemonRunningOutput(pids))
+                {
+                    Log($"[pixel] StartPeer: warpkm-android exited right after it was started on {serial}; see /data/local/tmp/warpkm-android.log on the phone");
+                    return false;
+                }
                 Log($"[pixel] StartPeer launched on {serial} (peers={peersArg})");
                 return true;
             }
@@ -833,13 +841,24 @@ public static class SystemHelpers
     private const string RemoteAndroidBinary = "/data/local/tmp/warpkm-android";
     private const string AdbTlsService = "_adb-tls-connect._tcp";
 
-    /// <summary>Where a warpkm-android build is looked for, in order. Each is used only if its hash matches.</summary>
-    private static string[] AndroidBinaryCandidates() => new[]
+    /// <summary>Prints "running" once warpkm-android has been up for a second, "stopped" otherwise.</summary>
+    private const string DaemonRunningCheck = "sleep 1; if pidof warpkm-android >/dev/null 2>&1; then echo running; else echo stopped; fi";
+
+    internal static bool IsDaemonRunningOutput(string output) =>
+        (output ?? "").Split('\n').Any(l => l.Trim() == "running");
+
+    /// <summary>
+    /// Where a warpkm-android build is looked for, in order: the per-user install location
+    /// (~/.warpkm/warpkm-android), next to WarpKMWin.exe, then the repo's dist/ when WarpKMWin runs
+    /// from windows/WarpKMWin/publish of a clone (wherever that clone lives). Each is used only if
+    /// its hash matches AndroidBinarySha256 (COR-11: no fixed source-tree path in the profile).
+    /// </summary>
+    internal static string[] AndroidBinaryCandidates() => new[]
     {
         WarpConfig.AndroidBinaryPath,
+        Path.Combine(AppContext.BaseDirectory, "warpkm-android"),
         Path.Combine(AppContext.BaseDirectory, "Assets", "warpkm-android"),
         Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "dist", "warpkm-android")),
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Projects", "warpkm", "dist", "warpkm-android"),
     };
 
     internal static string ComputeFileSha256(string path)

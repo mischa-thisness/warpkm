@@ -85,11 +85,15 @@ and start it. Both keys are required; while either is empty or malformed the app
   `adb connect <ip>:5555`: legacy `adb tcpip` connections are unencrypted, so if you use one, connect it
   yourself and accept that risk.
 - `AndroidBinarySha256` is the SHA-256 (64 hex digits) of the `warpkm-android` build you trust. The apps
-  push the first candidate whose hash matches (`~/.warpkm/warpkm-android`, then the build's `dist/`
-  folders), check the hash of the copy on the phone with `sha256sum`, delete it if it differs, and check
+  push the first candidate whose hash matches (`~/.warpkm/warpkm-android`, which
+  `macos/build.sh install --with-peers` fills, then a copy next to the app: beside `dist/WarpKM.app`,
+  beside `WarpKMWin.exe`, or the clone's `dist/` when WarpKMWin runs from `windows/WarpKMWin/publish`),
+  check the hash of the copy on the phone with `sha256sum`, delete it if it differs, and check
   it again in the command that starts it. Compute it with `shasum -a 256 dist/warpkm-android` (macOS,
   printed by `macos/build.sh --with-peers` too) or `Get-FileHash -Algorithm SHA256 dist\warpkm-android`
-  (Windows), and update it whenever you rebuild the Android peer.
+  (Windows), and update it whenever you rebuild the Android peer. After starting the daemon the apps check
+  that it is still running a second later (`pidof warpkm-android`) and log a failure, with a pointer to
+  `/data/local/tmp/warpkm-android.log` on the phone, if it is not.
 - `AndroidClipboardBridge` (default `false`). Android has no shell command that sets the clipboard, so
   the daemon can only write synced clipboard text through the `set_clipboard` method of the
   `content://com.droidrun.portal/` provider of the third-party Mobilerun/Droidrun Portal app. With the
