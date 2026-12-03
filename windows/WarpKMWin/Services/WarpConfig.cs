@@ -58,6 +58,11 @@ public sealed class WarpConfig
     public string PixelLanIp { get; set; } = "";
     public string PixelTailscaleIp { get; set; } = "";
 
+    // The adb serial the Android daemon is deployed to (as "adb devices" prints it) and the SHA-256 of
+    // the warpkm-android build to push. Both are required; the bootstrap refuses to run without them.
+    public string AndroidSerial { get; set; } = "";
+    public string AndroidBinarySha256 { get; set; } = "";
+
     // Optional additional peers configured via MCP/config
     public List<ExtraPeerConfig> ExtraPeers { get; set; } = new();
 
@@ -636,17 +641,20 @@ public static class SystemHelpers
     }
 
     /// <summary>
-    /// Bootstraps warpkm-android over adb. Every peer IP must be an IP literal (PeerAddress); the
-    /// launch is refused otherwise, because the peer list ends up in the shell command adb runs on
-    /// the phone. adb is always started directly with an argument list, never through cmd.exe.
+    /// Bootstraps warpkm-android over adb (SEC-5, SEC-16). Every peer IP must be an IP literal
+    /// (PeerAddress); the launch is refused otherwise, because the peer list ends up in the shell
+    /// command adb runs on the phone. adb is always started directly with an argument list, never
+    /// through cmd.exe. Only the device named by AndroidSerial is used, WarpKMWin never opens a
+    /// legacy (unencrypted) adb-over-TCP connection, and only a warpkm-android whose SHA-256 equals
+    /// AndroidBinarySha256 is pushed and started; the hash is checked again on the phone.
     /// </summary>
-    public static Task<bool> StartPixelPeerDaemonAsync(string pixelLanIp, string pixelTsIp, string macLanIp, string macTsIp, string pairingSecret = "")
+    public static Task<bool> StartPixelPeerDaemonAsync(string macLanIp, string macTsIp, string pairingSecret, string androidSerial, string androidBinarySha256)
     {
         return Task.Run(() =>
         {
             try
             {
-                var ips = new[] { ("PixelLanIp", pixelLanIp), ("PixelTailscaleIp", pixelTsIp), ("LanPeerIp", macLanIp), ("TailscalePeerIp", macTsIp) };
+                var ips = new[] { ("LanPeerIp", macLanIp), ("TailscalePeerIp", macTsIp) };
                 foreach (var (field, value) in ips)
                 {
                     if (!PeerAddress.IsValidOrEmpty(value))
@@ -655,10 +663,24 @@ public static class SystemHelpers
                         return false;
                     }
                 }
-                pixelLanIp = PeerAddress.Normalize(pixelLanIp)!;
-                pixelTsIp = PeerAddress.Normalize(pixelTsIp)!;
                 macLanIp = PeerAddress.Normalize(macLanIp)!;
                 macTsIp = PeerAddress.Normalize(macTsIp)!;
+
+                string wantSerial = (androidSerial ?? "").Trim();
+                if (!PeerAddress.IsSafeAdbSerial(wantSerial))
+                {
+                    Log(wantSerial.Length == 0
+                        ? "[pixel] StartPeer refused: AndroidSerial is not set in config.json. Run \"adb devices\" and set AndroidSerial to the phone's serial."
+                        : "[pixel] StartPeer refused: AndroidSerial holds characters other than [A-Za-z0-9._:-]");
+                    return false;
+                }
+                string? wantHash = PeerAddress.NormalizeSha256(androidBinarySha256);
+                if (wantHash == null)
+                {
+                    Log("[pixel] StartPeer refused: AndroidBinarySha256 is not set to 64 hex digits in config.json. " +
+                        $"Set it to the SHA-256 of the warpkm-android build you trust (Get-FileHash -Algorithm SHA256 {AndroidBinaryCandidates()[0]}).");
+                    return false;
+                }
 
                 string? adb = FindAdbExecutable(out string? refusedAdb);
                 if (string.IsNullOrEmpty(adb))
@@ -670,56 +692,36 @@ public static class SystemHelpers
                     return false;
                 }
 
-                string serial = FindFirstOnlineAdbDevice(adb);
+                string serial = ResolveAdbSerial(adb, wantSerial);
                 if (string.IsNullOrEmpty(serial))
                 {
-                    // Try ADB mDNS discovery for wireless debugging (_adb-tls-connect._tcp)
-                    string mdns = RunProcessCapture(adb, new[] { "mdns", "services" }, 3000);
-                    var m = Regex.Match(mdns, @"_adb-tls-connect\._tcp\s+([^\s:]+):(\d{1,5})\b");
-                    if (m.Success && PeerAddress.IsSafeHost(m.Groups[1].Value))
-                    {
-                        string host = m.Groups[1].Value;
-                        string port = m.Groups[2].Value;
-                        RunProcessCapture(adb, new[] { "connect", $"{host}:{port}" }, 3000);
-                        serial = FindFirstOnlineAdbDevice(adb);
-                        if (string.IsNullOrEmpty(serial) && !string.IsNullOrWhiteSpace(pixelTsIp))
-                        {
-                            RunProcessCapture(adb, new[] { "connect", $"{AdbHost(pixelTsIp)}:{port}" }, 3000);
-                            serial = FindFirstOnlineAdbDevice(adb);
-                        }
-                    }
-                    else if (!string.IsNullOrWhiteSpace(pixelLanIp))
-                    {
-                        RunProcessCapture(adb, new[] { "connect", $"{AdbHost(pixelLanIp)}:5555" }, 2000);
-                        serial = FindFirstOnlineAdbDevice(adb);
-                    }
-                }
-
-                if (string.IsNullOrEmpty(serial))
-                {
-                    Log("[pixel] StartPeer: no online ADB device found");
+                    Log("[pixel] StartPeer: the AndroidSerial device is not online in adb. Connect it over USB or paired " +
+                        "wireless debugging (adb pair); WarpKMWin does not use legacy adb tcpip connections.");
                     return false;
                 }
 
-                string localBin = WarpConfig.AndroidBinaryPath;
-                if (!File.Exists(localBin))
+                string? localBin = null;
+                foreach (var cand in AndroidBinaryCandidates())
                 {
-                    string[] binCandidates =
-                    {
-                        Path.Combine(AppContext.BaseDirectory, "Assets", "warpkm-android"),
-                        Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "dist", "warpkm-android")),
-                        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Projects", "warpkm", "dist", "warpkm-android"),
-                    };
-                    foreach (var cand in binCandidates)
-                    {
-                        if (File.Exists(cand)) { localBin = cand; break; }
-                    }
+                    if (!File.Exists(cand)) continue;
+                    string got = ComputeFileSha256(cand);
+                    if (got == wantHash) { localBin = cand; break; }
+                    Log($"[pixel] StartPeer: skipping {cand}: its SHA-256 {got} does not match AndroidBinarySha256");
                 }
 
                 RunProcessCapture(adb, new[] { "-s", serial, "shell", "pkill -x warpkm-android 2>/dev/null || true" }, 4000);
-                if (File.Exists(localBin))
+                if (localBin != null)
                 {
-                    RunProcessCapture(adb, new[] { "-s", serial, "push", localBin, "/data/local/tmp/warpkm-android" }, 15000);
+                    RunProcessCapture(adb, new[] { "-s", serial, "push", localBin, RemoteAndroidBinary }, 15000);
+                }
+                string remoteHash = ParseSha256Output(RunProcessCapture(adb, new[] { "-s", serial, "shell", $"sha256sum {RemoteAndroidBinary} 2>/dev/null" }, 8000)) ?? "";
+                if (remoteHash != wantHash)
+                {
+                    RunProcessCapture(adb, new[] { "-s", serial, "shell", $"rm -f {RemoteAndroidBinary}" }, 4000);
+                    Log(localBin == null
+                        ? "[pixel] StartPeer refused: no warpkm-android matching AndroidBinarySha256 was found to push, and the copy on the phone does not match it"
+                        : "[pixel] StartPeer refused: the warpkm-android on the phone does not match AndroidBinarySha256 after the push; it was removed");
+                    return false;
                 }
 
                 string localLan = GetLocalLanIpv4() ?? "";
@@ -760,7 +762,9 @@ public static class SystemHelpers
                     RunProcessCapture(adb, new[] { "-s", serial, "shell", $"rm -f {remoteSecret}" }, 4000);
                 }
 
-                string launchCmd = $"chmod 755 /data/local/tmp/warpkm-android && setsid /data/local/tmp/warpkm-android -listen :48890 -peers {peersArg} -role client {secretArg}-log /data/local/tmp/warpkm-android.log </dev/null >/dev/null 2>&1 &";
+                // The hash is checked once more in the same shell command that starts the daemon.
+                string launchCmd = $"[ \"$(sha256sum {RemoteAndroidBinary} 2>/dev/null | cut -d ' ' -f 1)\" = {wantHash} ] && " +
+                                   $"chmod 755 {RemoteAndroidBinary} && setsid {RemoteAndroidBinary} -listen :48890 -peers {peersArg} -role client {secretArg}-log /data/local/tmp/warpkm-android.log </dev/null >/dev/null 2>&1 &";
                 RunProcessCapture(adb, new[] { "-s", serial, "shell", launchCmd }, 5000);
                 Log($"[pixel] StartPeer launched on {serial} (peers={peersArg})");
                 return true;
@@ -773,21 +777,86 @@ public static class SystemHelpers
         });
     }
 
-    /// <summary>IPv6 literals need brackets in adb's host:port syntax.</summary>
-    private static string AdbHost(string ip) => ip.Contains(':') ? $"[{ip}]" : ip;
+    private const string RemoteAndroidBinary = "/data/local/tmp/warpkm-android";
+    private const string AdbTlsService = "_adb-tls-connect._tcp";
 
-    private static string FindFirstOnlineAdbDevice(string adb)
+    /// <summary>Where a warpkm-android build is looked for, in order. Each is used only if its hash matches.</summary>
+    private static string[] AndroidBinaryCandidates() => new[]
     {
-        string outText = RunProcessCapture(adb, new[] { "devices" }, 3000);
-        foreach (var line in outText.Split('\n', StringSplitOptions.RemoveEmptyEntries))
+        WarpConfig.AndroidBinaryPath,
+        Path.Combine(AppContext.BaseDirectory, "Assets", "warpkm-android"),
+        Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "dist", "warpkm-android")),
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Projects", "warpkm", "dist", "warpkm-android"),
+    };
+
+    internal static string ComputeFileSha256(string path)
+    {
+        using var fs = File.OpenRead(path);
+        return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(fs)).ToLowerInvariant();
+    }
+
+    /// <summary>The digest from "sha256sum FILE" output ("&lt;hex&gt;  FILE"), or null.</summary>
+    internal static string? ParseSha256Output(string output)
+    {
+        var first = (output ?? "").Split(new[] { ' ', '\t', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries).FirstOrDefault();
+        return PeerAddress.NormalizeSha256(first);
+    }
+
+    /// <summary>
+    /// The serial to pass to adb -s for the configured device, or "" when it is not online. A paired
+    /// wireless-debugging device configured by its mDNS name ("adb-XXXX._adb-tls-connect._tcp") is
+    /// connected through the matching _adb-tls-connect advertisement, which is TLS-only. Nothing else
+    /// is ever connected: no other device and no legacy adb tcpip port.
+    /// </summary>
+    private static string ResolveAdbSerial(string adb, string wantSerial)
+    {
+        if (IsAdbDeviceOnline(RunProcessCapture(adb, new[] { "devices" }, 3000), wantSerial)) return wantSerial;
+        string? endpoint = FindTlsEndpointForSerial(RunProcessCapture(adb, new[] { "mdns", "services" }, 3000), wantSerial);
+        if (endpoint == null) return "";
+        RunProcessCapture(adb, new[] { "connect", endpoint }, 3000);
+        string devices = RunProcessCapture(adb, new[] { "devices" }, 3000);
+        if (IsAdbDeviceOnline(devices, wantSerial)) return wantSerial;
+        return IsAdbDeviceOnline(devices, endpoint) ? endpoint : "";
+    }
+
+    /// <summary>True when "adb devices" output lists <paramref name="serial"/> in the "device" state.</summary>
+    internal static bool IsAdbDeviceOnline(string devicesOutput, string serial)
+    {
+        foreach (var line in (devicesOutput ?? "").Split('\n', StringSplitOptions.RemoveEmptyEntries))
         {
             var trimmed = line.Trim();
             if (trimmed.StartsWith("List of devices", StringComparison.OrdinalIgnoreCase)) continue;
             var cols = trimmed.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
-            if (cols.Length >= 2 && cols[1].Equals("device", StringComparison.OrdinalIgnoreCase) && PeerAddress.IsSafeAdbSerial(cols[0]))
-                return cols[0];
+            if (cols.Length >= 2 && string.Equals(cols[0], serial, StringComparison.Ordinal) && cols[1].Equals("device", StringComparison.OrdinalIgnoreCase))
+                return true;
         }
-        return "";
+        return false;
+    }
+
+    /// <summary>
+    /// For a serial of the form "INSTANCE._adb-tls-connect._tcp", the "host:port" that the
+    /// _adb-tls-connect advertisement with that instance name points at in "adb mdns services"
+    /// output; null for any other serial or when no such advertisement exists.
+    /// </summary>
+    internal static string? FindTlsEndpointForSerial(string mdnsOutput, string serial)
+    {
+        string suffix = "." + AdbTlsService;
+        if (string.IsNullOrEmpty(serial) || !serial.EndsWith(suffix, StringComparison.Ordinal)) return null;
+        string instance = serial[..^suffix.Length];
+        if (instance.Length == 0) return null;
+        foreach (var line in (mdnsOutput ?? "").Split('\n', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var cols = line.Trim().Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+            if (cols.Length < 3 || !string.Equals(cols[0], instance, StringComparison.Ordinal)) continue;
+            if (!cols[1].TrimEnd('.').Equals(AdbTlsService, StringComparison.Ordinal)) continue;
+            int colon = cols[2].LastIndexOf(':');
+            if (colon <= 0) continue;
+            string host = cols[2][..colon];
+            string port = cols[2][(colon + 1)..];
+            if (!PeerAddress.IsSafeHost(host) || !int.TryParse(port, System.Globalization.NumberStyles.None, null, out int p) || p < 1 || p > 65535) continue;
+            return $"{host}:{p}";
+        }
+        return null;
     }
 
     private static string? GetLocalLanIpv4()

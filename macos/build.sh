@@ -228,6 +228,10 @@ fi
 
 echo "==> Done! Built:"
 ls -lh "${BUILT[@]}"
+if [ "$WITH_PEERS" -eq 1 ]; then
+  # The apps push warpkm-android only when its hash equals AndroidBinarySha256 in config.json.
+  echo "AndroidBinarySha256 for this warpkm-android: $(shasum -a 256 "${BUILD_OUT}/warpkm-android" | awk '{print $1}')"
+fi
 if [ "$COMMAND" = "build" ]; then
   echo "Nothing was installed. Run '$0 install' to install to ${INSTALL_APP}."
 fi

@@ -38,4 +38,20 @@ enum PeerAddress {
     static func isSafePeersArg(_ value: String) -> Bool {
         value.count <= 1024 && value.allSatisfy { peersArgChars.contains($0) }
     }
+
+    private static let serialChars = Set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._:-")
+    private static let hexChars = Set("0123456789abcdefABCDEF")
+
+    /// adb device serials (AndroidSerial): USB serials, "ip:port" and mDNS service names.
+    static func isSafeAdbSerial(_ value: String) -> Bool {
+        !value.isEmpty && value.count <= 128 && value.allSatisfy { serialChars.contains($0) }
+    }
+
+    /// A SHA-256 digest written as 64 hex digits (AndroidBinarySha256), returned in lower case, or
+    /// nil for anything else. The value is placed in the shell command adb runs on the phone.
+    static func normalizeSha256(_ value: String?) -> String? {
+        let v = (value ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard v.count == 64, v.allSatisfy({ hexChars.contains($0) }) else { return nil }
+        return v.lowercased()
+    }
 }

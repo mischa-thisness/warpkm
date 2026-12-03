@@ -317,6 +317,8 @@ All components (`WarpKMWin`, `WarpKM.app`, `warpkm-peer`, and `mcp/warpkm_mcp.py
 
 `PairingSecret` encrypts and authenticates every `WKM1` packet between your machines, so keystrokes and clipboard text are not readable on the network. Generate one with `python3 mcp/warpkm_mcp.py --generate-pairing-secret` and put the same value in `config.json` on every peer; the apps push it to the Android daemon themselves. Packets from addresses that are not configured peers are always dropped. See [SECURITY.md](SECURITY.md#security-model--built-in-guardrails).
 
+To let the desktop apps deploy the Android peer over adb, also set `AndroidSerial` (the phone's serial from `adb devices`) and `AndroidBinarySha256` (the SHA-256 of your `warpkm-android` build, printed by `macos/build.sh --with-peers`). The apps deploy only to that device, push and start only a binary with that hash, and never open a legacy unencrypted `adb tcpip` (`:5555`) connection; use USB or paired wireless debugging. See [docs/config.md](docs/config.md#android-peer-bootstrap-androidserial-androidbinarysha256).
+
 ### Environment Variables
 - `WARPKM_CONFIG_PATH`: Override config file path (used for custom installs and isolated tests).
 - `WARPKM_LOG_PATH`: Override the `WarpKMWin` log file (default `~/.warpkm/warpkm-win.log`; the .NET tests point it at a temporary folder).

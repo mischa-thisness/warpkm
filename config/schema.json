@@ -75,6 +75,18 @@
     "PixelPortal": { "$ref": "#/$defs/portal" },
     "PixelLanIp": { "type": "string" },
     "PixelTailscaleIp": { "type": "string" },
+    "AndroidSerial": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._:-]{0,128}$",
+      "default": "",
+      "description": "adb serial of the phone the desktop apps deploy warpkm-android to, as `adb devices` prints it. Empty disables the adb bootstrap."
+    },
+    "AndroidBinarySha256": {
+      "type": "string",
+      "pattern": "^([0-9a-fA-F]{64})?$",
+      "default": "",
+      "description": "SHA-256 of the warpkm-android build the desktop apps may push and start. Empty disables the adb bootstrap."
+    },
     "ExtraPeers": { "type": "array", "items": { "$ref": "#/$defs/extraPeer" }, "default": [] },
     "PairingSecret": {
       "type": "string",

@@ -1248,7 +1248,7 @@ public sealed class WarpViewModel : INotifyPropertyChanged, IDisposable
         PixelDaemonBusy = true;
         try
         {
-            await SystemHelpers.StartPixelPeerDaemonAsync(_cfg.PixelLanIp, _cfg.PixelTailscaleIp, _cfg.LanPeerIp, _cfg.TailscalePeerIp, _cfg.PairingSecret);
+            await SystemHelpers.StartPixelPeerDaemonAsync(_cfg.LanPeerIp, _cfg.TailscalePeerIp, _cfg.PairingSecret, _cfg.AndroidSerial, _cfg.AndroidBinarySha256);
             Udp.TickHeartbeatAndProbe();
         }
         finally

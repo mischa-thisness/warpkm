@@ -63,8 +63,26 @@ These rules keep four independent writers from destroying each other's settings,
 Peer route keys (`Usb4PeerIp`, `LanPeerIp`, `TailscalePeerIp`, `PixelLanIp`, `PixelTailscaleIp`, and
 `Usb4Ip`/`LanIp`/`TailscaleIp` in `ExtraPeers`) hold plain IPv4 or IPv6 literals, or `""` for no route.
 Host names, IPv4 leading zeros and IPv6 zones are refused by `warp_peers_config` (`invalid_ip`), and the
-desktop apps refuse to start the Android peer over adb while `LanPeerIp`, `TailscalePeerIp`, `PixelLanIp`
-or `PixelTailscaleIp` (the keys that reach adb) holds anything else.
+desktop apps refuse to start the Android peer over adb while `LanPeerIp` or `TailscalePeerIp` (the keys
+that reach the phone's shell) holds anything else.
+
+### Android peer bootstrap (`AndroidSerial`, `AndroidBinarySha256`)
+
+`start_android_peer` (and the *Start Android peer* menu items) copy `warpkm-android` to the phone with adb
+and start it. Both keys are required; while either is empty or malformed the apps log why and do nothing.
+
+- `AndroidSerial` is the phone's serial exactly as `adb devices` prints it: a USB serial, or for paired
+  wireless debugging the `adb-XXXX._adb-tls-connect._tcp` name. Only that device is used, never "the
+  first device". A wireless-debugging serial that is not online is connected through its matching
+  `_adb-tls-connect` mDNS advertisement (TLS, after a one-time `adb pair`). The apps never run
+  `adb connect <ip>:5555`: legacy `adb tcpip` connections are unencrypted, so if you use one, connect it
+  yourself and accept that risk.
+- `AndroidBinarySha256` is the SHA-256 (64 hex digits) of the `warpkm-android` build you trust. The apps
+  push the first candidate whose hash matches (`~/.warpkm/warpkm-android`, then the build's `dist/`
+  folders), check the hash of the copy on the phone with `sha256sum`, delete it if it differs, and check
+  it again in the command that starts it. Compute it with `shasum -a 256 dist/warpkm-android` (macOS,
+  printed by `macos/build.sh --with-peers` too) or `Get-FileHash -Algorithm SHA256 dist\warpkm-android`
+  (Windows), and update it whenever you rebuild the Android peer.
 
 `UsbHid` is a macOS-only transport (serial HID bridge). `WarpKMWin` has no such transport: it reads the
 value as `Auto` and writes `Auto` on its next save. `warpkm-peer` and `mcp/warpkm_mcp.py` accept and keep it.

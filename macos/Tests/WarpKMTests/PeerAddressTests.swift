@@ -25,4 +25,26 @@ final class PeerAddressTests: XCTestCase {
         XCTAssertFalse(PeerAddress.isSafePeersArg("lan:192.0.2.10:48890 -role host"))
         XCTAssertFalse(PeerAddress.isSafePeersArg("lan:'x'"))
     }
+
+    /// AndroidSerial and AndroidBinarySha256 reach the phone's shell too (SEC-16). Same cases as
+    /// windows/WarpKMWin.Tests/AndroidBootstrapTests.cs.
+    func testAdbSerialAllowlist() {
+        for good in ["R5CT1234ABC", "192.0.2.10:37123", "adb-R5CT1234-AbCdEf._adb-tls-connect._tcp"] {
+            XCTAssertTrue(PeerAddress.isSafeAdbSerial(good), good)
+        }
+        for bad in ["", "x;reboot", "x y", "$(id)", "a'b"] {
+            XCTAssertFalse(PeerAddress.isSafeAdbSerial(bad), bad)
+        }
+    }
+
+    func testSha256Normalization() {
+        let hash = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+        XCTAssertEqual(PeerAddress.normalizeSha256(hash), hash)
+        XCTAssertEqual(PeerAddress.normalizeSha256("  " + hash.uppercased() + " "), hash)
+        XCTAssertNil(PeerAddress.normalizeSha256(""))
+        XCTAssertNil(PeerAddress.normalizeSha256(nil))
+        XCTAssertNil(PeerAddress.normalizeSha256("9f86d081"))
+        XCTAssertNil(PeerAddress.normalizeSha256(String(hash.dropLast()) + "g"))
+        XCTAssertNil(PeerAddress.normalizeSha256(hash + ";"))
+    }
 }

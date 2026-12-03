@@ -38,6 +38,19 @@ public static partial class PeerAddress
     public static bool IsSafeAdbSerial(string? value) =>
         !string.IsNullOrEmpty(value) && value.Length <= 128 && SerialRegex().IsMatch(value);
 
+    /// <summary>
+    /// A SHA-256 digest written as 64 hex digits (AndroidBinarySha256), returned in lower case, or
+    /// null for anything else. The value is placed in the shell command adb runs on the phone.
+    /// </summary>
+    public static string? NormalizeSha256(string? value)
+    {
+        string v = (value ?? "").Trim();
+        if (v.Length != 64) return null;
+        foreach (char c in v)
+            if (!char.IsAsciiHexDigit(c)) return null;
+        return v.ToLowerInvariant();
+    }
+
     /// <summary>An mDNS host or IP literal as printed by "adb mdns services".</summary>
     public static bool IsSafeHost(string? value) =>
         !string.IsNullOrEmpty(value) && value.Length <= 253 && HostRegex().IsMatch(value);

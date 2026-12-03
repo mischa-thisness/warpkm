@@ -570,19 +570,31 @@ final class AppModel: ObservableObject {
 
     func startPixelPeerDaemon() {
         guard !pixelDaemonBusy else { return }
-        // Every peer IP reaches adb and the phone's shell, so only IP literals are used (SEC-5).
-        let fields = [("Pixel LAN IP", pixelLanIP), ("Pixel Tailscale IP", pixelTailscaleIP),
-                      ("LAN peer IP", lanPeerIP), ("Tailscale peer IP", tailscalePeerIP)]
+        // Every peer IP reaches the phone's shell, so only IP literals are used (SEC-5).
+        let fields = [("LAN peer IP", lanPeerIP), ("Tailscale peer IP", tailscalePeerIP)]
         for (label, value) in fields where !PeerAddress.isValidOrEmpty(value) {
             WarpLog.write("Pixel UHID launcher refused: \(label) is not an IP address")
             return
         }
+        // Only the configured device is used and only a binary with the pinned SHA-256 is pushed and
+        // started (SEC-16). Both keys are read from config.json on every launch.
+        let sharedCfg = WarpKMAgentServer.loadSharedConfig()
+        let androidSerial = (sharedCfg["AndroidSerial"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard PeerAddress.isSafeAdbSerial(androidSerial) else {
+            WarpLog.write(androidSerial.isEmpty
+                ? "Pixel UHID launcher refused: AndroidSerial is not set in config.json. Run \"adb devices\" and set AndroidSerial to the phone's serial."
+                : "Pixel UHID launcher refused: AndroidSerial holds characters other than [A-Za-z0-9._:-]")
+            return
+        }
+        guard let androidSha256 = PeerAddress.normalizeSha256(sharedCfg["AndroidBinarySha256"] as? String) else {
+            WarpLog.write("Pixel UHID launcher refused: AndroidBinarySha256 is not set to 64 hex digits in config.json. "
+                + "Set it to the SHA-256 of the warpkm-android build you trust (shasum -a 256 ~/.warpkm/warpkm-android).")
+            return
+        }
         pixelDaemonBusy = true
-        let pxLan = PeerAddress.normalize(pixelLanIP) ?? ""
-        let pxTs = PeerAddress.normalize(pixelTailscaleIP) ?? ""
         let lgLan = PeerAddress.normalize(lanPeerIP) ?? ""
         let lgTs = PeerAddress.normalize(tailscalePeerIP) ?? ""
-        let pairingSecret = (WarpKMAgentServer.loadSharedConfig()[WireAuth.configKey] as? String ?? "")
+        let pairingSecret = (sharedCfg[WireAuth.configKey] as? String ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             var peerParts: [String] = []
@@ -605,6 +617,8 @@ final class AppModel: ObservableObject {
                 return
             }
 
+            // Exit codes: 2 adb missing, 3 AndroidSerial not online, 4 no binary matching
+            // AndroidBinarySha256 on the phone, 5 pairing secret push failed.
             let script = #"""
             ADB=""
             for cand in /opt/homebrew/bin/adb /usr/local/bin/adb "$HOME/Library/Android/sdk/platform-tools/adb" "$(command -v adb 2>/dev/null || true)"; do
@@ -617,37 +631,52 @@ final class AppModel: ObservableObject {
               echo "adb not found" >&2
               exit 2
             fi
+            REMOTE_BIN=/data/local/tmp/warpkm-android
             BIN=""
             for cand in "$HOME/.warpkm/warpkm-android" "$HOME/Projects/warpkm/dist/warpkm-android" "$BUNDLE_DIR/../../dist/warpkm-android"; do
-              if [ -f "$cand" ]; then
+              if [ -f "$cand" ] && [ "$(shasum -a 256 "$cand" | awk '{print $1}')" = "$ANDROID_SHA256" ]; then
                 BIN="$cand"
                 break
               fi
             done
-            SERIAL=$("$ADB" devices | awk 'NR>1 && $2=="device"{print $1; exit}')
-            if [ -z "$SERIAL" ]; then
-              INST=$(perl -e 'alarm 2; exec @ARGV' dns-sd -B _adb-tls-connect._tcp local. 2>/dev/null | awk '/Add/{print $7; exit}')
-              if [ -n "$INST" ]; then
-                PORT=$(perl -e 'alarm 2; exec @ARGV' dns-sd -L "$INST" _adb-tls-connect._tcp local. 2>/dev/null | sed -n 's/.*can be reached at [^:]*:\([0-9]*\).*/\1/p' | head -n 1)
-                if [ -n "$PORT" ]; then
-                  if [ -n "$PIXEL_LAN" ]; then "$ADB" connect "$PIXEL_LAN:$PORT" >/dev/null 2>&1 || true; fi
-                  if [ -n "$PIXEL_TS" ]; then "$ADB" connect "$PIXEL_TS:$PORT" >/dev/null 2>&1 || true; fi
-                  SERIAL=$("$ADB" devices | awk 'NR>1 && $2=="device"{print $1; exit}')
-                fi
-              fi
+            is_online() {
+              "$ADB" devices | awk -v s="$1" 'NR>1 && $1==s && $2=="device"{f=1} END{exit f?0:1}'
+            }
+            # Only the configured device. A paired wireless-debugging device named by its mDNS
+            # service is connected through its own _adb-tls-connect advertisement (TLS only); no
+            # other device and no legacy adb tcpip port (:5555) is ever connected.
+            SERIAL=""
+            if is_online "$ANDROID_SERIAL"; then
+              SERIAL="$ANDROID_SERIAL"
+            else
+              case "$ANDROID_SERIAL" in
+                *._adb-tls-connect._tcp)
+                  INST="${ANDROID_SERIAL%._adb-tls-connect._tcp}"
+                  EP=$("$ADB" mdns services 2>/dev/null | awk -v i="$INST" '$1==i && ($2=="_adb-tls-connect._tcp" || $2=="_adb-tls-connect._tcp.") {print $3; exit}')
+                  if printf '%s' "$EP" | grep -Eq '^[A-Za-z0-9.-]+:[0-9]{1,5}$'; then
+                    "$ADB" connect "$EP" >/dev/null 2>&1 || true
+                    if is_online "$ANDROID_SERIAL"; then
+                      SERIAL="$ANDROID_SERIAL"
+                    elif is_online "$EP"; then
+                      SERIAL="$EP"
+                    fi
+                  fi
+                  ;;
+              esac
             fi
             if [ -z "$SERIAL" ]; then
-              if [ -n "$PIXEL_LAN" ]; then "$ADB" connect "$PIXEL_LAN:5555" >/dev/null 2>&1 || true; fi
-              if [ -n "$PIXEL_TS" ]; then "$ADB" connect "$PIXEL_TS:5555" >/dev/null 2>&1 || true; fi
-              SERIAL=$("$ADB" devices | awk 'NR>1 && $2=="device"{print $1; exit}')
-            fi
-            if [ -z "$SERIAL" ]; then
-              echo "no adb device connected" >&2
+              echo "AndroidSerial device is not online in adb" >&2
               exit 3
             fi
             "$ADB" -s "$SERIAL" shell "pkill -x warpkm-android 2>/dev/null || true"
             if [ -n "$BIN" ]; then
-              "$ADB" -s "$SERIAL" push "$BIN" /data/local/tmp/warpkm-android >/dev/null 2>&1 || true
+              "$ADB" -s "$SERIAL" push "$BIN" "$REMOTE_BIN" >/dev/null 2>&1 || true
+            fi
+            REMOTE_SHA=$("$ADB" -s "$SERIAL" shell "sha256sum $REMOTE_BIN 2>/dev/null" | awk '{print $1}' | tr -d '\r')
+            if [ "$REMOTE_SHA" != "$ANDROID_SHA256" ]; then
+              "$ADB" -s "$SERIAL" shell "rm -f $REMOTE_BIN" >/dev/null 2>&1 || true
+              echo "warpkm-android on the phone does not match AndroidBinarySha256" >&2
+              exit 4
             fi
             # The pairing secret travels as a file (pushed, then chmod 600) rather than on a command
             # line, where other processes on either device could read it.
@@ -667,7 +696,8 @@ final class AppModel: ObservableObject {
             else
               "$ADB" -s "$SERIAL" shell "rm -f /data/local/tmp/warpkm-pairing.secret" || true
             fi
-            "$ADB" -s "$SERIAL" shell "if [ -f /data/local/tmp/warpkm-android ]; then chmod 755 /data/local/tmp/warpkm-android && setsid /data/local/tmp/warpkm-android -listen :48890 -peers '$PEERS_ARG' -role client $SECRET_ARG -log /data/local/tmp/warpkm-android.log </dev/null >/dev/null 2>&1 & else exit 4; fi"
+            # The hash is checked once more in the same shell command that starts the daemon.
+            "$ADB" -s "$SERIAL" shell "if [ \"\$(sha256sum $REMOTE_BIN 2>/dev/null | cut -d ' ' -f 1)\" = '$ANDROID_SHA256' ]; then chmod 755 $REMOTE_BIN && setsid $REMOTE_BIN -listen :48890 -peers '$PEERS_ARG' -role client $SECRET_ARG -log /data/local/tmp/warpkm-android.log </dev/null >/dev/null 2>&1 & else exit 4; fi"
             """#
 
             let proc = Process()
@@ -675,15 +705,24 @@ final class AppModel: ObservableObject {
             proc.arguments = ["-lc", script]
             var env = ProcessInfo.processInfo.environment
             env["PEERS_ARG"] = peersArg
-            env["PIXEL_LAN"] = pxLan
-            env["PIXEL_TS"] = pxTs
+            env["ANDROID_SERIAL"] = androidSerial
+            env["ANDROID_SHA256"] = androidSha256
             env["BUNDLE_DIR"] = Bundle.main.bundlePath
             env["PAIRING_SECRET"] = pairingSecret
             proc.environment = env
             do {
                 try proc.run()
                 proc.waitUntilExit()
-                WarpLog.write("Pixel UHID launcher finished (exit=\(proc.terminationStatus), peers=\(peersArg))")
+                let reason: String
+                switch proc.terminationStatus {
+                case 0: reason = "started"
+                case 2: reason = "adb not found"
+                case 3: reason = "the AndroidSerial device is not online in adb (connect it over USB or paired wireless debugging)"
+                case 4: reason = "no warpkm-android matching AndroidBinarySha256 was found to push, or the copy on the phone differs"
+                case 5: reason = "pushing the pairing secret failed"
+                default: reason = "failed"
+                }
+                WarpLog.write("Pixel UHID launcher finished (exit=\(proc.terminationStatus): \(reason), peers=\(peersArg))")
             } catch {
                 WarpLog.write("Pixel UHID launcher failed: \(error.localizedDescription)")
             }

@@ -46,6 +46,8 @@
   },
   "PixelLanIp": "192.168.1.30",
   "PixelTailscaleIp": "100.64.0.30",
+  "AndroidSerial": "",
+  "AndroidBinarySha256": "",
   "ExtraPeers": [],
   "PairingSecret": "",
   "agent_mcp_enabled": true,
