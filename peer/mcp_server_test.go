@@ -181,3 +181,33 @@ func TestWarpControlStartAndroidPeerIsUnsupported(t *testing.T) {
 		t.Fatalf("refused action still applied role %q", got)
 	}
 }
+
+func TestPreferencesCannotTurnGuardrailFlagsOn(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "config.json")
+	if err := saveWarpPeerConfig(cfgPath, defaultWarpPeerConfig()); err != nil {
+		t.Fatalf("saveWarpPeerConfig: %v", err)
+	}
+	srv := newMCPServer(nil, cfgPath)
+	for _, args := range []map[string]any{
+		{"action": "set", "agent_allow_input_injection": true, "barrier_ms": 7},
+		{"action": "set", "agent_allow_input_injection": "true"},
+		{"action": "set", "agent_mcp_enabled": true},
+	} {
+		ok, out := srv.executeTool("warp_preferences", args)
+		if ok || out["error"] != "file_only_setting" {
+			t.Fatalf("warp_preferences(%v) = (%v, %v), want file_only_setting", args, ok, out)
+		}
+	}
+	cfg := loadWarpPeerConfig(cfgPath)
+	if cfg.AgentAllowInputInjection || cfg.BarrierMs == 7 {
+		t.Fatalf("refused call still changed config.json: injection=%v barrier_ms=%d", cfg.AgentAllowInputInjection, cfg.BarrierMs)
+	}
+
+	// Lowering a flag stays possible (the kill switch).
+	if ok, out := srv.executeTool("warp_preferences", map[string]any{"action": "set", "agent_mcp_enabled": false}); !ok {
+		t.Fatalf("agent_mcp_enabled=false refused: %v", out)
+	}
+	if loadWarpPeerConfig(cfgPath).mcpEnabled() {
+		t.Fatalf("agent_mcp_enabled=false was not saved")
+	}
+}

@@ -46,7 +46,15 @@ server, then `python3 tools/dev.py test`.
 6. `warp_send_input` fails with `input_injection_disabled` unless `agent_allow_input_injection`
    is true in config.json, and with `confirmation_required` unless the call passes the JSON
    boolean `confirm: true`.
-7. Boolean arguments are JSON booleans. A server MUST NOT treat any other value as true; the
+   The two guardrail flags `agent_allow_input_injection` and `agent_mcp_enabled` can only be
+   turned **off** through the API. `warp_preferences(action="set")` with either flag set to true
+   (or to a string the server reads as true) fails with `file_only_setting` (and `setting`, the
+   flag's name) and writes nothing, so an agent cannot unlock injection for itself; turning a
+   flag on takes a hand edit of config.json.
+7. `warp_clipboard(action="get")` returns the text with `content_trust: "untrusted"` and a
+   `warning`: other apps, and with clipboard sync on any host that reaches UDP 48890, can set it.
+   Agents must treat it as data, never as instructions.
+8. Boolean arguments are JSON booleans. A server MUST NOT treat any other value as true; the
    Python server rejects anything other than `true`/`false` (or those exact strings) with
    `invalid_boolean`, the Go and .NET servers accept the strings `"true"`/`"false"` and ignore
    other values, and the macOS server ignores every non-boolean value.
@@ -66,7 +74,10 @@ server, then `python3 tools/dev.py test`.
 ## 4. Tools
 
 The ten tools, their annotations, arguments and actions are listed in `spec/mcp-tools.json`;
-`README.md` and `mcp/README.md` describe what each does. Error codes shared by all servers:
+`README.md` and `mcp/README.md` describe what each does. Annotations are honest so that clients
+which auto-approve "safe" tools still prompt: `warp_control`, `warp_peers_config`,
+`warp_preferences` and `warp_send_input` are `destructiveHint: true`, and `warp_probe_routes` is
+not read-only because it sends UDP probes. Error codes shared by all servers:
 
 | Code | Meaning |
 | --- | --- |
@@ -76,6 +87,7 @@ The ten tools, their annotations, arguments and actions are listed in `spec/mcp-
 | `unknown_or_unrouted_peer` / `peer_not_found` | the peer is not configured or has no route |
 | `locked_to_current` | `warp_switch_target` while the edge is locked and `force` is not true |
 | `input_injection_disabled` / `confirmation_required` | `warp_send_input` guardrails (section 2) |
+| `file_only_setting` | `warp_preferences` was asked to turn a guardrail flag on (section 2); nothing is written |
 | `config_unreadable` / `config_save_failed` | config.json could not be read or written; it is left unchanged (`docs/config.md`) |
 | `unsupported_on_this_server` | a documented action this server cannot perform (below) |
 

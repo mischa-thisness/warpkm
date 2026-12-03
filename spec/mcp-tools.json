@@ -31,7 +31,7 @@
   {
    "name": "warp_control",
    "readOnlyHint": false,
-   "destructiveHint": false,
+   "destructiveHint": true,
    "idempotentHint": false,
    "required": ["action"],
    "properties": ["action", "role", "transport"],
@@ -55,7 +55,7 @@
   {
    "name": "warp_peers_config",
    "readOnlyHint": false,
-   "destructiveHint": false,
+   "destructiveHint": true,
    "idempotentHint": true,
    "required": ["action"],
    "properties": ["action", "peer", "name", "usb4_ip", "lan_ip", "tailscale_ip", "port", "edge", "position", "span", "physical_inches"],
@@ -64,7 +64,7 @@
   {
    "name": "warp_preferences",
    "readOnlyHint": false,
-   "destructiveHint": false,
+   "destructiveHint": true,
    "idempotentHint": true,
    "required": ["action"],
    "properties": ["action", "local_name", "role", "transport", "polling_rate_hz", "sensitivity", "barrier_ms", "swap_cmd_ctrl", "clipboard_sync", "scroll_natural", "hotkey_toggle", "hotkey_panic", "agent_mcp_enabled", "agent_allow_input_injection"],
@@ -72,7 +72,7 @@
   },
   {
    "name": "warp_probe_routes",
-   "readOnlyHint": true,
+   "readOnlyHint": false,
    "destructiveHint": false,
    "idempotentHint": true,
    "required": [],

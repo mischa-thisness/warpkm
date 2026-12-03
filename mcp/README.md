@@ -91,11 +91,11 @@ The normative API is [`spec/mcp.md`](../spec/mcp.md) with the tool contract in `
 | `warp_status` | Yes | No | Active target node, local role, transport route (USB4/LAN/Tailscale), live RTT ms, packet stats, paused/locked state, safety flags |
 | `warp_list_peers` | Yes | No | All configured peers, routes, screen edges, portal bounds, reachability & RTT |
 | `warp_switch_target` | No | No | Switch active keyboard/mouse target to `local` or any configured peer by name/ID |
-| `warp_control` | No | No | `pause`, `resume`, `toggle_pause`, `lock_to_current`, `unlock_screen_edge`, `reconnect`, `start_android_peer` (macOS and Windows apps only; `warpkm-peer` and this Python server answer `unsupported_on_this_server`) |
-| `warp_clipboard` | No | No | `get`, `push_to_peer`, `sync_all` UTF-8 boundary-safe clipboard transfer across mesh peers |
-| `warp_peers_config` | No | No | `upsert_peer`, `remove_peer`, `set_routes`, `set_edge_layout` persisted to `~/.config/warpkm/config.json` |
-| `warp_preferences` | No | No | `get` (secrets redacted) or `set` role, transport, polling Hz, sensitivity, barrier ms, hotkeys, scroll direction, safety flags |
-| `warp_probe_routes` | Yes | No | Actively measures live `WKM1 MsgPing`/`MsgPong` UDP latency across USB4, LAN, and Tailscale routes and ranks optimal route |
+| `warp_control` | No | Yes | `pause`, `resume`, `toggle_pause`, `lock_to_current`, `unlock_screen_edge`, `reconnect`, `start_android_peer` (macOS and Windows apps only; `warpkm-peer` and this Python server answer `unsupported_on_this_server`) |
+| `warp_clipboard` | No | No | `get`, `push_to_peer`, `sync_all` UTF-8 boundary-safe clipboard transfer across mesh peers; `get` labels the text `content_trust: "untrusted"` (other apps and LAN peers can set it) |
+| `warp_peers_config` | No | Yes | `upsert_peer`, `remove_peer`, `set_routes`, `set_edge_layout` persisted to `~/.config/warpkm/config.json` |
+| `warp_preferences` | No | Yes | `get` (secrets redacted) or `set` role, transport, polling Hz, sensitivity, barrier ms, hotkeys, scroll direction; the two safety flags can only be set to `false` here (`file_only_setting` otherwise) |
+| `warp_probe_routes` | No (sends UDP probes) | No | Actively measures live `WKM1 MsgPing`/`MsgPong` UDP latency across USB4, LAN, and Tailscale routes and ranks optimal route |
 | `warp_send_input` | No | **Yes (Opt-In)** | Strictly gated by `agent_allow_input_injection: true` (default `false`) AND `confirm: true` — emits synthetic `WKM1` key chords/text/mouse |
 | `warp_diagnostics` | Yes | No | Checks UDP `:48890` bind, USB4 bridge, Accessibility/UIPI/UHID permissions, portal overlaps, and config health |
 

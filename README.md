@@ -107,10 +107,10 @@ For **VS Code** (`.vscode/mcp.json`), use:
 | `warp_list_peers` | Yes | All configured peers, USB4/LAN/Tailscale routes, screen edges, portal geometry, reachability & RTT |
 | `warp_switch_target` | No | Switch active keyboard/mouse target to `local` or any configured peer by name/ID |
 | `warp_control` | No | `pause`, `resume`, `toggle_pause`, `lock_to_current`, `unlock_screen_edge`, `reconnect`, `start_android_peer` (macOS and Windows apps only; `warpkm-peer` and the Python server answer `unsupported_on_this_server`) |
-| `warp_clipboard` | No | `get`, `push_to_peer`, `sync_all` bidirectional UTF-8 clipboard transfer across mesh peers (a peer accepts pushed text only during, or within 3 s after, a control session with the sender) |
+| `warp_clipboard` | No | `get`, `push_to_peer`, `sync_all` bidirectional UTF-8 clipboard transfer across mesh peers (a peer accepts pushed text only during, or within 3 s after, a control session with the sender); `get` labels the text untrusted |
 | `warp_peers_config` | No | `upsert_peer`, `remove_peer`, `set_routes`, `set_edge_layout` in `~/.config/warpkm/config.json` |
-| `warp_preferences` | No | `get` (secrets redacted) or `set` role, transport, polling Hz, sensitivity, edge barrier ms, hotkeys, guardrails |
-| `warp_probe_routes` | Yes | Live `WKM1 MsgPing`/`MsgPong` UDP latency probe across USB4, LAN, and Tailscale routes with optimal route ranking |
+| `warp_preferences` | No | `get` (secrets redacted) or `set` role, transport, polling Hz, sensitivity, edge barrier ms, hotkeys; guardrail flags can only be turned off here, never on |
+| `warp_probe_routes` | No (sends UDP) | Live `WKM1 MsgPing`/`MsgPong` UDP latency probe across USB4, LAN, and Tailscale routes with optimal route ranking |
 | `warp_send_input` | No *(Opt-In)* | Strictly gated by `agent_allow_input_injection: true` + `confirm: true` — emits synthetic `WKM1` key chords/text/mouse |
 | `warp_diagnostics` | Yes | Checks UDP `:48890` socket bind, USB4 interface, Accessibility/UIPI/UHID readiness, portal overlaps, config validity |
 

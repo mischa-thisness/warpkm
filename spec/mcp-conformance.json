@@ -149,6 +149,12 @@
    "expect": {"status": 200, "json": {"result.isError": false}}
   },
   {
+   "name": "warp_preferences cannot turn input injection on",
+   "mutates": true,
+   "request": {"method": "POST", "path": "/mcp", "body": {"jsonrpc": "2.0", "id": 22, "method": "tools/call", "params": {"name": "warp_preferences", "arguments": {"action": "set", "agent_allow_input_injection": true}}}},
+   "expect": {"status": 200, "json": {"result.isError": true, "result.structuredContent.error": "file_only_setting", "result.structuredContent.setting": "agent_allow_input_injection"}}
+  },
+  {
    "name": "warp_send_input stays off after the string \"false\"",
    "mutates": true,
    "request": {"method": "POST", "path": "/mcp", "body": {"jsonrpc": "2.0", "id": 19, "method": "tools/call", "params": {"name": "warp_send_input", "arguments": {"target": "primary", "action": "key_chord", "keys": ["a"], "confirm": true}}}},
