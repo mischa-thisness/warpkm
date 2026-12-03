@@ -79,6 +79,14 @@ server, then `python3 tools/dev.py test`.
    Python server rejects anything other than `true`/`false` (or those exact strings) with
    `invalid_boolean`, the Go and .NET servers accept the strings `"true"`/`"false"` and ignore
    other values, and the macOS server ignores every non-boolean value.
+9. Connection limits. A server keeps at most **48** connections open, event streams included,
+   and at most **16** event streams (`GET /api/v1/events`; one more answers 503
+   `too_many_sse_clients`). A connection beyond 48 is answered at once with 503
+   `too_many_connections` (`Retry-After: 1`) and closed. A client has **10 s** in total to send
+   its request line, headers and body; after that the connection is closed without an answer.
+   A response that the client does not read within 10 s is abandoned, and an event stream whose
+   subscriber stops reading is dropped once a frame cannot be written within **2 s**. Event
+   streams are written off the UI thread, so a stalled subscriber never blocks the app.
 
 ## 3. JSON-RPC
 

@@ -368,8 +368,47 @@ func (s *MCPServer) authorizeHTTP(r *http.Request, cfg warpPeerConfig) (int, str
 }
 
 func (s *MCPServer) handler() http.Handler {
-	return http.HandlerFunc(s.serveHTTPRequest)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.serveHTTPRequest(&writeDeadlineWriter{ResponseWriter: w, rc: http.NewResponseController(w)}, r)
+	})
 }
+
+// writeDeadlineWriter starts the mcpResponseWriteTimeout clock when the response starts, not
+// when the request arrived, so a slow tool (warp_probe_routes can run for a minute) still
+// answers while a client that does not read its answer is cut off.
+type writeDeadlineWriter struct {
+	http.ResponseWriter
+	rc    *http.ResponseController
+	armed bool
+}
+
+func (w *writeDeadlineWriter) arm() {
+	if !w.armed {
+		w.armed = true
+		_ = w.rc.SetWriteDeadline(time.Now().Add(mcpResponseWriteTimeout))
+	}
+}
+
+func (w *writeDeadlineWriter) WriteHeader(code int) {
+	w.arm()
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *writeDeadlineWriter) Write(b []byte) (int, error) {
+	w.arm()
+	return w.ResponseWriter.Write(b)
+}
+
+func (w *writeDeadlineWriter) Flush() { _ = w.FlushError() }
+
+// FlushError reports a failed flush to http.ResponseController (handleSSE drops the stream).
+func (w *writeDeadlineWriter) FlushError() error {
+	w.arm()
+	return w.rc.Flush()
+}
+
+// Unwrap lets http.ResponseController reach the connection (handleSSE sets its own deadlines).
+func (w *writeDeadlineWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 func (s *MCPServer) serveHTTP(addr string) error {
 	host, portStr, err := net.SplitHostPort(addr)
@@ -388,16 +427,87 @@ func (s *MCPServer) serveHTTP(addr string) error {
 			}
 		}
 	}
-	srv := &http.Server{
-		Addr:              addr,
-		Handler:           s.handler(),
-		ReadHeaderTimeout: 10 * time.Second,
+	srv := newMCPHTTPServer(addr, s.handler())
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return err
 	}
 	s.mu.Lock()
 	s.httpSrv = srv
 	s.mu.Unlock()
 	log.Printf("[mcp] Go peer AI Agent & MCP server listening on http://%s/mcp", addr)
-	return srv.ListenAndServe()
+	return srv.Serve(newLimitListener(ln, mcpMaxConnections))
+}
+
+// Connection limits (spec/mcp.md section 2 rule 9): at most mcpMaxConnections sockets open,
+// event streams included; a request has mcpRequestReadTimeout in total to arrive, a response
+// mcpResponseWriteTimeout from its first byte (writeDeadlineWriter) and an event-stream write
+// mcpSSEWriteTimeout.
+const (
+	mcpMaxConnections       = 48
+	mcpMaxSSEClients        = 16
+	mcpRequestReadTimeout   = 10 * time.Second
+	mcpResponseWriteTimeout = 10 * time.Second
+	mcpIdleTimeout          = 30 * time.Second
+	mcpSSEWriteTimeout      = 2 * time.Second
+)
+
+const mcpTooManyConnectionsBody = `{"ok":false,"error":"too_many_connections"}`
+
+var mcpTooManyConnectionsResponse = "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\n" +
+	"Cache-Control: no-store\r\nRetry-After: 1\r\nContent-Length: " + strconv.Itoa(len(mcpTooManyConnectionsBody)) +
+	"\r\nConnection: close\r\n\r\n" + mcpTooManyConnectionsBody
+
+func newMCPHTTPServer(addr string, h http.Handler) *http.Server {
+	return &http.Server{
+		Addr:              addr,
+		Handler:           h,
+		ReadHeaderTimeout: mcpRequestReadTimeout,
+		ReadTimeout:       mcpRequestReadTimeout,
+		IdleTimeout:       mcpIdleTimeout,
+		MaxHeaderBytes:    64 << 10,
+	}
+}
+
+// limitListener keeps at most cap connections open. A connection over the cap is answered
+// 503 too_many_connections and closed at once, so it neither waits in the backlog nor costs a
+// goroutine.
+type limitListener struct {
+	net.Listener
+	sem chan struct{}
+}
+
+func newLimitListener(ln net.Listener, capacity int) *limitListener {
+	return &limitListener{Listener: ln, sem: make(chan struct{}, capacity)}
+}
+
+func (l *limitListener) Accept() (net.Conn, error) {
+	for {
+		c, err := l.Listener.Accept()
+		if err != nil {
+			return nil, err
+		}
+		select {
+		case l.sem <- struct{}{}:
+			return &limitConn{Conn: c, release: func() { <-l.sem }}, nil
+		default:
+			_ = c.SetWriteDeadline(time.Now().Add(time.Second))
+			_, _ = io.WriteString(c, mcpTooManyConnectionsResponse)
+			_ = c.Close()
+		}
+	}
+}
+
+type limitConn struct {
+	net.Conn
+	once    sync.Once
+	release func()
+}
+
+func (c *limitConn) Close() error {
+	err := c.Conn.Close()
+	c.once.Do(c.release)
+	return err
 }
 
 func (s *MCPServer) close() {
@@ -623,7 +733,7 @@ func (s *MCPServer) handleSSE(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.mu.Lock()
-	if len(s.sseClients) >= 16 {
+	if len(s.sseClients) >= mcpMaxSSEClients {
 		s.mu.Unlock()
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "too_many_sse_clients"})
 		return
@@ -638,6 +748,19 @@ func (s *MCPServer) handleSSE(w http.ResponseWriter, r *http.Request) {
 		s.mu.Unlock()
 	}()
 
+	// A stream outlives the server's ReadTimeout and WriteTimeout: lift both for this
+	// connection and give every frame its own write deadline instead, so a subscriber that
+	// stops reading is dropped after mcpSSEWriteTimeout.
+	rc := http.NewResponseController(w)
+	_ = rc.SetReadDeadline(time.Time{})
+	send := func(frame string) bool {
+		_ = rc.SetWriteDeadline(time.Now().Add(mcpSSEWriteTimeout))
+		if _, err := io.WriteString(w, frame); err != nil {
+			return false
+		}
+		return rc.Flush() == nil
+	}
+
 	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-cache, no-transform")
 	w.Header().Set("Connection", "keep-alive")
@@ -645,7 +768,10 @@ func (s *MCPServer) handleSSE(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 
 	if raw, err := json.Marshal(s.buildStatus()); err == nil {
-		_, _ = fmt.Fprintf(w, "event: status\ndata: %s\n\n", string(raw))
+		if !send(fmt.Sprintf("event: status\ndata: %s\n\n", string(raw))) {
+			return
+		}
+	} else {
 		flusher.Flush()
 	}
 
@@ -659,11 +785,13 @@ func (s *MCPServer) handleSSE(w http.ResponseWriter, r *http.Request) {
 			if !open {
 				return
 			}
-			_, _ = io.WriteString(w, msg)
-			flusher.Flush()
+			if !send(msg) {
+				return
+			}
 		case <-ticker.C:
-			_, _ = io.WriteString(w, ": ping\n\n")
-			flusher.Flush()
+			if !send(": ping\n\n") {
+				return
+			}
 		}
 	}
 }
