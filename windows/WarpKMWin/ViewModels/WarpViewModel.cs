@@ -62,7 +62,7 @@ public sealed class WarpViewModel : INotifyPropertyChanged, IDisposable
     public UdpEngine Udp { get; }
     public Win32InputController Input { get; }
     public WarpKMAgentServer? AgentServer { get; private set; }
-    private readonly WarpIpcServer _ipc;
+    private readonly WarpIpcServer? _ipc;
     private readonly DispatcherTimer _hwTimer;
 
     public Task RunOnUiAsync(Action action) => _dispatcher.InvokeAsync(action).Task;
@@ -195,9 +195,10 @@ public sealed class WarpViewModel : INotifyPropertyChanged, IDisposable
             Input.Start();
             AgentServer = new WarpKMAgentServer(this);
             AgentServer.Start();
+            // The CLI pipe only exists with the engine: --smoke-test and --render-preview must not
+            // take the pipe name or accept commands (SEC-10).
+            _ipc = new WarpIpcServer(HandleIpcCommandAsync);
         }
-
-        _ipc = new WarpIpcServer(HandleIpcCommandAsync);
 
         _hwTimer = new DispatcherTimer(DispatcherPriority.Background, _dispatcher)
         {
@@ -1874,7 +1875,7 @@ public sealed class WarpViewModel : INotifyPropertyChanged, IDisposable
     {
         _hwTimer.Stop();
         AgentServer?.Dispose();
-        _ipc.Dispose();
+        _ipc?.Dispose();
         Input.Dispose();
         Udp.Dispose();
     }

@@ -8,6 +8,7 @@ WarpKM is designed for **zero-cloud, local-network / point-to-point USB4 / priva
 
 - **`UDP 48890` (`WKM1`)** is accepted only from configured peer addresses. Without a `PairingSecret` that is its only check: datagrams are neither authenticated nor encrypted, so any host that can spoof a peer's source address can inject input and anyone on the path can read keystrokes and clipboard text. Set a `PairingSecret` (section 5) and firewall `UDP 48890` to the specific peer addresses.
 - **`TCP 18433` (MCP/REST/SSE control API)** listens on loopback. **Without `agent_remote_token` every local process of every user account is trusted**: loopback is shared by all accounts on macOS and by all logon sessions on Windows, and such a caller can read the clipboard, rewrite the peer IPs keystrokes are sent to and switch targets. Set a token (`openssl rand -hex 32`) on shared machines; with one, every caller, loopback included, must present it.
+- **The local CLI channel** (`WarpKMWin.exe --status`, `--jump`, `--pixel-start`, ...) is the named pipe `\\.\pipe\WarpKMWin_IPC_v1`. Only the user running WarpKMWin and SYSTEM may open it, network logons are denied, WarpKMWin refuses to serve if another process created the name first, and each client's token must belong to the same user. It is not opened by `--smoke-test` or `--render-preview`.
 - **The API is plain HTTP.** A remote bind sends the token in clear over that network.
 - **Agents are not trusted to raise their own permissions:** input injection and the API itself can only be switched on by editing `config.json`.
 

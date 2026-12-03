@@ -11,54 +11,111 @@ namespace WarpKMWin.Services;
 /// Local Named Pipe control server (\\.\pipe\WarpKMWin_IPC_v1) for fast CLI commands
 /// (--status, --bench, --compare, --role, --transport, --release, --jump, --bindings, --preset).
 /// Uses raw UTF-8 byte reads/writes (no BOM, no FlushFileBuffers deadlocks).
+/// Only the user running WarpKMWin can use it (SEC-10): the pipe's ACL grants access to that user
+/// and SYSTEM only and denies network logons, this process creates the first instance and keeps
+/// one listening instance open so the name cannot be taken over, and every client's token is
+/// checked against the server's user before a command runs.
 /// </summary>
 public sealed class WarpIpcServer : IDisposable
 {
     public const string PipeName = "WarpKMWin_IPC_v1";
+    private const int MaxInstances = 2; // the connected instance plus the next listening one
     private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
 
     private readonly Func<string, Task<string>> _handler;
     private readonly CancellationTokenSource _cts = new();
+    private readonly SecurityIdentifier _owner;
+    private readonly string _pipeName;
     private readonly Task _loopTask;
 
-    public WarpIpcServer(Func<string, Task<string>> handler)
+    public WarpIpcServer(Func<string, Task<string>> handler) : this(handler, PipeName) { }
+
+    /// <summary>For tests: serve on another pipe name.</summary>
+    internal WarpIpcServer(Func<string, Task<string>> handler, string pipeName)
     {
         _handler = handler;
+        _pipeName = pipeName;
+        using (var me = WindowsIdentity.GetCurrent()) _owner = me.User!;
         _loopTask = Task.Run(ListenLoopAsync);
     }
 
-    private static NamedPipeServerStream CreateSecuredPipe()
+    internal static PipeSecurity BuildPipeSecurity(SecurityIdentifier owner)
     {
         var ps = new PipeSecurity();
         ps.AddAccessRule(new PipeAccessRule(
-            new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null),
+            new SecurityIdentifier(WellKnownSidType.NetworkSid, null),
             PipeAccessRights.FullControl,
+            AccessControlType.Deny));
+        ps.AddAccessRule(new PipeAccessRule(
+            owner,
+            PipeAccessRights.ReadWrite | PipeAccessRights.Synchronize | PipeAccessRights.CreateNewInstance,
             AccessControlType.Allow));
         ps.AddAccessRule(new PipeAccessRule(
-            new SecurityIdentifier(WellKnownSidType.AuthenticatedUserSid, null),
-            PipeAccessRights.ReadWrite | PipeAccessRights.Synchronize,
+            new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null),
+            PipeAccessRights.FullControl,
             AccessControlType.Allow));
+        return ps;
+    }
+
+    private NamedPipeServerStream CreateSecuredPipe(bool first)
+    {
+        var options = PipeOptions.Asynchronous | (first ? PipeOptions.FirstPipeInstance : PipeOptions.None);
         return NamedPipeServerStreamAcl.Create(
-            PipeName,
+            _pipeName,
             PipeDirection.InOut,
-            4,
+            MaxInstances,
             PipeTransmissionMode.Byte,
-            PipeOptions.Asynchronous,
+            options,
             0,
             0,
-            ps);
+            BuildPipeSecurity(_owner));
+    }
+
+    /// <summary>The user SID of the connected client, read from its (identification) token.</summary>
+    private static SecurityIdentifier? ClientUser(NamedPipeServerStream pipe)
+    {
+        SecurityIdentifier? sid = null;
+        try
+        {
+            pipe.RunAsClient(() =>
+            {
+                using var id = WindowsIdentity.GetCurrent(TokenAccessLevels.Query);
+                sid = id.User;
+            });
+        }
+        catch (Exception ex)
+        {
+            SystemHelpers.Log($"[ipc] could not identify the client: {ex.Message}");
+            return null;
+        }
+        return sid;
     }
 
     private async Task ListenLoopAsync()
     {
         var reqBuf = new byte[1024];
+        NamedPipeServerStream? next;
+        try
+        {
+            next = CreateSecuredPipe(first: true);
+        }
+        catch (Exception ex)
+        {
+            // Another process already owns the name: do not serve CLI commands through its pipe.
+            SystemHelpers.Log($"[ipc] {_pipeName} is already in use by another process; CLI commands are disabled ({ex.Message})");
+            return;
+        }
+
         while (!_cts.IsCancellationRequested)
         {
+            NamedPipeServerStream pipe = next!;
+            next = null;
             try
             {
-                await using var pipe = CreateSecuredPipe();
-
+                await using var _ = pipe;
                 await pipe.WaitForConnectionAsync(_cts.Token);
+                // Open the next instance before serving this client, so the name never lapses.
+                next = CreateSecuredPipe(first: false);
 
                 using var readCts = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
                 readCts.CancelAfter(3000);
@@ -66,6 +123,12 @@ public sealed class WarpIpcServer : IDisposable
                 int n = await pipe.ReadAsync(reqBuf, 0, reqBuf.Length, readCts.Token);
                 if (n > 0)
                 {
+                    var client = ClientUser(pipe);
+                    if (client == null || client != _owner)
+                    {
+                        SystemHelpers.Log($"[ipc] refused a client running as {client?.Value ?? "an unknown user"}");
+                        continue;
+                    }
                     string cmd = Utf8NoBom.GetString(reqBuf, 0, n).Trim();
                     if (!string.IsNullOrEmpty(cmd))
                     {
@@ -84,7 +147,22 @@ public sealed class WarpIpcServer : IDisposable
                 SystemHelpers.Log($"[ipc] error: {ex.Message}");
                 await Task.Delay(100);
             }
+            finally
+            {
+                if (next == null && !_cts.IsCancellationRequested)
+                {
+                    // The previous instance is gone, so the name lapsed: claim it as first instance
+                    // again rather than joining a pipe someone else may have created meanwhile.
+                    try { next = CreateSecuredPipe(first: true); }
+                    catch (Exception ex)
+                    {
+                        SystemHelpers.Log($"[ipc] could not reopen {_pipeName}: {ex.Message}");
+                    }
+                }
+            }
+            if (next == null) break;
         }
+        if (next != null) await next.DisposeAsync();
     }
 
     public static bool IsCliInvocation(string[] args)
@@ -103,25 +181,33 @@ public sealed class WarpIpcServer : IDisposable
             AttachConsole(ATTACH_PARENT_PROCESS);
     }
 
+    /// <summary>Sends one command and returns the reply.</summary>
+    internal static string SendCommand(string pipeName, string cmd, int connectTimeoutMs)
+    {
+        // Identification level lets the server check which user is calling (SEC-10) without
+        // letting it act as that user.
+        using var client = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut, PipeOptions.Asynchronous, TokenImpersonationLevel.Identification);
+        client.Connect(connectTimeoutMs);
+        byte[] req = Utf8NoBom.GetBytes(cmd + "\n");
+        client.Write(req, 0, req.Length);
+
+        using var ms = new MemoryStream();
+        var buf = new byte[4096];
+        int n;
+        while ((n = client.Read(buf, 0, buf.Length)) > 0)
+        {
+            ms.Write(buf, 0, n);
+        }
+        return Utf8NoBom.GetString(ms.ToArray());
+    }
+
     public static int RunCli(string[] args)
     {
         AttachParentConsoleIfInteractive();
         string cmd = string.Join(" ", args).TrimStart('-');
         try
         {
-            using var client = new NamedPipeClientStream(".", PipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
-            client.Connect(1500);
-            byte[] req = Utf8NoBom.GetBytes(cmd + "\n");
-            client.Write(req, 0, req.Length);
-
-            using var ms = new MemoryStream();
-            var buf = new byte[4096];
-            int n;
-            while ((n = client.Read(buf, 0, buf.Length)) > 0)
-            {
-                ms.Write(buf, 0, n);
-            }
-            string output = Utf8NoBom.GetString(ms.ToArray());
+            string output = SendCommand(PipeName, cmd, 1500);
             if (Console.IsOutputRedirected)
             {
                 using var stdout = Console.OpenStandardOutput();
@@ -142,12 +228,15 @@ public sealed class WarpIpcServer : IDisposable
         }
     }
 
+    /// <summary>For tests: completes when the server stops listening.</summary>
+    internal Task LoopTask => _loopTask;
+
     public void Dispose()
     {
         _cts.Cancel();
         try
         {
-            using var wake = new NamedPipeClientStream(".", PipeName, PipeDirection.InOut);
+            using var wake = new NamedPipeClientStream(".", _pipeName, PipeDirection.InOut, PipeOptions.None, TokenImpersonationLevel.Identification);
             wake.Connect(100);
         }
         catch { }
