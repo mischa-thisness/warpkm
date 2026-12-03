@@ -41,7 +41,9 @@ These rules keep four independent writers from destroying each other's settings,
    tools that would change the config return `config_unreadable`.
 5. **Unknown enum values are not fatal.** Enum values are read case-insensitively. A value that is not
    in the schema (for example `"Transport": "wifi"`) falls back to that key's default and is logged; the
-   rest of the file still loads.
+   rest of the file still loads. `mcp/warpkm_mcp.py` treats boolean keys the same way: `"true"`/`"false"`
+   strings are read as booleans, any other non-boolean falls back to the default, and the guardrail flags
+   `agent_mcp_enabled` and `agent_allow_input_injection` fall back to `false`.
 6. **Canonical spelling on write.** Writers use the spellings in the schema: `Role` `Dual`/`Host`/`Client`,
    `Transport` `Auto`/`Usb4`/`Lan`/`Tailscale`/`UsbHid`, `CrossingEdge` `Left`/`Right`/`Top`/`Bottom`,
    `PixelEdge` `Off`/`Left`/`Right`/`Top`/`Bottom`, `ExtraPeers[].Edge` in lower case. MCP tools reject any

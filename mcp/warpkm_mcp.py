@@ -297,6 +297,25 @@ def _normalize_config_enums(cfg: Dict[str, Any], defaults: Dict[str, Any]) -> Li
     return warnings
 
 
+# Boolean keys in config.json. bool() is never applied to the file's values: bool("false") is True.
+CFG_BOOL_KEYS = ("Enabled", "SwapCmdCtrl", "ClipboardSync", "LockToCurrent", "ScrollNatural", "PixelEnabled")
+# Guardrail flags fail closed: a value that is not a boolean turns them off.
+CFG_GUARDRAIL_BOOL_KEYS = ("agent_mcp_enabled", "agent_allow_input_injection")
+
+
+def _normalize_config_bools(cfg: Dict[str, Any], defaults: Dict[str, Any]) -> List[str]:
+    """Store real booleans; "true"/"false" strings are read as such, anything else is replaced."""
+    warnings: List[str] = []
+    for key in CFG_BOOL_KEYS + CFG_GUARDRAIL_BOOL_KEYS:
+        value = cfg.get(key)
+        parsed = parse_bool_arg(value)
+        if parsed is None:
+            parsed = False if key in CFG_GUARDRAIL_BOOL_KEYS else bool(defaults.get(key, False))
+            warnings.append(f"{key} is not a boolean ({value!r}); using {parsed}")
+        cfg[key] = parsed
+    return warnings
+
+
 def load_config() -> Dict[str, Any]:
     """The config with defaults filled in. An unreadable file yields defaults (and is logged);
     save_config then refuses to write over it."""
@@ -310,7 +329,7 @@ def load_config() -> Dict[str, Any]:
         canon = {k.lower(): k for k in cfg}
         for k, v in raw.items():
             cfg[canon.get(k.lower(), k)] = v
-        warnings = _normalize_config_enums(cfg, default_config())
+        warnings = _normalize_config_enums(cfg, default_config()) + _normalize_config_bools(cfg, default_config())
         version = raw.get("config_version")
         if isinstance(version, int) and version > CONFIG_VERSION:
             warnings.append(f"config_version {version} is newer than this server ({CONFIG_VERSION}); unknown keys are kept as they are")
@@ -357,6 +376,16 @@ def _config_lock(path: Path) -> Iterator[None]:
             pass
 
 
+def _write_private_text(path: Path, text: str) -> None:
+    """Write a fresh file readable only by this user (0600 on POSIX): config.json, its .tmp and its
+    .bak hold agent_remote_token and PairingSecret, and the .tmp becomes config.json on rename."""
+    with contextlib.suppress(FileNotFoundError):
+        path.unlink()
+    fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(text)
+
+
 def save_config(cfg: Dict[str, Any]) -> None:
     """Write cfg into config.json. The file is re-read under the lock and only cfg's keys are
     replaced, so keys written by other components survive. Raises ConfigSaveError, leaving the file
@@ -378,9 +407,9 @@ def save_config(cfg: Dict[str, Any]) -> None:
                 merged[key] = value
             merged.setdefault("config_version", CONFIG_VERSION)
             if previous is not None:
-                path.with_name(path.name + ".bak").write_text(previous, encoding="utf-8")
+                _write_private_text(path.with_name(path.name + ".bak"), previous)
             tmp = path.with_name(path.name + ".tmp")
-            tmp.write_text(json.dumps(merged, indent=2) + "\n", encoding="utf-8")
+            _write_private_text(tmp, json.dumps(merged, indent=2) + "\n")
             tmp.replace(path)
     except OSError as exc:
         raise ConfigSaveError("config_save_failed", f"{path}: {exc}") from exc
@@ -2452,6 +2481,15 @@ def run_self_test() -> int:
                 lenient["Transport"] == "Auto" and lenient["CrossingEdge"] == default_config()["CrossingEdge"]
                 and lenient["Role"] == "Client" and lenient.get("LanPeerIp") == saved.get("LanPeerIp"),
                 lenient,
+            )
+            stringly = dict(saved, agent_allow_input_injection="false", agent_mcp_enabled="yes", ClipboardSync="false", ScrollNatural=1)
+            tmp_cfg.write_text(json.dumps(stringly), encoding="utf-8")
+            lenient_bools = load_config()
+            check(
+                'boolean keys in config.json are never bool()-converted; non-booleans turn guardrails off (SEC-14)',
+                lenient_bools["agent_allow_input_injection"] is False and lenient_bools["agent_mcp_enabled"] is False
+                and lenient_bools["ClipboardSync"] is False and lenient_bools["ScrollNatural"] is False,
+                lenient_bools,
             )
             tmp_cfg.write_text(json.dumps(saved, indent=2), encoding="utf-8")
             broken_text = before.rstrip().rstrip("}").rstrip() + ',\n  "Trailing": 1,\n}\n'
