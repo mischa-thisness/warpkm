@@ -52,6 +52,8 @@ public sealed class Win32InputController : IDisposable
     private ulong _enteredRemoteNs;
     private ulong _releasedLocalNs;
     private readonly HashSet<ushort> _heldHostHid = new();
+    // Keys down locally when capture began, whose swallowed key-ups we owe Windows (COR-9).
+    private readonly HeldKeyTracker _heldLocalKeys = new();
     private readonly Dictionary<WinMouseButtonSlot, ushort[]> _activeMouseComboKeys = new();
     // ENTER hand-off (COR-1): a peer that advertises control flags must answer ENTER with
     // ENTER_ACK within EnterAckTimeoutMs, or Windows takes its input back. _enterGeneration ties a
@@ -454,6 +456,12 @@ public sealed class Win32InputController : IDisposable
                 edge = _edge;
             }
         }
+        if (AnyMouseButtonDown())
+        {
+            // Parking the cursor mid-drag would drag the window along and strand the button (COR-9).
+            SystemHelpers.Log($"[host] jump to {target.Label()} skipped: a mouse button is held");
+            return;
+        }
         EnterRemote(target, edge, 32768);
     }
 
@@ -463,6 +471,7 @@ public sealed class Win32InputController : IDisposable
         bool wasClient;
         RemoteTarget wasTarget;
         bool emitZeroHz = false;
+        List<HeldKeyTracker.OwedKeyUp> owedUps;
         lock (_lock)
         {
             wasCtrl = _controllingRemote;
@@ -481,6 +490,7 @@ public sealed class Win32InputController : IDisposable
             if (wasCtrl) _hostSessionEndNs = _releasedLocalNs;
             _heldHostHid.Clear();
             _activeMouseComboKeys.Clear();
+            owedUps = _heldLocalKeys.TakeOwed();
             Interlocked.Exchange(ref _packetsSentThisSec, 0);
             if (wasCtrl && _lastEmittedHz != 0)
             {
@@ -490,6 +500,7 @@ public sealed class Win32InputController : IDisposable
         }
 
         SetHighResTimer(false);
+        ReleaseOwedLocalKeys(owedUps);
 
         if (wasCtrl)
         {
@@ -599,6 +610,8 @@ public sealed class Win32InputController : IDisposable
         bool syncClip;
         bool needAck = _udp.PeerAcksEnter(target);
         ulong generation;
+        // Keys held right now lose their key-up to the capture hook; remember them (COR-9).
+        var downVks = SnapshotLocalDownVks();
 
         // Pre-warp BEFORE activating capture so SetCursorPos never injects a synthetic jump delta
         SetCursorPos(parkX, parkY);
@@ -626,6 +639,7 @@ public sealed class Win32InputController : IDisposable
             _enteredRemoteNs = WkmProto.MonotonicNowNs();
             _heldHostHid.Clear();
             _activeMouseComboKeys.Clear();
+            _heldLocalKeys.Begin(downVks);
             syncClip = _clipboardSync;
         }
 
@@ -782,15 +796,18 @@ public sealed class Win32InputController : IDisposable
     private void StopHostHooks()
     {
         uint tid;
+        List<HeldKeyTracker.OwedKeyUp> owedUps;
         lock (_lock)
         {
             tid = _hookThreadId;
             _controllingRemote = false;
             _controllingRemoteVolatile = false;
+            owedUps = _heldLocalKeys.TakeOwed();
         }
         if (tid != 0) PostThreadMessageW(tid, WM_QUIT, IntPtr.Zero, IntPtr.Zero);
         try { _hookThread?.Join(500); } catch { }
         SetHighResTimer(false);
+        ReleaseOwedLocalKeys(owedUps);
         lock (_lock)
         {
             _hooksRunning = false;
@@ -1228,7 +1245,9 @@ public sealed class Win32InputController : IDisposable
                             // Fast-path: pointer away from outer screen edges -> skip portal math
                             bool nearAnyEdge = info.Pt.X <= union.MinX || info.Pt.X >= union.MaxX - 1
                                             || info.Pt.Y <= union.MinY || info.Pt.Y >= union.MaxY - 1;
-                            if (nearAnyEdge)
+                            // Never cross mid-drag: the button-up would be swallowed by capture and
+                            // parking the cursor would drag the window along (COR-9).
+                            if (nearAnyEdge && !AnyMouseButtonDown())
                             {
                                 RemoteTarget? matchedTarget = null;
                                 CrossingEdge matchedEdge = macEdge;
@@ -1445,6 +1464,10 @@ public sealed class Win32InputController : IDisposable
 
                 if (capturing)
                 {
+                    if (!down)
+                    {
+                        lock (_lock) _heldLocalKeys.OnCapturedKey(info.VkCode, (ushort)info.ScanCode, isExt, down: false);
+                    }
                     bool isPhysRepeat = false;
                     // Always evaluate physical Ctrl+Alt+Win+Esc Hardware Panic Unlock regardless of bindings
                     if (WinHidKeyMap.TryWinToHid(info.VkCode, info.ScanCode, isExt, out ushort physHid))
@@ -1977,6 +2000,62 @@ public sealed class Win32InputController : IDisposable
             };
             SendInput(1, &inp, sizeof(INPUT));
         }
+    }
+
+    private static bool AnyMouseButtonDown()
+    {
+        // VK_LBUTTON, VK_RBUTTON, VK_MBUTTON, VK_XBUTTON1, VK_XBUTTON2
+        return (GetAsyncKeyState(0x01) & 0x8000) != 0 || (GetAsyncKeyState(0x02) & 0x8000) != 0
+            || (GetAsyncKeyState(0x04) & 0x8000) != 0 || (GetAsyncKeyState(0x05) & 0x8000) != 0
+            || (GetAsyncKeyState(0x06) & 0x8000) != 0;
+    }
+
+    private static List<int> SnapshotLocalDownVks()
+    {
+        var down = new List<int>();
+        for (int vk = 0x08; vk <= 0xFE; vk++)
+        {
+            if (HeldKeyTracker.IsTrackedVk(vk) && (GetAsyncKeyState(vk) & 0x8000) != 0)
+                down.Add(vk);
+        }
+        return down;
+    }
+
+    /// <summary>
+    /// Injects the key-ups the capture hook swallowed for keys that were down when capture began,
+    /// so Windows does not keep them logically down (COR-9). Sent unconditionally: whether a
+    /// blocked release updates the async key state varies, and a redundant key-up is harmless.
+    /// Our hooks ignore injected events.
+    /// </summary>
+    private static void ReleaseOwedLocalKeys(List<HeldKeyTracker.OwedKeyUp> owed)
+    {
+        bool masked = false;
+        int sent = 0;
+        foreach (var key in owed)
+        {
+            if (HeldKeyTracker.NeedsMenuMask(key.Vk) && !masked)
+            {
+                // An unassigned key between Win/Alt down and up keeps Start or a menu bar from
+                // opening on the lone release (the usual "mask key" trick).
+                SendKeyboardEvent(0xE8, 0, 0);
+                SendKeyboardEvent(0xE8, 0, KEYEVENTF_KEYUP);
+                masked = true;
+            }
+            if (SendKeyboardEvent(key.Vk, key.Scan, KEYEVENTF_KEYUP | (key.Extended ? KEYEVENTF_EXTENDEDKEY : 0)))
+                sent++;
+        }
+        if (sent > 0)
+            SystemHelpers.Log($"[host] released {sent} key(s) held across the crossing");
+    }
+
+    private static unsafe bool SendKeyboardEvent(ushort vk, ushort scan, uint flags)
+    {
+        var inp = new INPUT
+        {
+            Type = INPUT_KEYBOARD,
+            U = new InputUnion { ki = new KEYBDINPUT { wVk = vk, wScan = scan, dwFlags = flags } }
+        };
+        return SendInput(1, &inp, sizeof(INPUT)) == 1;
     }
 
     private static bool IsNonRepeatingHid(ushort hid) => (hid >= 0xE0 && hid <= 0xE7) || hid == 0x39;

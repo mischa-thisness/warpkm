@@ -68,6 +68,10 @@ final class InputController {
     private var pendingRemoteClip: String? = nil
     private var heldModifiers: Set<UInt16> = []
     private var heldPhysicalMacModifiers: Set<UInt16> = []
+    // Keys already down locally when capture began, and the releases of those keys that the
+    // capture tap swallowed. Those key-ups are posted locally on return (COR-9).
+    private var localKeysHeldAtEnter: Set<UInt16> = []
+    private var localKeyUpsOwed: Set<UInt16> = []
 
     // On-demand delta coalescing (zero wakeups when idle)
     private var accumDX: Double = 0
@@ -383,6 +387,11 @@ final class InputController {
         let hasTap = (eventTap != nil)
         lock.unlock()
         guard isEnabled && (curRole == .macHost || curRole == .dual) && !already && !isClient && hasTap else { return }
+        if Self.anyMouseButtonDown() {
+            // Warping the cursor mid-drag would carry the drag along and strand the button (COR-9).
+            WarpLog.write("[host] jump to \(target.label) skipped: a mouse button is held")
+            return
+        }
         if target == .pixel {
             guard pxEnabled else { return }
             let cross = pxEdge.crossingEdge ?? curEdge.opposite
@@ -411,6 +420,9 @@ final class InputController {
         heldModifiers.removeAll()
         heldPhysicalMacModifiers.removeAll()
         activeMouseComboKeys.removeAll()
+        let owedKeyUps = Array(localKeyUpsOwed)
+        localKeyUpsOwed.removeAll()
+        localKeysHeldAtEnter.removeAll()
         packetsSentThisSec = 0
         var emitZeroHz = false
         if wasControlling && lastEmittedPacketHz != 0 {
@@ -425,6 +437,7 @@ final class InputController {
         if let capTap = capTap {
             CGEvent.tapEnable(tap: capTap, enable: false)
         }
+        postLocalKeyUps(owedKeyUps)
 
         if wasControlling || wasHidden {
             udp.sendReleaseAll(target: wasTarget)
@@ -729,6 +742,8 @@ final class InputController {
         let safeAnchor = CGPoint(x: mainRect.midX, y: mainRect.midY)
         let preWarpLoc = crossingLocation ?? CGEvent(source: nil)?.location ?? safeAnchor
         let needAck = udp.peerAcksEnter(target: target)
+        // Keys held right now lose their key-up to the capture tap; remember them (COR-9).
+        let heldAtEnter = Self.locallyHeldKeyCodes()
 
         lock.lock()
         if controllingRemote || clientControlled {
@@ -780,6 +795,8 @@ final class InputController {
         warpSpikeConsumed = false
         heldModifiers.removeAll()
         heldPhysicalMacModifiers.removeAll()
+        localKeysHeldAtEnter = heldAtEnter
+        localKeyUpsOwed.removeAll()
         let syncClip = clipboardSync
         let capTap = captureTap
         hadEdgeHover = false
@@ -1153,6 +1170,19 @@ final class InputController {
             return Unmanaged.passUnretained(event)
         }
 
+        // Never cross mid-drag: the capture tap would swallow the button-up and the warp would
+        // carry the drag along (COR-9). Drag events mean a button is down.
+        if type == .leftMouseDragged || type == .rightMouseDragged || type == .otherMouseDragged {
+            if hadHover {
+                lock.lock()
+                edgeHoverStartNs = 0
+                edgePushAccum = 0
+                hadEdgeHover = false
+                lock.unlock()
+            }
+            return Unmanaged.passUnretained(event)
+        }
+
         let dx = event.getDoubleValueField(.mouseEventDeltaX)
         let dy = event.getDoubleValueField(.mouseEventDeltaY)
 
@@ -1523,6 +1553,11 @@ final class InputController {
         case .keyDown, .keyUp:
             let kc = UInt16(event.getIntegerValueField(.keyboardEventKeycode))
             let flags = event.flags
+            if type == .keyUp {
+                lock.lock()
+                if localKeysHeldAtEnter.remove(kc) != nil { localKeyUpsOwed.insert(kc) }
+                lock.unlock()
+            }
             if type == .keyDown && kc == 0x35 {
                 lock.lock()
                 let phys = heldPhysicalMacModifiers
@@ -1558,6 +1593,7 @@ final class InputController {
                 heldPhysicalMacModifiers.insert(kc)
             } else {
                 heldPhysicalMacModifiers.remove(kc)
+                if localKeysHeldAtEnter.remove(kc) != nil { localKeyUpsOwed.insert(kc) }
             }
             let cfgBindings = bindings
             let swapCC = swapCmdCtrl
@@ -1876,6 +1912,41 @@ final class InputController {
         case 0x3D: return Self.nxDeviceRAltMask
         default:   return 0
         }
+    }
+
+    private static func anyMouseButtonDown() -> Bool {
+        let state = CGEventSourceStateID.combinedSessionState
+        return CGEventSource.buttonState(state, button: .left)
+            || CGEventSource.buttonState(state, button: .right)
+            || CGEventSource.buttonState(state, button: .center)
+    }
+
+    /// Virtual key codes (0-127) that are down right now, excluding CapsLock, whose state is a toggle.
+    private static func locallyHeldKeyCodes() -> Set<UInt16> {
+        var held: Set<UInt16> = []
+        for kc: UInt16 in 0..<128 where kc != 0x39 {
+            if CGEventSource.keyState(.combinedSessionState, key: CGKeyCode(kc)) {
+                held.insert(kc)
+            }
+        }
+        return held
+    }
+
+    /// Posts the key-ups the capture tap swallowed for keys that were down when capture began, so
+    /// the Mac does not keep them (or their modifier flags) logically down after return (COR-9).
+    private func postLocalKeyUps(_ keys: [UInt16]) {
+        guard !keys.isEmpty else { return }
+        for kc in keys {
+            if let ev = CGEvent(keyboardEventSource: nil, virtualKey: kc, keyDown: false) {
+                ev.setIntegerValueField(.eventSourceUserData, value: Self.injectedEventTag)
+                if modifierFlag(forMacKeyCode: kc) != nil {
+                    ev.type = .flagsChanged
+                    ev.flags = CGEventFlags(rawValue: Self.nxNonCoalescedMask)
+                }
+                ev.post(tap: .cghidEventTap)
+            }
+        }
+        WarpLog.write("[host] released \(keys.count) key(s) held across the crossing")
     }
 
     private func isMacModifierDown(kc: UInt16, flags: CGEventFlags) -> Bool {
