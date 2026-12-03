@@ -63,7 +63,14 @@ server, then `python3 tools/dev.py test`.
      do not follow redirects. A JSON-RPC response from the app is passed through as is; any
      other answer (a 403, the 503 kill switch, an empty or non-JSON body) reaches the client as
      JSON-RPC error -32000 with the request's `id` and `data: {"http_status", "body"}`, and the
-     request is not run locally. Notifications get no line.
+     request is not run locally. Notifications get no line. The bridges answer from their
+     standalone engine only when the app cannot be reached (the TCP connect fails within 1.5 s,
+     so nothing was sent); that is remembered for 15 s, during which lines go straight to the
+     standalone engine. Once a request has been sent, an answer that does not arrive within 30 s
+     (for `warp_probe_routes` `samples` x `timeout_ms` x 16 routes + 5 s, at most 300 s) or that
+     is cut off is reported as error -32000 with `data.reason: "no_answer"` and is never re-run
+     locally, because the app may already have acted on it. One keep-alive connection is reused
+     across lines.
 3. `agent_mcp_enabled: false` is a kill switch: everything except the two discovery documents
    answers 503 `agent_mcp_disabled`.
 4. Every JSON response carries `Cache-Control: no-store`.

@@ -28,6 +28,7 @@ import argparse
 import contextlib
 import copy
 import hmac
+import http.client
 import http.server
 import importlib.util
 import ipaddress
@@ -37,6 +38,7 @@ import os
 import platform
 import queue
 import random
+import select
 import shutil
 import socket
 import socketserver
@@ -2074,23 +2076,160 @@ class WarpKMStandaloneEngine:
 
 _warned_urls: set = set()
 
+# A live call is abandoned, and the standalone engine answers instead, only when the app cannot be
+# reached: the TCP connect (and TLS handshake) failed within BRIDGE_CONNECT_TIMEOUT_S. Once the
+# request has gone out the app may already have acted on it, so a slow or broken answer becomes a
+# JSON-RPC error and is never re-run locally (COR-33). An unreachable app is remembered for
+# BRIDGE_DOWN_RETRY_S, so the following lines skip straight to the standalone engine (PERF-16).
+BRIDGE_CONNECT_TIMEOUT_S = 1.5
+BRIDGE_READ_TIMEOUT_S = 30.0
+BRIDGE_READ_TIMEOUT_MAX_S = 300.0
+BRIDGE_DOWN_RETRY_S = 15.0
+_BRIDGE_PROBE_ROUTES_ESTIMATE = 16  # routes a probe may walk one after another (5 per peer, 3 peers)
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    """urllib keeps Authorization on a redirect to another host; the bridge never follows one."""
 
-    def redirect_request(self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> None:
-        return None
+def bridge_read_timeout(raw_line: str) -> float:
+    """Seconds to wait for the live app's answer. warp_probe_routes gets samples x timeout_ms for
+    every route it may probe sequentially, so a long probe is waited for rather than cut off."""
+    try:
+        msg = json.loads(raw_line)
+        params = msg.get("params") if isinstance(msg, dict) else None
+        if not (isinstance(msg, dict) and msg.get("method") == "tools/call" and isinstance(params, dict)
+                and params.get("name") == "warp_probe_routes"):
+            return BRIDGE_READ_TIMEOUT_S
+        args = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
+        samples = max(1, min(10, int_arg(args, "samples", 3) or 3))
+        timeout_ms = max(100, min(2000, int_arg(args, "timeout_ms", 400) or 400))
+    except (ValueError, InvalidArgument):
+        return BRIDGE_READ_TIMEOUT_S
+    probe_s = samples * timeout_ms / 1000.0 * _BRIDGE_PROBE_ROUTES_ESTIMATE + 5.0
+    return max(BRIDGE_READ_TIMEOUT_S, min(BRIDGE_READ_TIMEOUT_MAX_S, probe_s))
 
 
-# The token goes to the WARPKM_URL host and nowhere else: no HTTP_PROXY/HTTPS_PROXY (urllib would
-# send even a 127.0.0.1 request, token and clipboard text included, through one) and no redirects.
-_bridge_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+class BridgeNoAnswer(Exception):
+    """The request reached the live app (or may have) but no complete answer came back."""
 
 
-def proxy_to_live_mcp(raw_line: str) -> Optional[Tuple[int, str]]:
-    port = resolve_mcp_port()
+class LiveMcpBridge:
+    """The stdio bridge's connection to the live app's /mcp endpoint.
+
+    One keep-alive connection is reused across lines. http.client neither reads HTTP_PROXY nor
+    follows redirects, so the token goes to the WARPKM_URL host and nowhere else."""
+
+    def __init__(self, connect_timeout_s: float = BRIDGE_CONNECT_TIMEOUT_S, down_retry_s: float = BRIDGE_DOWN_RETRY_S,
+                 read_timeout_s: Optional[float] = None) -> None:
+        self.connect_timeout_s = connect_timeout_s
+        self.down_retry_s = down_retry_s
+        self.read_timeout_s = read_timeout_s  # fixed read timeout (self-test); None derives it per request
+        self._conn: Optional[http.client.HTTPConnection] = None
+        self._conn_key: Optional[Tuple[str, str, int]] = None
+        self._down_key: Optional[Tuple[str, str, int]] = None
+        self._down_until = 0.0
+        self.connect_attempts = 0  # for the self-test
+        self.connects = 0
+
+    def close(self) -> None:
+        if self._conn is not None:
+            try:
+                self._conn.close()
+            except OSError:
+                pass
+        self._conn = None
+        self._conn_key = None
+
+    @staticmethod
+    def _dropped(conn: http.client.HTTPConnection) -> bool:
+        """An idle keep-alive socket the server has closed (readable means EOF or stray bytes)."""
+        sock = conn.sock
+        if sock is None:
+            return True
+        try:
+            readable, _, _ = select.select([sock], [], [], 0)
+        except (OSError, ValueError):
+            return True
+        return bool(readable)
+
+    def _connect(self, key: Tuple[str, str, int]) -> http.client.HTTPConnection:
+        scheme, host, port = key
+        conn: http.client.HTTPConnection
+        if scheme == "https":
+            conn = http.client.HTTPSConnection(host, port, timeout=self.connect_timeout_s)
+        else:
+            conn = http.client.HTTPConnection(host, port, timeout=self.connect_timeout_s)
+        self.connect_attempts += 1
+        conn.connect()  # raises OSError (refused, unreachable, timeout, TLS) before anything is sent
+        self.connects += 1
+        return conn
+
+    def post(self, base_url: str, raw_line: str, headers: Dict[str, str], read_timeout_s: float) -> Optional[Tuple[int, str]]:
+        """(status, body) from the app; None when it cannot be reached (nothing was sent);
+        BridgeNoAnswer when the request went out but no complete answer came back."""
+        parts = urllib.parse.urlsplit(base_url)
+        scheme = (parts.scheme or "").lower()
+        try:
+            port = parts.port or (443 if scheme == "https" else 80)
+        except ValueError:
+            return None
+        if scheme not in ("http", "https") or not parts.hostname:
+            return None
+        key = (scheme, parts.hostname, port)
+        path = parts.path.rstrip("/") + "/mcp"
+        if key == self._down_key and time.monotonic() < self._down_until:
+            return None
+        data = raw_line.encode("utf-8")
+        if self.read_timeout_s is not None:
+            read_timeout_s = self.read_timeout_s
+        for attempt in (0, 1):
+            reused = self._conn is not None and self._conn_key == key and not self._dropped(self._conn)
+            if not reused:
+                self.close()
+                try:
+                    self._conn = self._connect(key)
+                except (OSError, http.client.HTTPException) as exc:
+                    if self._down_key != key or time.monotonic() >= self._down_until:
+                        sys.stderr.write(
+                            f"[warpkm-mcp] WarpKM app not reachable at {parts.hostname}:{port} ({type(exc).__name__}); "
+                            f"answering from the standalone engine, retrying in {self.down_retry_s:g} s\n")
+                    self._down_key = key
+                    self._down_until = time.monotonic() + self.down_retry_s
+                    return None
+                self._conn_key = key
+            self._down_key = None
+            conn = self._conn
+            assert conn is not None and conn.sock is not None
+            try:
+                conn.sock.settimeout(read_timeout_s)
+                conn.request("POST", path, body=data, headers=headers)
+            except (OSError, http.client.HTTPException) as exc:
+                self.close()
+                if reused and attempt == 0:
+                    continue  # the kept-alive socket was reset under us: send once more on a new one
+                raise BridgeNoAnswer(f"sending to the app failed: {type(exc).__name__}: {exc}") from exc
+            try:
+                resp = conn.getresponse()
+                body = resp.read().decode("utf-8", errors="replace")
+            except socket.timeout as exc:
+                self.close()
+                raise BridgeNoAnswer(f"no answer within {read_timeout_s:g} s") from exc
+            except (OSError, http.client.HTTPException) as exc:
+                self.close()
+                raise BridgeNoAnswer(f"the answer was cut off: {type(exc).__name__}: {exc}") from exc
+            if resp.will_close:
+                self.close()
+            return resp.status, body
+        return None  # not reached: the second attempt returns or raises
+
+
+_live_bridge = LiveMcpBridge()
+
+
+def proxy_to_live_mcp(raw_line: str, bridge: Optional[LiveMcpBridge] = None) -> Optional[Tuple[int, str]]:
+    """(status, body) from the live app, or None when it cannot be reached and the standalone
+    engine should answer. Raises BridgeNoAnswer when the request went out unanswered."""
+    cfg = load_config()
+    port = resolve_mcp_port(cfg)
     base_url = os.environ.get("WARPKM_URL", f"http://127.0.0.1:{port}").rstrip("/")
-    token = resolve_remote_token()
+    token = resolve_remote_token(cfg)
     headers = {"Content-Type": "application/json", "Accept": "application/json"}
     may_send = token_may_be_sent_to(base_url)
     if base_url not in _warned_urls:
@@ -2102,21 +2241,9 @@ def proxy_to_live_mcp(raw_line: str) -> Optional[Tuple[int, str]]:
             sys.stderr.write(f"[warpkm-mcp] WARNING: WARPKM_URL {host!r} is plain HTTP; the token crosses the network in clear\n")
     if token and may_send:
         headers["Authorization"] = f"Bearer {token}"
-    req = urllib.request.Request(
-        f"{base_url}/mcp",
-        data=raw_line.encode("utf-8"),
-        headers=headers,
-        method="POST",
-    )
-    try:
-        with _bridge_opener.open(req, timeout=4.0) as resp:
-            return resp.status, resp.read().decode("utf-8", errors="replace")
-    except urllib.error.HTTPError as e:
-        # The app answered, so the request is not re-run locally: bridge_reply turns the status
-        # (403 token, 503 kill switch, 429 lockout, ...) into a JSON-RPC error for the client.
-        return e.code, e.read().decode("utf-8", errors="replace")
-    except Exception:
-        return None
+    # Any HTTP answer counts as answered: bridge_reply turns a refusal (403 token, 503 kill
+    # switch, 429 lockout, ...) into a JSON-RPC error for the client; it is not re-run locally.
+    return (bridge or _live_bridge).post(base_url, raw_line, headers, bridge_read_timeout(raw_line))
 
 
 def _bridge_request_id(raw_line: str) -> Tuple[bool, Any]:
@@ -2500,10 +2627,20 @@ def print_client_config(client: str) -> None:
     print(json.dumps(out, indent=2))
 
 
-def stdio_handle_line(engine: WarpKMStandaloneEngine, line: str) -> Optional[str]:
+def stdio_handle_line(engine: WarpKMStandaloneEngine, line: str, bridge: Optional[LiveMcpBridge] = None) -> Optional[str]:
     """The stdout line answering one stdin line (None when nothing is due): the live app's answer
     when it is reachable, otherwise the standalone engine's."""
-    proxied = proxy_to_live_mcp(line)
+    try:
+        proxied = proxy_to_live_mcp(line, bridge)
+    except BridgeNoAnswer as exc:
+        expects_reply, rid = _bridge_request_id(line)
+        if not expects_reply:
+            sys.stderr.write(f"[warpkm-mcp] WarpKM app did not answer a notification: {exc}\n")
+            return None
+        return json.dumps(jsonrpc_error(
+            rid, -32000,
+            f"WarpKM app did not answer ({exc}); the request was not run locally because the app may already have acted on it",
+            {"reason": "no_answer"}))
     if proxied is not None:
         status, body = proxied
         return bridge_reply(line, status, body)
@@ -3184,6 +3321,78 @@ def run_self_test() -> int:
             check("bridge: JSON-RPC error bodies pass through unchanged", bridge_reply("{", 400, passthrough) == passthrough)
             empty = json.loads(bridge_reply('{"jsonrpc":"2.0","id":8,"method":"ping"}', 200, "") or "{}")
             check("bridge: empty 200 for a request -> JSON-RPC error", empty.get("id") == 8 and "error" in empty, empty)
+
+            # 12. Bridge connection handling (COR-33, PERF-16): one keep-alive connection for many
+            # lines, a slow answer is an error (never re-run locally), and an unreachable app is
+            # remembered so later lines go straight to the standalone engine.
+            class _KeepAliveMcp(http.server.BaseHTTPRequestHandler):
+                protocol_version = "HTTP/1.1"
+                delay_s = 0.0
+
+                def log_message(self, fmt: str, *args: Any) -> None:
+                    pass
+
+                def do_POST(self) -> None:
+                    msg = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or "0")) or b"{}")
+                    time.sleep(self.delay_s)
+                    out = json.dumps({"jsonrpc": "2.0", "id": msg.get("id"), "result": {"live": True}}).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(out)))
+                    self.end_headers()
+                    self.wfile.write(out)
+
+            class _SlowMcp(_KeepAliveMcp):
+                delay_s = 1.0
+
+            fakes = []
+            prev_url = os.environ.get("WARPKM_URL")
+            try:
+                for handler in (_KeepAliveMcp, _SlowMcp):
+                    fake = _ThreadingHTTPServer(("127.0.0.1", 0), handler)
+                    threading.Thread(target=fake.serve_forever, daemon=True).start()
+                    fakes.append(fake)
+                os.environ["WARPKM_URL"] = f"http://127.0.0.1:{fakes[0].server_address[1]}"
+                ka_bridge = LiveMcpBridge()
+                ka_replies = [json.loads(stdio_handle_line(bridge_engine, json.dumps({"jsonrpc": "2.0", "id": i, "method": "ping"}), ka_bridge) or "{}") for i in range(3)]
+                check("bridge: three lines share one keep-alive connection",
+                      ka_bridge.connects == 1 and [r.get("id") for r in ka_replies] == [0, 1, 2]
+                      and all(r.get("result", {}).get("live") for r in ka_replies), (ka_bridge.connects, ka_replies))
+                ka_bridge.close()
+
+                os.environ["WARPKM_URL"] = f"http://127.0.0.1:{fakes[1].server_address[1]}"
+                slow_bridge = LiveMcpBridge(read_timeout_s=0.3)
+                slow_line = json.dumps({"jsonrpc": "2.0", "id": "slow-1", "method": "tools/call",
+                                        "params": {"name": "warp_preferences", "arguments": {"action": "set", "sensitivity": 2.0}}})
+                before_cfg = load_config().get("Sensitivity")
+                slow = json.loads(stdio_handle_line(bridge_engine, slow_line, slow_bridge) or "{}")
+                check("bridge: slow live answer -> JSON-RPC error, not a local re-run",
+                      slow.get("id") == "slow-1" and slow.get("error", {}).get("data", {}).get("reason") == "no_answer"
+                      and load_config().get("Sensitivity") == before_cfg, (slow, before_cfg, load_config().get("Sensitivity")))
+                slow_bridge.close()
+
+                with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as gone_sock:
+                    gone_sock.bind(("127.0.0.1", 0))
+                    gone_port = gone_sock.getsockname()[1]
+                os.environ["WARPKM_URL"] = f"http://127.0.0.1:{gone_port}"
+                down_bridge = LiveMcpBridge(down_retry_s=60.0)
+                down_replies = [json.loads(stdio_handle_line(bridge_engine, json.dumps({"jsonrpc": "2.0", "id": i, "method": "tools/list"}), down_bridge) or "{}") for i in range(3)]
+                check("bridge: unreachable app is tried once, then remembered; standalone answers",
+                      down_bridge.connect_attempts == 1 and all(len(r.get("result", {}).get("tools", [])) == 10 for r in down_replies),
+                      (down_bridge.connect_attempts, down_replies))
+            finally:
+                for fake in fakes:
+                    fake.shutdown()
+                    fake.server_close()
+                if prev_url is None:
+                    os.environ.pop("WARPKM_URL", None)
+                else:
+                    os.environ["WARPKM_URL"] = prev_url
+            probe_long = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                     "params": {"name": "warp_probe_routes", "arguments": {"samples": 10, "timeout_ms": 2000}}})
+            check("bridge: read timeout covers a long probe, 30 s otherwise",
+                  bridge_read_timeout(probe_long) == BRIDGE_READ_TIMEOUT_MAX_S
+                  and bridge_read_timeout('{"jsonrpc":"2.0","id":1,"method":"ping"}') == BRIDGE_READ_TIMEOUT_S)
 
             udp_stop.set()
             udp_sock.close()

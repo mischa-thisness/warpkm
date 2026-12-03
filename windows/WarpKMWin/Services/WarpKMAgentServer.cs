@@ -2103,9 +2103,7 @@ public sealed class WarpKMAgentServer : IDisposable
         {
             Console.Error.WriteLine($"[warpkm-mcp] WARNING: WARPKM_URL {baseUrl} is plain HTTP; the token crosses the network in clear");
         }
-        // The token goes to the WARPKM_URL host only: never through a system or HTTP_PROXY proxy,
-        // and redirects are not followed.
-        using var http = new HttpClient(new HttpClientHandler { UseProxy = false, AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(12) };
+        using var bridge = new StdioLiveBridge(baseUrl, token);
         using var reader = new StreamReader(Console.OpenStandardInput(), Encoding.UTF8);
         using var writer = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)) { AutoFlush = true };
 
@@ -2115,24 +2113,14 @@ public sealed class WarpKMAgentServer : IDisposable
             string trimmed = line.Trim();
             if (string.IsNullOrEmpty(trimmed)) continue;
 
-            // Fast path: proxy to live embedded HTTP MCP server
-            try
+            // Fast path: proxy to the live embedded HTTP MCP server. Only an app that cannot be
+            // reached falls through to the standalone engine (StdioLiveBridge, COR-33).
+            var (answered, reply) = await bridge.TryProxyAsync(trimmed).ConfigureAwait(false);
+            if (answered)
             {
-                using var reqMsg = new HttpRequestMessage(HttpMethod.Post, $"{baseUrl}/mcp")
-                {
-                    Content = new StringContent(trimmed, Encoding.UTF8, "application/json")
-                };
-                if (!string.IsNullOrEmpty(token))
-                    reqMsg.Headers.TryAddWithoutValidation("Authorization", $"Bearer {token}");
-                using var respMsg = await http.SendAsync(reqMsg).ConfigureAwait(false);
-                string body = await respMsg.Content.ReadAsStringAsync().ConfigureAwait(false);
-                // The app answered, so the request is not re-run locally; a refusal (403 token,
-                // 503 kill switch, ...) reaches the client as a JSON-RPC error with its id.
-                string? reply = BridgeReply(trimmed, (int)respMsg.StatusCode, body);
                 if (reply != null) await writer.WriteLineAsync(reply).ConfigureAwait(false);
                 continue;
             }
-            catch { }
 
             // Standalone offline fallback (config + direct WKM1 UDP probes/clipboard)
             JsonObject? reqObj;
