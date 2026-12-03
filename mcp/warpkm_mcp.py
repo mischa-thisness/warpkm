@@ -1164,7 +1164,7 @@ def build_prompt_result(name: str) -> Optional[Dict[str, Any]]:
 # ---------------------------------------------------------------------------
 
 ROLE_HOST = 1
-TRANSPORT_TAG_LAN = 1
+TRANSPORT_TAG_LAN = 2  # peer/protocol.go TransportLAN
 CONTROL_HELLO_WAIT_S = 0.3
 CONTROL_ACK_WAIT_S = 0.5
 CONTROL_KEEPALIVE_S = 1.0
@@ -2969,7 +2969,7 @@ def run_self_test() -> int:
                             udp_sock.sendto(resp, addr)
                         elif dec and dec[0] == MSG_HELLO:
                             ack = wkm_encode_header(MSG_HELLO_ACK, 1, time.monotonic_ns(), 42)
-                            udp_sock.sendto(ack + struct.pack("<BBHHBBI", 0, 1, 100, 100, 3, HELLO_FLAG_ADVERTISED | HELLO_FLAG_ACCEPTS_CONTROL, 0), addr)
+                            udp_sock.sendto(ack + struct.pack("<BBHHBBI", 0, TRANSPORT_TAG_LAN, 100, 100, 3, HELLO_FLAG_ADVERTISED | HELLO_FLAG_ACCEPTS_CONTROL, 0), addr)
                         elif dec and dec[0] == MSG_ENTER and peer_state["ack"]:
                             udp_sock.sendto(wkm_encode_header(MSG_ENTER_ACK, 2, time.monotonic_ns(), 42) + struct.pack("<I", dec[1]), addr)
                     except socket.timeout:
