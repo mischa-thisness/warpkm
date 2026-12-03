@@ -199,6 +199,8 @@ if [ "$WITH_PEERS" -eq 1 ]; then
     exit 1
   fi
   echo "==> Building cross-platform Go peer agents (Windows amd64, Linux amd64 & Android arm64 UHID)..."
+  # GUI subsystem (no console window for the daemon); -mcp-config attaches to the calling
+  # console to print, and -mcp-stdio uses the pipes the MCP client gives it.
   spawn "Go peer (windows/amd64)" build_peer windows amd64 "${BUILD_OUT}/warpkm-win.exe" "-s -w -H=windowsgui"
   spawn "Go peer (linux/amd64)"   build_peer linux   amd64 "${BUILD_OUT}/warpkm-linux"   "-s -w"
   spawn "Go peer (android/arm64)" build_peer linux   arm64 "${BUILD_OUT}/warpkm-android" "-s -w" -tags android_uhid

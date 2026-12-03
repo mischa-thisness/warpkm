@@ -1400,6 +1400,7 @@ func main() {
 	}
 
 	if *mcpConfigFlag != "" {
+		attachParentConsole()
 		printMcpClientConfig(*mcpConfigFlag)
 		return
 	}

@@ -97,7 +97,7 @@ For **VS Code** (`.vscode/mcp.json`), use:
   ```json
   { "mcpServers": { "warpkm": { "command": "/usr/local/bin/warpkm-peer", "args": ["-mcp-stdio"] } } }
   ```
-- **CLI Config Generators:** Run `python3 mcp/warpkm_mcp.py --print-config [http|stdio|claude|cursor|antigravity|codex|vscode]`, `WarpKMWin.exe --mcp-config http`, `warpkm mcp-config http`, or `warpkm-peer -mcp-config http`.
+- **CLI Config Generators:** Run `python3 mcp/warpkm_mcp.py --print-config [http|stdio|claude|cursor|antigravity|codex|vscode]`, `WarpKMWin.exe --mcp-config http`, `warpkm mcp-config http`, or `warpkm-peer -mcp-config http` (the GUI-subsystem `warpkm-win.exe` that `macos/build.sh --with-peers` links attaches to the console it was started from to print; in cmd the text can land after the next prompt, and `> file` redirection works too).
 
 ### MCP Tools, Resources & Prompts
 
