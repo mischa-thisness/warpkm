@@ -337,17 +337,17 @@ var (
 	boundsRefreshing    bool
 )
 
-// getScreenBounds returns the cached bounds and never blocks on a process spawn. It is
-// called from the per-packet input path (MOUSE_REL at hundreds of Hz), so at most one
-// refresh may run at a time, and the next attempt is scheduled before the spawn: a
-// successful refresh pulls it in to boundsRefreshInterval, a failed one leaves the
-// boundsRetryBackoff in place, so a broken `wm` cannot cause a spawn per packet.
 // edgeDisplaySize is the whole screen: an Android device has one display.
 func edgeDisplaySize(edge uint8) (int32, int32) {
 	b := getScreenBounds()
 	return b.W, b.H
 }
 
+// getScreenBounds returns the cached bounds and never blocks on a process spawn. It is
+// called from the per-packet input path (MOUSE_REL at hundreds of Hz), so at most one
+// refresh may run at a time, and the next attempt is scheduled before the spawn: a
+// successful refresh pulls it in to boundsRefreshInterval, a failed one leaves the
+// boundsRetryBackoff in place, so a broken `wm` cannot cause a spawn per packet.
 func getScreenBounds() ScreenBounds {
 	boundsMu.Lock()
 	b := cachedBounds
