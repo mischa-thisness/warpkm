@@ -1989,9 +1989,59 @@ def proxy_to_live_mcp(raw_line: str) -> Optional[Tuple[int, str]]:
 # Embedded Streamable HTTP + REST API v1 + OpenAPI 3.1 + SSE Server (--http)
 # ---------------------------------------------------------------------------
 
+# Connection limits (spec/mcp.md section 2 rule 9): at most HTTP_MAX_CONNECTIONS sockets open,
+# event streams included; a request has HTTP_REQUEST_DEADLINE_S in total to arrive, every socket
+# read or write HTTP_IO_TIMEOUT_S, and an event-stream write SSE_WRITE_TIMEOUT_S.
+HTTP_MAX_CONNECTIONS = 48
+HTTP_REQUEST_DEADLINE_S = 10.0
+HTTP_IO_TIMEOUT_S = 10.0
+SSE_WRITE_TIMEOUT_S = 2.0
+_TOO_MANY_CONNECTIONS_BODY = b'{"ok":false,"error":"too_many_connections"}'
+TOO_MANY_CONNECTIONS_RESPONSE = (
+    b"HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nCache-Control: no-store\r\n"
+    b"Retry-After: 1\r\nContent-Length: " + str(len(_TOO_MANY_CONNECTIONS_BODY)).encode("ascii")
+    + b"\r\nConnection: close\r\n\r\n" + _TOO_MANY_CONNECTIONS_BODY
+)
+
+
 class _ThreadingHTTPServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
     daemon_threads = True
     allow_reuse_address = True
+    max_connections = HTTP_MAX_CONNECTIONS
+    request_deadline_s = HTTP_REQUEST_DEADLINE_S
+    io_timeout_s = HTTP_IO_TIMEOUT_S
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        self._conn_slots = threading.BoundedSemaphore(self.max_connections)
+        super().__init__(*args, **kwargs)
+
+    def process_request(self, request: Any, client_address: Any) -> None:
+        # Over the limit: answer at once on the accept thread instead of starting a thread.
+        if not self._conn_slots.acquire(blocking=False):
+            try:
+                request.settimeout(1.0)
+                request.sendall(TOO_MANY_CONNECTIONS_RESPONSE)
+            except OSError:
+                pass
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self._conn_slots.release()
+            raise
+
+    def process_request_thread(self, request: Any, client_address: Any) -> None:
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._conn_slots.release()
+
+    def handle_error(self, request: Any, client_address: Any) -> None:
+        # A client cut off at a deadline, or one that went away, is not a server error.
+        if isinstance(sys.exc_info()[1], OSError):
+            return
+        super().handle_error(request, client_address)
 
 
 def make_http_handler(engine: WarpKMStandaloneEngine):
@@ -1999,6 +2049,26 @@ def make_http_handler(engine: WarpKMStandaloneEngine):
 
     class WarpKMHTTPHandler(http.server.BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
+
+        def setup(self) -> None:
+            # self.timeout bounds each socket read and write; the deadline timer bounds the whole
+            # request, so a client that trickles bytes cannot hold a thread past it.
+            self.timeout = getattr(self.server, "io_timeout_s", HTTP_IO_TIMEOUT_S)
+            super().setup()
+            self._deadline = threading.Timer(getattr(self.server, "request_deadline_s", HTTP_REQUEST_DEADLINE_S), self._abort_slow_request)
+            self._deadline.daemon = True
+            self._deadline.start()
+
+        def _abort_slow_request(self) -> None:
+            with contextlib.suppress(OSError):
+                self.connection.shutdown(socket.SHUT_RDWR)
+
+        def _request_received(self) -> None:
+            self._deadline.cancel()
+
+        def finish(self) -> None:
+            self._deadline.cancel()
+            super().finish()
 
         def log_message(self, fmt: str, *args: Any) -> None:
             pass
@@ -2059,6 +2129,7 @@ def make_http_handler(engine: WarpKMStandaloneEngine):
             self.do_GET()
 
         def do_DELETE(self) -> None:
+            self._request_received()
             cfg = self._check_security()
             if cfg is None:
                 return
@@ -2073,6 +2144,7 @@ def make_http_handler(engine: WarpKMStandaloneEngine):
             self._send_json(404, {"ok": False, "error": "not_found"})
 
         def do_GET(self) -> None:
+            self._request_received()
             cfg = self._check_security()
             if cfg is None:
                 return
@@ -2123,6 +2195,8 @@ def make_http_handler(engine: WarpKMStandaloneEngine):
                 self.send_header("X-Accel-Buffering", "no")
                 self.end_headers()
                 try:
+                    # A subscriber that stops reading is dropped once a write stalls this long.
+                    self.connection.settimeout(SSE_WRITE_TIMEOUT_S)
                     init_json = json.dumps(engine.build_status(), separators=(",", ":"))
                     self.wfile.write(f"event: status\ndata: {init_json}\n\n".encode("utf-8"))
                     self.wfile.flush()
@@ -2149,6 +2223,7 @@ def make_http_handler(engine: WarpKMStandaloneEngine):
                 return
             cl = max(0, min(262144, int(self.headers.get("Content-Length") or "0")))
             raw_body = self.rfile.read(cl) if cl > 0 else b""
+            self._request_received()
             route = self._route_key()
 
             if route == "mcp":
@@ -2760,6 +2835,49 @@ def run_self_test() -> int:
             })
             st, _, err_off = http_call("GET", "/api/v1/status")
             check("agent_mcp_enabled=false kill switch -> 503", st == 503 and err_off.get("error") == "agent_mcp_disabled", (st, err_off))
+
+            # 9. Connection limits (SEC-22): a client that never finishes its request is cut off at the
+            # deadline, and a connection over the cap is answered 503 at once (small limits, own server).
+            class _TinyServer(_ThreadingHTTPServer):
+                max_connections = 1
+                request_deadline_s = 0.5
+
+            tiny = _TinyServer(("127.0.0.1", 0), make_http_handler(WarpKMStandaloneEngine(port=0)))
+            threading.Thread(target=tiny.serve_forever, daemon=True).start()
+            try:
+                slow = socket.create_connection(tiny.server_address, timeout=5.0)
+                slow.sendall(b"GET /api/v1/status HTTP/1.1\r\nHost: 127.0.0.1\r\n")  # headers never end
+                time.sleep(0.1)
+                with socket.create_connection(tiny.server_address, timeout=5.0) as extra:
+                    busy = extra.recv(4096)
+                check("connection over the cap -> 503 too_many_connections",
+                      busy.startswith(b"HTTP/1.1 503 ") and b"too_many_connections" in busy, busy[:80])
+                t0 = time.monotonic()
+                try:
+                    cut = slow.recv(4096)
+                except OSError:
+                    cut = b""
+                slow.close()
+                check("incomplete request is closed at the request deadline",
+                      cut == b"" and time.monotonic() - t0 < 4.0, (cut[:80], time.monotonic() - t0))
+                # The slot is released when the handler thread ends, just after the close.
+                deadline = time.monotonic() + 3.0
+                reply = b""
+                while time.monotonic() < deadline:
+                    try:
+                        with socket.create_connection(tiny.server_address, timeout=2.0) as again:
+                            again.sendall(b"GET /.well-known/agent.json HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+                            reply = again.recv(64)
+                    except OSError:
+                        reply = b""  # refused while still full: the unread request can reset the socket
+                    if reply.startswith(b"HTTP/1.") and not reply.startswith(b"HTTP/1.1 503 "):
+                        break
+                    time.sleep(0.05)
+                check("slot is freed after the slow client is cut off",
+                      reply.startswith(b"HTTP/1.") and not reply.startswith(b"HTTP/1.1 503 "), reply)
+            finally:
+                tiny.shutdown()
+                tiny.server_close()
 
             udp_stop.set()
             udp_sock.close()
