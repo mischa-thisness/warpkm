@@ -100,6 +100,7 @@ const (
 	WM_QUIT        = 0x0012
 	LLMHF_INJECTED = 0x00000001
 	LLKHF_INJECTED = 0x00000010
+	LLKHF_EXTENDED = 0x00000001
 )
 
 type POINT struct {
@@ -608,7 +609,9 @@ var (
 
 // winVKToHID maps a virtual-key code to its HID usage. It is built once, before the first hook
 // thread starts, and only read afterwards: rebuilding it on a second startHostCapture while the
-// hooks read it was a concurrent map write.
+// hooks read it was a concurrent map write. Where several HID usages share a VK (VK_RETURN is
+// both Return and KP Enter) the non-extended key wins, so the result does not depend on map
+// iteration order; hookKeyToHID tells the extended twin apart by LLKHF_EXTENDED.
 var (
 	winVKToHIDOnce sync.Once
 	winVKToHID     map[uint32]uint16
@@ -618,10 +621,18 @@ func initWinVKToHID() {
 	winVKToHIDOnce.Do(func() {
 		m := make(map[uint32]uint16, len(hidToWinKey)+3)
 		for hid, spec := range hidToWinKey {
-			if spec.vk != 0 {
-				if _, exists := m[uint32(spec.vk)]; !exists {
-					m[uint32(spec.vk)] = hid
-				}
+			if spec.vk == 0 {
+				continue
+			}
+			vk := uint32(spec.vk)
+			prev, exists := m[vk]
+			if !exists {
+				m[vk] = hid
+				continue
+			}
+			prevExt := hidToWinKey[prev].ext
+			if (prevExt && !spec.ext) || (prevExt == spec.ext && hid < prev) {
+				m[vk] = hid
 			}
 		}
 		// Standard VK overrides
@@ -630,6 +641,38 @@ func initWinVKToHID() {
 		m[0x12] = 0xE2 // VK_MENU
 		winVKToHID = m
 	})
+}
+
+// hookKeyToHID maps a WH_KEYBOARD_LL event to its HID usage. VK_RETURN, VK_CONTROL and VK_MENU
+// are told apart by LLKHF_EXTENDED and VK_SHIFT by its scan code, as the C# host's
+// WkmProto.TryWinToHid does: the main Return key is 0x28 and only the extended one KP Enter.
+func hookKeyToHID(vk, scan, flags uint32) (uint16, bool) {
+	ext := flags&LLKHF_EXTENDED != 0
+	switch vk {
+	case 0x0D: // VK_RETURN
+		if ext {
+			return 0x58, true
+		}
+		return 0x28, true
+	case 0x10: // VK_SHIFT
+		if scan == 0x36 {
+			return 0xE5, true
+		}
+		return 0xE1, true
+	case 0x11: // VK_CONTROL
+		if ext {
+			return 0xE4, true
+		}
+		return 0xE0, true
+	case 0x12: // VK_MENU
+		if ext {
+			return 0xE6, true
+		}
+		return 0xE2, true
+	}
+	initWinVKToHID()
+	hid, ok := winVKToHID[vk]
+	return hid, ok
 }
 
 func startHostCapture(edge uint8, cb hostEventHandler) {
@@ -783,7 +826,7 @@ func startHostCapture(edge uint8, cb hostEventHandler) {
 						return 1
 					}
 					if capturing {
-						if hid, ok := winVKToHID[info.VkCode]; ok && hcb.onKey != nil {
+						if hid, ok := hookKeyToHID(info.VkCode, info.ScanCode, info.Flags); ok && hcb.onKey != nil {
 							hcb.onKey(hid, down)
 						}
 						return 1
