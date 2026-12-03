@@ -128,8 +128,15 @@ public sealed class WarpViewModel : INotifyPropertyChanged, IDisposable
         _cfg.MacPortal ??= EdgePortal.DefaultMac;
         _cfg.PixelPortal ??= EdgePortal.DefaultPixel;
         _isElevated = SystemHelpers.IsElevated();
-        if (SystemHelpers.ElevationLocationProblem() is string elevationProblem) SystemHelpers.Log($"[startup] {elevationProblem}");
         _startAtLogin = SystemHelpers.IsScheduledTaskInstalled();
+        if (SystemHelpers.ElevationLocationProblem() is string elevationProblem)
+        {
+            SystemHelpers.Log($"[startup] {elevationProblem}");
+            // A WarpKM-Peer task registered by an older build (RunLevel Highest) keeps starting this
+            // user-writable copy elevated at every logon. Re-register it without elevation (SEC-9).
+            if (startEngine && _startAtLogin && SystemHelpers.SetStartAtLogin(true))
+                SystemHelpers.Log("[startup] WarpKM-Peer re-registered to run without elevation");
+        }
 
         Udp = new UdpEngine();
         Input = new Win32InputController(Udp);
