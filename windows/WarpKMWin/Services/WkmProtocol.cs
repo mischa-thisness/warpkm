@@ -429,6 +429,37 @@ public static class MonitorMetricsHelper
         return (union, list);
     }
 
+    /// <summary>Work area (the monitor minus taskbar and app bars) of the monitor nearest a point.</summary>
+    public static (int Left, int Top, int Right, int Bottom)? WorkAreaNear(int x, int y)
+    {
+        try
+        {
+            IntPtr mon = MonitorFromPoint(new POINT { X = x, Y = y }, MONITOR_DEFAULTTONEAREST);
+            var mi = new MONITORINFOEXW { cbSize = (uint)Marshal.SizeOf<MONITORINFOEXW>() };
+            if (mon != IntPtr.Zero && GetMonitorInfoW(mon, ref mi)
+                && mi.rcWork.Right > mi.rcWork.Left && mi.rcWork.Bottom > mi.rcWork.Top)
+            {
+                return (mi.rcWork.Left, mi.rcWork.Top, mi.rcWork.Right, mi.rcWork.Bottom);
+            }
+        }
+        catch { }
+        return null;
+    }
+
+    /// <summary>
+    /// Where host capture parks the local cursor (COR-40): <paramref name="inset"/> pixels inside the
+    /// bottom-right corner of a work area. Inside the work area it is off any visible taskbar, and
+    /// the inset keeps it off the edge strip that reveals an auto-hidden taskbar and off the
+    /// Show-desktop corner, while the arrow, which extends down-right from its hotspot, stays
+    /// mostly off-screen.
+    /// </summary>
+    public static (int X, int Y) CursorParkPoint(int left, int top, int right, int bottom, int inset)
+    {
+        int x = Math.Max(left, Math.Min(right - 1, right - 1 - inset));
+        int y = Math.Max(top, Math.Min(bottom - 1, bottom - 1 - inset));
+        return (x, y);
+    }
+
     private static (double Wmm, double Hmm) ResolvePhysicalMm(
         string displayDeviceName,
         int pxW,
@@ -511,6 +542,7 @@ public static class MonitorMetricsHelper
     }
 
     private const uint MONITORINFOF_PRIMARY = 0x00000001;
+    private const uint MONITOR_DEFAULTTONEAREST = 0x00000002;
     private const int SM_XVIRTUALSCREEN = 76;
     private const int SM_YVIRTUALSCREEN = 77;
     private const int SM_CXVIRTUALSCREEN = 78;
@@ -520,6 +552,9 @@ public static class MonitorMetricsHelper
 
     [StructLayout(LayoutKind.Sequential)]
     private struct RECT { public int Left, Top, Right, Bottom; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct POINT { public int X, Y; }
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     private struct MONITORINFOEXW
@@ -552,6 +587,9 @@ public static class MonitorMetricsHelper
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern bool GetMonitorInfoW(IntPtr hMonitor, ref MONITORINFOEXW lpmi);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr MonitorFromPoint(POINT pt, uint dwFlags);
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern bool EnumDisplayDevicesW(string? lpDevice, uint iDevNum, ref DISPLAY_DEVICEW lpDisplayDevice, uint dwFlags);

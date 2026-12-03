@@ -109,6 +109,12 @@ public sealed class Win32InputController : IDisposable
     private LowLevelProc? _kbdProcDelegate;
     private WndProcDelegate? _rawWndProcDelegate;
     private IntPtr _rawHwnd;
+    // Tiny invisible topmost window placed under the parked cursor while capturing; it answers
+    // WM_SETCURSOR with no cursor so the parked pointer is hidden (COR-40). Hook thread only.
+    private IntPtr _cloakHwnd;
+    private WndProcDelegate? _cloakWndProcDelegate;
+    private int _cloakX;
+    private int _cloakY;
     private volatile bool _rawInputRegistered;
     private volatile bool _controllingRemoteVolatile;
     private volatile bool _canHostVolatile = true;
@@ -504,6 +510,7 @@ public sealed class Win32InputController : IDisposable
 
         if (wasCtrl)
         {
+            HideCursorCloak();
             _udp.SendReleaseAll(wasTarget);
             if (restorePoint.HasValue)
             {
@@ -602,11 +609,17 @@ public sealed class Win32InputController : IDisposable
     private void EnterRemote(RemoteTarget target, CrossingEdge edge, ushort normPos)
     {
         var main = MainDisplayMetrics();
-        var outerRight = OuterDisplayMetrics(CrossingEdge.Right);
-        // When Win32 Raw Input is active, park local cursor at far outer bottom-right corner pixel
-        // so it vanishes cleanly even on multi-monitor setups without sitting on an inner seam.
-        int parkX = _rawInputRegistered ? (outerRight.MaxX - 1) : (int)main.MidX;
-        int parkY = _rawInputRegistered ? (outerRight.MaxY - 1) : (int)main.MidY;
+        int parkX = (int)main.MidX;
+        int parkY = (int)main.MidY;
+        if (_rawInputRegistered)
+        {
+            // Raw Input supplies the deltas, so the cursor can sit near a corner where its arrow is
+            // mostly off-screen. Use the primary work area, a few pixels in: the exact corner pixel
+            // raises an auto-hidden taskbar and can trigger Show-desktop peek (COR-40).
+            var work = MonitorMetricsHelper.WorkAreaNear(parkX, parkY)
+                ?? (main.MinX, main.MinY, main.MaxX, main.MaxY);
+            (parkX, parkY) = MonitorMetricsHelper.CursorParkPoint(work.Item1, work.Item2, work.Item3, work.Item4, CursorParkInset);
+        }
         bool syncClip;
         bool needAck = _udp.PeerAcksEnter(target);
         ulong generation;
@@ -644,6 +657,7 @@ public sealed class Win32InputController : IDisposable
         }
 
         SetHighResTimer(true);
+        ShowCursorCloak(parkX, parkY);
         // Immediately re-arm our LL hooks to the head of Windows' LIFO hook chain so apps that
         // re-armed their own hooks on prior foreground switches (e.g. Windows Hex) cannot steal keys.
         RequestHostHookRearm();
@@ -658,6 +672,81 @@ public sealed class Win32InputController : IDisposable
 
         if (syncClip) PushLocalClipboardAsync(target);
         ControllingRemoteChanged?.Invoke(true, target);
+    }
+
+    private void ShowCursorCloak(int x, int y)
+    {
+        uint tid;
+        lock (_lock)
+        {
+            tid = _hookThreadId;
+            _cloakX = x;
+            _cloakY = y;
+        }
+        if (tid != 0) PostThreadMessageW(tid, WM_WARPKM_CURSOR_CLOAK, (IntPtr)1, IntPtr.Zero);
+    }
+
+    private void HideCursorCloak()
+    {
+        uint tid;
+        lock (_lock) tid = _hookThreadId;
+        if (tid != 0) PostThreadMessageW(tid, WM_WARPKM_CURSOR_CLOAK, IntPtr.Zero, IntPtr.Zero);
+    }
+
+    /// <summary>Hook thread: creates the cursor cloak window (hidden until capture starts).</summary>
+    private bool CreateCursorCloak(IntPtr hInst)
+    {
+        _cloakWndProcDelegate = CursorCloakWndProc;
+        var wc = new WNDCLASSEXW
+        {
+            cbSize = (uint)Marshal.SizeOf<WNDCLASSEXW>(),
+            lpfnWndProc = Marshal.GetFunctionPointerForDelegate(_cloakWndProcDelegate),
+            hInstance = hInst,
+            lpszClassName = CloakClassName
+        };
+        if (RegisterClassExW(ref wc) == 0) return false;
+        _cloakHwnd = CreateWindowExW(
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED,
+            CloakClassName, "", WS_POPUP, 0, 0, CloakSize, CloakSize, IntPtr.Zero, IntPtr.Zero, hInst, IntPtr.Zero);
+        if (_cloakHwnd == IntPtr.Zero)
+        {
+            UnregisterClassW(CloakClassName, hInst);
+            return false;
+        }
+        // Alpha 1/255: invisible, but unlike alpha 0 it still receives hit tests and WM_SETCURSOR.
+        SetLayeredWindowAttributes(_cloakHwnd, 0, 1, LWA_ALPHA);
+        return true;
+    }
+
+    /// <summary>Hook thread: shows the cloak under (x, y) or hides it.</summary>
+    private void ApplyCursorCloak(bool show)
+    {
+        if (_cloakHwnd == IntPtr.Zero) return;
+        if (show && _controllingRemoteVolatile)
+        {
+            int x, y;
+            lock (_lock) { x = _cloakX; y = _cloakY; }
+            SetWindowPos(_cloakHwnd, HWND_TOPMOST, x - CloakSize / 2, y - CloakSize / 2, CloakSize, CloakSize,
+                SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        }
+        else
+        {
+            SetWindowPos(_cloakHwnd, IntPtr.Zero, 0, 0, 0, 0,
+                SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_HIDEWINDOW);
+        }
+    }
+
+    private IntPtr CursorCloakWndProc(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam)
+    {
+        switch (msg)
+        {
+            case WM_SETCURSOR:
+                SetCursor(IntPtr.Zero);
+                return (IntPtr)1;
+            case WM_MOUSEACTIVATE:
+                return (IntPtr)MA_NOACTIVATE;
+        }
+        return DefWindowProcW(hwnd, msg, wParam, lParam);
     }
 
     private void RequestHostHookRearm()
@@ -863,12 +952,21 @@ public sealed class Win32InputController : IDisposable
             _rawInputRegistered = false;
         }
 
+        bool cloakCreated = false;
+        try { cloakCreated = CreateCursorCloak(hInst); }
+        catch (Exception ex) { SystemHelpers.Log($"[host] cursor cloak init warning: {ex.Message}"); }
+
         IntPtr hMouse = SetWindowsHookExW(WH_MOUSE_LL, _mouseProcDelegate, IntPtr.Zero, 0);
         IntPtr hKbd = SetWindowsHookExW(WH_KEYBOARD_LL, _kbdProcDelegate, IntPtr.Zero, 0);
         SystemHelpers.Log($"[host] Win32 LL hooks installed (mouse={hMouse != IntPtr.Zero} kbd={hKbd != IntPtr.Zero} rawInput={_rawInputRegistered})");
 
         while (GetMessageW(out MSG msg, IntPtr.Zero, 0, 0) > 0)
         {
+            if (msg.hwnd == IntPtr.Zero && msg.message == WM_WARPKM_CURSOR_CLOAK)
+            {
+                ApplyCursorCloak(msg.wParam != IntPtr.Zero);
+                continue;
+            }
             if (msg.hwnd == IntPtr.Zero && msg.message == WM_WARPKM_REARM_HOOKS)
             {
                 if (_controllingRemoteVolatile)
@@ -916,6 +1014,12 @@ public sealed class Win32InputController : IDisposable
             _rawHwnd = IntPtr.Zero;
         }
         if (classRegistered) UnregisterClassW(rawClassName, hInst);
+        if (cloakCreated)
+        {
+            DestroyWindow(_cloakHwnd);
+            _cloakHwnd = IntPtr.Zero;
+            UnregisterClassW(CloakClassName, hInst);
+        }
 
         lock (_lock)
         {
@@ -2194,6 +2298,27 @@ public sealed class Win32InputController : IDisposable
     private const uint WM_SYSKEYDOWN = 0x0104;
     private const uint WM_QUIT = 0x0012;
     private const uint WM_WARPKM_REARM_HOOKS = 0x8001; // WM_APP + 1
+    private const uint WM_WARPKM_CURSOR_CLOAK = 0x8002; // WM_APP + 2, wParam 1 = show, 0 = hide
+    private const uint WM_SETCURSOR = 0x0020;
+    private const uint WM_MOUSEACTIVATE = 0x0021;
+    private const int MA_NOACTIVATE = 3;
+    private const uint WS_POPUP = 0x80000000;
+    private const uint WS_EX_TOPMOST = 0x00000008;
+    private const uint WS_EX_TOOLWINDOW = 0x00000080;
+    private const uint WS_EX_LAYERED = 0x00080000;
+    private const uint WS_EX_NOACTIVATE = 0x08000000;
+    private const uint LWA_ALPHA = 0x00000002;
+    private const uint SWP_NOSIZE = 0x0001;
+    private const uint SWP_NOMOVE = 0x0002;
+    private const uint SWP_NOZORDER = 0x0004;
+    private const uint SWP_NOACTIVATE = 0x0010;
+    private const uint SWP_SHOWWINDOW = 0x0040;
+    private const uint SWP_HIDEWINDOW = 0x0080;
+    private static readonly IntPtr HWND_TOPMOST = new(-1);
+    private const string CloakClassName = "WarpKM_CursorCloak_v1";
+    private const int CloakSize = 64;
+    // Pixels between the parked cursor and the work area's right and bottom edges (COR-40).
+    private const int CursorParkInset = 6;
     private const uint LLMHF_INJECTED = 0x00000001;
     private const uint LLKHF_EXTENDED = 0x00000001;
     private const uint LLKHF_INJECTED = 0x00000010;
@@ -2339,6 +2464,15 @@ public sealed class Win32InputController : IDisposable
 
     [DllImport("user32.dll")]
     private static extern bool SetCursorPos(int X, int Y);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr SetCursor(IntPtr hCursor);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool SetLayeredWindowAttributes(IntPtr hwnd, uint crKey, byte bAlpha, uint dwFlags);
 
     [DllImport("user32.dll")]
     private static extern short GetAsyncKeyState(int vKey);
