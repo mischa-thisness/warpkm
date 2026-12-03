@@ -71,13 +71,18 @@ function Initialize-DataDirectory {
     $acl.SetOwner((New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-544')))
     Set-Acl -LiteralPath $dataDir -AclObject $acl
 
-    foreach ($path in @($logPath, $statePath)) {
-        if (-not (Test-Path -LiteralPath $path)) { continue }
-        $file = Get-Item -LiteralPath $path -Force
-        $ownerSid = (Get-Acl -LiteralPath $path).GetOwner([System.Security.Principal.SecurityIdentifier]).Value
-        if (($file.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -or ($trustedOwnerSids -notcontains $ownerSid)) {
-            Remove-Item -LiteralPath $path -Force
+    # Enumerate the directory rather than Test-Path each name: Test-Path follows links and reports a
+    # dangling symlink as absent, which would let Add-Content create the link's target as admin.
+    $names = @((Split-Path -Leaf $logPath), (Split-Path -Leaf $statePath))
+    foreach ($file in @(Get-ChildItem -LiteralPath $dataDir -Force | Where-Object { $names -contains $_.Name })) {
+        if ($file.Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
+            # Delete the link itself, never what it points to.
+            if ($file.PSIsContainer) { [System.IO.Directory]::Delete($file.FullName) } else { [System.IO.File]::Delete($file.FullName) }
+            continue
         }
+        if ($file.PSIsContainer) { throw "$($file.FullName) is a directory; remove it and run again." }
+        $ownerSid = (Get-Acl -LiteralPath $file.FullName).GetOwner([System.Security.Principal.SecurityIdentifier]).Value
+        if ($trustedOwnerSids -notcontains $ownerSid) { [System.IO.File]::Delete($file.FullName) }
     }
 }
 
@@ -94,9 +99,17 @@ function Get-NetworkCidr([string]$ip, [int]$prefix) {
 
 function Find-P2PAdapter {
     if ($InterfaceAlias) {
-        $nic = Get-NetAdapter -Name $InterfaceAlias -ErrorAction SilentlyContinue
-        if (-not $nic) { throw "No network adapter named '$InterfaceAlias'." }
-        return $nic
+        # Get-NetAdapter -Name takes wildcards: 'Ethernet*' or '*' would select dock and LAN NICs too.
+        # Accept only a literal name that matches exactly one adapter.
+        if ([System.Management.Automation.WildcardPattern]::ContainsWildcardCharacters($InterfaceAlias)) {
+            throw "InterfaceAlias '$InterfaceAlias' contains wildcard characters; give the exact adapter name."
+        }
+        $nic = @(Get-NetAdapter -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq $InterfaceAlias })
+        if ($nic.Count -ne 1) { throw "Expected exactly one network adapter named '$InterfaceAlias', found $($nic.Count)." }
+        if ($nic[0].InterfaceDescription -notmatch $P2PDescriptionPattern) {
+            Write-Log "WARNING: '$InterfaceAlias' ($($nic[0].InterfaceDescription)) is not a USB4/Thunderbolt P2P adapter; configuring it because -InterfaceAlias names it."
+        }
+        return $nic[0]
     }
     $found = @(Get-NetAdapter | Where-Object { $_.InterfaceDescription -match $P2PDescriptionPattern } | Sort-Object ifIndex)
     if ($found.Count -eq 0) { return $null }
