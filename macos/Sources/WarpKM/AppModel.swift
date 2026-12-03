@@ -705,7 +705,11 @@ final class AppModel: ObservableObject {
 
             let proc = Process()
             proc.executableURL = URL(fileURLWithPath: "/bin/zsh")
-            proc.arguments = ["-lc", script]
+            // -f (no startup files) rather than a login shell: zsh would otherwise run the user-writable
+            // ~/.zshenv, ~/.zprofile and ~/.zlogin as a child of WarpKM, which macOS attributes to
+            // WarpKM's Accessibility grant, bypassing the hardened runtime (SEC-17). adb is found by
+            // its absolute candidate paths above or on the inherited PATH.
+            proc.arguments = ["-f", "-c", script]
             var env = ProcessInfo.processInfo.environment
             env["PEERS_ARG"] = peersArg
             env["ANDROID_SERIAL"] = androidSerial
