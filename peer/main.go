@@ -237,6 +237,18 @@ func edgeEntryPoint(b ScreenBounds, edge uint8, norm uint16, inset int32) (int32
 	}
 }
 
+// mouseSeqResyncGap is how far back a MOUSE_REL sequence number may jump before it is taken as
+// a sender that restarted its counter rather than a late datagram.
+const mouseSeqResyncGap = 10000
+
+// mouseSeqStale reports whether a MOUSE_REL numbered seq is a duplicate of, or older than, the
+// last one injected (last), so it must be dropped. Comparison is modulo 2^32, so the counter
+// may wrap; a jump back of mouseSeqResyncGap or more resynchronises instead of stalling.
+func mouseSeqStale(last, seq uint32) bool {
+	d := int32(seq - last)
+	return d <= 0 && d > -mouseSeqResyncGap
+}
+
 func (a *Agent) nextSeq() uint32 {
 	return a.seq.Add(1)
 }
@@ -718,12 +730,9 @@ func (a *Agent) handlePacket(raw []byte, src *net.UDPAddr) {
 			a.mu.Unlock()
 			return
 		}
-		if a.hasMouseSeq {
-			deltaSeq := int32(h.Seq - a.lastMouseSeq)
-			if deltaSeq <= 0 && deltaSeq > -10000 {
-				a.mu.Unlock()
-				return
-			}
+		if a.hasMouseSeq && mouseSeqStale(a.lastMouseSeq, h.Seq) {
+			a.mu.Unlock()
+			return
 		}
 		a.lastMouseSeq = h.Seq
 		a.hasMouseSeq = true

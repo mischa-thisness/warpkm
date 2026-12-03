@@ -69,11 +69,9 @@ func TestPacketSizesMatchWireSpec(t *testing.T) {
 	}
 }
 
+// COR-31: tests the filter handlePacket uses (mouseSeqStale), not a copy of it.
 func TestMonotonicMouseSeqFilter(t *testing.T) {
-	shouldDrop := func(last, incoming uint32) bool {
-		diff := int32(incoming - last)
-		return diff <= 0 && diff > -10000
-	}
+	shouldDrop := mouseSeqStale
 
 	if shouldDrop(100, 101) {
 		t.Fatal("next sequence should be accepted")
@@ -92,6 +90,9 @@ func TestMonotonicMouseSeqFilter(t *testing.T) {
 	}
 	if shouldDrop(50000, 1) {
 		t.Fatal("large backwards reset (>10000) should resync and be accepted")
+	}
+	if !shouldDrop(50000, 50000-mouseSeqResyncGap+1) || shouldDrop(50000, 50000-mouseSeqResyncGap) {
+		t.Fatal("resync boundary moved")
 	}
 }
 

@@ -269,3 +269,36 @@ func TestMouseRelFromForeignSessionDropped(t *testing.T) {
 		t.Fatalf("MOUSE_REL from the controlling session injected %d moves, want 1", n)
 	}
 }
+
+// COR-31: the MOUSE_REL sequence filter inside handlePacket drops duplicates and late datagrams,
+// accepts the counter wrapping past 2^32 and resynchronises after a large jump back.
+func TestHandlePacketMouseSeqFilter(t *testing.T) {
+	a, fp := newTestClient(t)
+	a.handlePacket(handoffEnter(1, 0xA1), testHost)
+	backdateEntry(a)
+
+	steps := []struct {
+		seq    uint32
+		inject bool
+		why    string
+	}{
+		{^uint32(0) - 1, true, "first MOUSE_REL after ENTER"},
+		{^uint32(0) - 1, false, "duplicate"},
+		{^uint32(0) - 3, false, "late (older) datagram"},
+		{^uint32(0), true, "next"},
+		{0, true, "wraparound to 0"},
+		{^uint32(0), false, "late datagram from before the wrap"},
+		{2, true, "gap forward"},
+		{^uint32(0) - mouseSeqResyncGap + 3, true, "jump back of mouseSeqResyncGap from 2: resync"},
+	}
+	want := 0
+	for _, st := range steps {
+		a.handlePacket(mouseRelPacket(st.seq, 0xA1, 1, 0), testHost)
+		if st.inject {
+			want++
+		}
+		if got := len(fp.snapshot().rel); got != want {
+			t.Fatalf("seq %d (%s): %d moves injected, want %d", st.seq, st.why, got, want)
+		}
+	}
+}
