@@ -83,6 +83,15 @@ and start it. Both keys are required; while either is empty or malformed the app
   it again in the command that starts it. Compute it with `shasum -a 256 dist/warpkm-android` (macOS,
   printed by `macos/build.sh --with-peers` too) or `Get-FileHash -Algorithm SHA256 dist\warpkm-android`
   (Windows), and update it whenever you rebuild the Android peer.
+- `AndroidClipboardBridge` (default `false`). Android has no shell command that sets the clipboard, so
+  the daemon can only write synced clipboard text through the `set_clipboard` method of the
+  `content://com.droidrun.portal/` provider of the third-party Mobilerun/Droidrun Portal app. With the
+  bridge on, every clipboard item synced to the phone (copied passwords included) goes to that app.
+  When it is `true` the apps start the daemon with `WARPKM_ANDROID_CLIPBOARD_BRIDGE=1`; before writing,
+  the daemon checks with `dumpsys package providers` that the authority belongs to the
+  `com.droidrun.portal` package and drops the text otherwise (it does not check the app's signing
+  certificate). When it is `false`, text synced to the phone is ignored; the phone never sends its
+  clipboard either way.
 
 `UsbHid` is a macOS-only transport (serial HID bridge). `WarpKMWin` has no such transport: it reads the
 value as `Auto` and writes `Auto` on its next save. `warpkm-peer` and `mcp/warpkm_mcp.py` accept and keep it.

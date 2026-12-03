@@ -87,6 +87,11 @@
       "default": "",
       "description": "SHA-256 of the warpkm-android build the desktop apps may push and start. Empty disables the adb bootstrap."
     },
+    "AndroidClipboardBridge": {
+      "type": "boolean",
+      "default": false,
+      "description": "Let the Android daemon write synced clipboard text through the third-party Mobilerun/Droidrun Portal app's content provider (com.droidrun.portal)."
+    },
     "ExtraPeers": { "type": "array", "items": { "$ref": "#/$defs/extraPeer" }, "default": [] },
     "PairingSecret": {
       "type": "string",

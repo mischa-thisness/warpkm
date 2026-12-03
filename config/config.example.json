@@ -48,6 +48,7 @@
   "PixelTailscaleIp": "100.64.0.30",
   "AndroidSerial": "",
   "AndroidBinarySha256": "",
+  "AndroidClipboardBridge": false,
   "ExtraPeers": [],
   "PairingSecret": "",
   "agent_mcp_enabled": true,

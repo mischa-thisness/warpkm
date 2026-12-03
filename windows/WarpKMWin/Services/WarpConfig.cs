@@ -63,6 +63,10 @@ public sealed class WarpConfig
     public string AndroidSerial { get; set; } = "";
     public string AndroidBinarySha256 { get; set; } = "";
 
+    // Lets the Android daemon hand synced clipboard text to the third-party Mobilerun/Droidrun Portal
+    // app's content provider (the only way to set Android's clipboard from a shell). Off by default.
+    public bool AndroidClipboardBridge { get; set; }
+
     // Optional additional peers configured via MCP/config
     public List<ExtraPeerConfig> ExtraPeers { get; set; } = new();
 
@@ -648,7 +652,7 @@ public static class SystemHelpers
     /// legacy (unencrypted) adb-over-TCP connection, and only a warpkm-android whose SHA-256 equals
     /// AndroidBinarySha256 is pushed and started; the hash is checked again on the phone.
     /// </summary>
-    public static Task<bool> StartPixelPeerDaemonAsync(string macLanIp, string macTsIp, string pairingSecret, string androidSerial, string androidBinarySha256)
+    public static Task<bool> StartPixelPeerDaemonAsync(string macLanIp, string macTsIp, string pairingSecret, string androidSerial, string androidBinarySha256, bool clipboardBridge = false)
     {
         return Task.Run(() =>
         {
@@ -762,9 +766,11 @@ public static class SystemHelpers
                     RunProcessCapture(adb, new[] { "-s", serial, "shell", $"rm -f {remoteSecret}" }, 4000);
                 }
 
+                // The clipboard bridge hands synced text to a third-party app, so it is opt-in (SEC-18).
+                string clipEnv = clipboardBridge ? "WARPKM_ANDROID_CLIPBOARD_BRIDGE=1 " : "";
                 // The hash is checked once more in the same shell command that starts the daemon.
                 string launchCmd = $"[ \"$(sha256sum {RemoteAndroidBinary} 2>/dev/null | cut -d ' ' -f 1)\" = {wantHash} ] && " +
-                                   $"chmod 755 {RemoteAndroidBinary} && setsid {RemoteAndroidBinary} -listen :48890 -peers {peersArg} -role client {secretArg}-log /data/local/tmp/warpkm-android.log </dev/null >/dev/null 2>&1 &";
+                                   $"chmod 755 {RemoteAndroidBinary} && {clipEnv}setsid {RemoteAndroidBinary} -listen :48890 -peers {peersArg} -role client {secretArg}-log /data/local/tmp/warpkm-android.log </dev/null >/dev/null 2>&1 &";
                 RunProcessCapture(adb, new[] { "-s", serial, "shell", launchCmd }, 5000);
                 Log($"[pixel] StartPeer launched on {serial} (peers={peersArg})");
                 return true;

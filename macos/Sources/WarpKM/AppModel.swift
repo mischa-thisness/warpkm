@@ -596,6 +596,9 @@ final class AppModel: ObservableObject {
         let lgTs = PeerAddress.normalize(tailscalePeerIP) ?? ""
         let pairingSecret = (sharedCfg[WireAuth.configKey] as? String ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
+        // The clipboard bridge hands synced text to a third-party app's content provider, so the
+        // daemon only enables it when AndroidClipboardBridge is true (SEC-18).
+        let clipboardBridge = sharedCfg["AndroidClipboardBridge"] as? Bool ?? false
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             var peerParts: [String] = []
             var seen = Set<String>()
@@ -697,7 +700,7 @@ final class AppModel: ObservableObject {
               "$ADB" -s "$SERIAL" shell "rm -f /data/local/tmp/warpkm-pairing.secret" || true
             fi
             # The hash is checked once more in the same shell command that starts the daemon.
-            "$ADB" -s "$SERIAL" shell "if [ \"\$(sha256sum $REMOTE_BIN 2>/dev/null | cut -d ' ' -f 1)\" = '$ANDROID_SHA256' ]; then chmod 755 $REMOTE_BIN && setsid $REMOTE_BIN -listen :48890 -peers '$PEERS_ARG' -role client $SECRET_ARG -log /data/local/tmp/warpkm-android.log </dev/null >/dev/null 2>&1 & else exit 4; fi"
+            "$ADB" -s "$SERIAL" shell "if [ \"\$(sha256sum $REMOTE_BIN 2>/dev/null | cut -d ' ' -f 1)\" = '$ANDROID_SHA256' ]; then chmod 755 $REMOTE_BIN && $CLIP_ENV setsid $REMOTE_BIN -listen :48890 -peers '$PEERS_ARG' -role client $SECRET_ARG -log /data/local/tmp/warpkm-android.log </dev/null >/dev/null 2>&1 & else exit 4; fi"
             """#
 
             let proc = Process()
@@ -709,6 +712,7 @@ final class AppModel: ObservableObject {
             env["ANDROID_SHA256"] = androidSha256
             env["BUNDLE_DIR"] = Bundle.main.bundlePath
             env["PAIRING_SECRET"] = pairingSecret
+            env["CLIP_ENV"] = clipboardBridge ? "WARPKM_ANDROID_CLIPBOARD_BRIDGE=1" : ""
             proc.environment = env
             do {
                 try proc.run()

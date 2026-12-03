@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"log"
 	"math"
+	"os"
 	"os/exec"
 	"regexp"
 	"strconv"
@@ -562,26 +563,79 @@ func releaseAllInjected() {
 	hidMu.Unlock()
 }
 
+// Clipboard text received from the desktops is written through the set_clipboard method of the
+// content provider at content://com.droidrun.portal/, which belongs to a third-party app (Mobilerun
+// / Droidrun Portal); Android has no shell command that sets the clipboard. Every synced clipboard
+// item, copied passwords included, would go to that app, so the bridge is off unless the daemon is
+// started with WARPKM_ANDROID_CLIPBOARD_BRIDGE=1 (the desktop apps set it when
+// AndroidClipboardBridge is true in config.json) (SEC-18). Before writing, the daemon checks with
+// `dumpsys package providers` that the authority is served by the com.droidrun.portal package
+// (re-checked at most every 30 s), so an app that merely claims the authority while the Portal is
+// not installed receives nothing. It does not check the Portal's signing certificate.
+//
 // Clipboard writes run on one worker with a queue of one (SEC-8): a burst of CLIPBOARD_TEXT
 // spawns at most one /system/bin/content process at a time and only the newest text waits.
+const (
+	clipboardBridgeEnv       = "WARPKM_ANDROID_CLIPBOARD_BRIDGE"
+	clipboardAuthority       = "com.droidrun.portal"
+	clipboardProviderPackage = "com.droidrun.portal"
+	clipboardOwnerTTL        = 30 * time.Second
+)
+
 var (
 	clipboardWorkerOnce sync.Once
 	clipboardQueue      = make(chan string, 1)
+	clipboardBridgeOn   = strings.TrimSpace(os.Getenv(clipboardBridgeEnv)) == "1"
+	clipboardOffOnce    sync.Once
 )
 
+// clipboardProviderOwner is the package serving the clipboard authority, or "" when unknown.
+func clipboardProviderOwner() string {
+	out, err := exec.Command("/system/bin/dumpsys", "package", "providers").Output()
+	if err != nil {
+		return ""
+	}
+	return providerOwnerPackage(string(out), clipboardAuthority)
+}
+
 func clipboardWorker() {
-	// Uses Mobilerun Portal ContentProvider if installed (works reliably on Android 14-17).
+	var verifiedAt time.Time
+	lastOwner := "?"
 	for s := range clipboardQueue {
-		_ = exec.Command("/system/bin/content", "call",
-			"--uri", "content://com.droidrun.portal/",
+		if verifiedAt.IsZero() || time.Since(verifiedAt) > clipboardOwnerTTL {
+			owner := clipboardProviderOwner()
+			if owner != lastOwner {
+				if owner == clipboardProviderPackage {
+					log.Printf("[clipboard] writing synced text through content://%s/ (%s)", clipboardAuthority, owner)
+				} else {
+					log.Printf("[clipboard] dropping synced text: content://%s/ is served by %q, not %s", clipboardAuthority, owner, clipboardProviderPackage)
+				}
+				lastOwner = owner
+			}
+			if owner != clipboardProviderPackage {
+				verifiedAt = time.Time{}
+				continue
+			}
+			verifiedAt = time.Now()
+		}
+		if err := exec.Command("/system/bin/content", "call",
+			"--uri", "content://"+clipboardAuthority+"/",
 			"--method", "set_clipboard",
 			"--arg", s,
-		).Run()
+		).Run(); err != nil {
+			log.Printf("[clipboard] set_clipboard failed: %v", err)
+		}
 	}
 }
 
 func setClipboardText(text string) {
 	if text == "" {
+		return
+	}
+	if !clipboardBridgeOn {
+		clipboardOffOnce.Do(func() {
+			log.Printf("[clipboard] synced text is ignored: the clipboard bridge is off (set %s=1, or AndroidClipboardBridge in the desktop config, to enable it)", clipboardBridgeEnv)
+		})
 		return
 	}
 	// Asynchronous so clipboard sync never adds jitter to the UDP input loop.
