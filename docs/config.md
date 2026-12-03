@@ -63,7 +63,8 @@ These rules keep four independent writers from destroying each other's settings,
 Peer route keys (`Usb4PeerIp`, `LanPeerIp`, `TailscalePeerIp`, `PixelLanIp`, `PixelTailscaleIp`, and
 `Usb4Ip`/`LanIp`/`TailscaleIp` in `ExtraPeers`) hold plain IPv4 or IPv6 literals, or `""` for no route.
 Host names, IPv4 leading zeros and IPv6 zones are refused by `warp_peers_config` (`invalid_ip`), and the
-desktop apps refuse to start the Android peer over adb while any of these keys holds anything else.
+desktop apps refuse to start the Android peer over adb while `LanPeerIp`, `TailscalePeerIp`, `PixelLanIp`
+or `PixelTailscaleIp` (the keys that reach adb) holds anything else.
 
 `UsbHid` is a macOS-only transport (serial HID bridge). `WarpKMWin` has no such transport: it reads the
 value as `Auto` and writes `Auto` on its next save. `warpkm-peer` and `mcp/warpkm_mcp.py` accept and keep it.
