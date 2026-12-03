@@ -100,7 +100,9 @@ public sealed class WarpKMAgentServer : IDisposable
         try
         {
             _listener = new TcpListener(bindAddr, Port);
-            _listener.Server.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
+            // SO_EXCLUSIVEADDRUSE instead of SO_REUSEADDR: no other local process can bind the
+            // same address and port and take a share of the API connections.
+            _listener.ExclusiveAddressUse = true;
             _listener.Start(16);
             Port = ((IPEndPoint)_listener.LocalEndpoint).Port;
             SystemHelpers.Log($"[mcp] Embedded AI Agent & MCP server listening on http://{bindAddr}:{Port}/mcp");

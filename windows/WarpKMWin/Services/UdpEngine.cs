@@ -166,7 +166,10 @@ public sealed class UdpEngine : IDisposable
             if (_sock != null) return;
 
             var sock = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
-            sock.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
+            // Own the port outright (SO_EXCLUSIVEADDRUSE). With SO_REUSEADDR a second WarpKMWin, a
+            // Go peer or any other same-user process could bind 48890 too and silently receive a
+            // share of the WKM1 datagrams; now the second bind fails instead.
+            sock.ExclusiveAddressUse = true;
             sock.ReceiveBufferSize = 1 << 20;
             sock.SendBufferSize = 1 << 20;
             try

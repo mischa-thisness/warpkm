@@ -163,9 +163,9 @@ final class UDPEngine {
             return
         }
 
-        var reuse: Int32 = 1
-        setsockopt(sockFD, SOL_SOCKET, SO_REUSEADDR, &reuse, socklen_t(MemoryLayout<Int32>.size))
-        setsockopt(sockFD, SOL_SOCKET, SO_REUSEPORT, &reuse, socklen_t(MemoryLayout<Int32>.size))
+        // No SO_REUSEADDR / SO_REUSEPORT: with them a second WarpKM, a Go peer or any other
+        // same-user process could bind 48890 alongside this socket and receive an arbitrary share
+        // of the unicast WKM1 datagrams. Without them the second bind fails with EADDRINUSE.
 
         var bufSize: Int32 = 1 << 20
         setsockopt(sockFD, SOL_SOCKET, SO_RCVBUF, &bufSize, socklen_t(MemoryLayout<Int32>.size))

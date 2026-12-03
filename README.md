@@ -284,6 +284,8 @@ go build -o warpkm-peer .
 ```
 The role is fixed at start (`-role client|host`, `-edge`). A peer's `ROLE_SYNC` can switch it only when the daemon is started with `-allow-remote-role` and a `PairingSecret` is set, because host mode installs global input hooks. On Windows, `Ctrl+Alt+Win+Esc` ends host capture locally at any time. Host mode only starts capturing toward a configured peer that was heard within the last 2 s and accepts control, sends `ENTER` three times, and gives input back to Windows (with `RELEASE_ALL` to the peer) when the `ENTER` is refused or not acknowledged within 300 ms, or when the peer has been silent for 2.5 s.
 
+**One WKM1 listener per machine.** Every component holds `UDP 48890` and its MCP port exclusively (no `SO_REUSEADDR`/`SO_REUSEPORT` sharing; `SO_EXCLUSIVEADDRUSE` on Windows), so a second WarpKM program on the same machine gets a bind error instead of silently receiving part of the traffic. Do not run `warpkm-peer` next to `WarpKMWin` or `WarpKM.app` with the same ports: `warpkm-peer` exits with `listen udp ... address already in use`, and the apps log the bind failure.
+
 Without cloning: `go install github.com/mischa-thisness/warpkm/peer@latest` builds the same program into `$(go env GOPATH)/bin`, where Go names the binary `peer` after the module's last path element.
 
 ---

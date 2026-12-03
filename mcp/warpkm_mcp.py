@@ -2056,7 +2056,10 @@ TOO_MANY_CONNECTIONS_RESPONSE = (
 
 class _ThreadingHTTPServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
     daemon_threads = True
-    allow_reuse_address = True
+    # On POSIX, SO_REUSEADDR only lets a restart bind past TIME_WAIT. On Windows it would let
+    # another process bind the same port and take a share of the connections, so the port is
+    # held with SO_EXCLUSIVEADDRUSE there instead (server_bind).
+    allow_reuse_address = os.name != "nt"
     max_connections = HTTP_MAX_CONNECTIONS
     request_deadline_s = HTTP_REQUEST_DEADLINE_S
     io_timeout_s = HTTP_IO_TIMEOUT_S
@@ -2064,6 +2067,12 @@ class _ThreadingHTTPServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         self._conn_slots = threading.BoundedSemaphore(self.max_connections)
         super().__init__(*args, **kwargs)
+
+    def server_bind(self) -> None:
+        exclusive = getattr(socket, "SO_EXCLUSIVEADDRUSE", None)
+        if exclusive is not None:
+            self.socket.setsockopt(socket.SOL_SOCKET, exclusive, 1)
+        super().server_bind()
 
     def process_request(self, request: Any, client_address: Any) -> None:
         # Over the limit: answer at once on the accept thread instead of starting a thread.

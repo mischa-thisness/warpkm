@@ -15,6 +15,7 @@ import http.server
 import importlib.util
 import json
 import os
+import socket
 import subprocess
 import sys
 import tempfile
@@ -271,6 +272,19 @@ class HttpSecurityTests(IsolatedConfig):
             return resp.status, json.loads(raw) if raw.strip() else {}
         finally:
             conn.close()
+
+    def test_port_cannot_be_shared_by_a_second_socket(self) -> None:
+        # A second socket asking for address reuse must not be able to bind the server's port
+        # (SO_EXCLUSIVEADDRUSE on Windows; a TCP listener refuses the co-bind on POSIX).
+        port = self._serve()
+        other = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            other.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            with self.assertRaises(OSError):
+                other.bind(("127.0.0.1", port))
+                other.listen(1)
+        finally:
+            other.close()
 
     def test_rebinding_host_is_refused_without_a_token(self) -> None:
         port = self._serve()

@@ -428,7 +428,7 @@ func (s *MCPServer) serveHTTP(addr string) error {
 		}
 	}
 	srv := newMCPHTTPServer(addr, s.handler())
-	ln, err := net.Listen("tcp", addr)
+	ln, err := listenTCPExclusive(addr)
 	if err != nil {
 		return err
 	}

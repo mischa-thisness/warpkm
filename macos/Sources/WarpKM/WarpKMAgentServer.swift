@@ -410,6 +410,8 @@ final class WarpKMAgentServer: @unchecked Sendable {
 
         let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
         guard fd >= 0 else { return }
+        // SO_REUSEADDR only lets a restart bind past TIME_WAIT connections; on a TCP socket it does
+        // not let another process bind the same address while this one listens. No SO_REUSEPORT.
         var reuse: Int32 = 1
         setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &reuse, socklen_t(MemoryLayout<Int32>.size))
 

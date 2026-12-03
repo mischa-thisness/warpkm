@@ -1299,9 +1299,9 @@ func main() {
 	if err != nil {
 		log.Fatalf("resolve listen: %v", err)
 	}
-	conn, err := net.ListenUDP("udp4", laddr)
+	conn, err := listenUDPExclusive(laddr.String())
 	if err != nil {
-		log.Fatalf("listen udp %s: %v", *listenAddr, err)
+		log.Fatalf("listen udp %s: %v (is another WarpKM peer or WarpKMWin already using this port?)", *listenAddr, err)
 	}
 	defer conn.Close()
 	_ = conn.SetReadBuffer(1 << 20)
