@@ -1167,7 +1167,7 @@ public sealed class WarpKMAgentServer : IDisposable
                     // The guardrail flags can only be lowered here; RefuseGuardrailEnable already refused true.
                     if (args.ContainsKey("agent_mcp_enabled") && !GetBool(args, "agent_mcp_enabled", true)) { cfg.AgentMcpEnabled = false; updated["agent_mcp_enabled"] = false; }
                     if (args.ContainsKey("agent_allow_input_injection") && !GetBool(args, "agent_allow_input_injection", true)) { cfg.AgentAllowInputInjection = false; updated["agent_allow_input_injection"] = false; }
-                    cfg.Save();
+                    _vm.SaveConfigNow();
                 }).ConfigureAwait(false);
 
                 BroadcastStatusEvent();
@@ -1248,19 +1248,19 @@ public sealed class WarpKMAgentServer : IDisposable
             if (string.IsNullOrEmpty(peerKey)) return (false, new { ok = false, error = "missing_peer" });
             if (peerKey is "primary" or "mac" or "macbook" || peerKey.Equals(cfg.PrimaryPeerName, StringComparison.OrdinalIgnoreCase))
             {
-                await _vm.RunOnUiAsync(() => { _vm.Usb4PeerIp = ""; _vm.LanPeerIp = ""; _vm.TailscalePeerIp = ""; }).ConfigureAwait(false);
+                await _vm.RunOnUiAsync(() => { _vm.Usb4PeerIp = ""; _vm.LanPeerIp = ""; _vm.TailscalePeerIp = ""; _vm.SaveConfigNow(); }).ConfigureAwait(false);
                 return (true, new { ok = true, action, peer = cfg.PrimaryPeerName, cleared_routes = true });
             }
             if (peerKey is "pixel" or "android" or "secondary" || peerKey.Equals(cfg.PixelPeerName, StringComparison.OrdinalIgnoreCase))
             {
-                await _vm.RunOnUiAsync(() => { _vm.PixelEnabled = false; _vm.PixelLanIp = ""; _vm.PixelTailscaleIp = ""; }).ConfigureAwait(false);
+                await _vm.RunOnUiAsync(() => { _vm.PixelEnabled = false; _vm.PixelLanIp = ""; _vm.PixelTailscaleIp = ""; _vm.SaveConfigNow(); }).ConfigureAwait(false);
                 return (true, new { ok = true, action, peer = cfg.PixelPeerName, disabled = true });
             }
             int removed = 0;
             await _vm.RunOnUiAsync(() =>
             {
                 removed = cfg.ExtraPeers.RemoveAll(p => p.Id.Equals(peerKey, StringComparison.OrdinalIgnoreCase) || p.Name.Equals(peerKey, StringComparison.OrdinalIgnoreCase));
-                cfg.Save();
+                _vm.SaveConfigNow();
             }).ConfigureAwait(false);
             if (removed == 0) return (false, new { ok = false, error = "peer_not_found", peer = peerKey });
             return (true, new { ok = true, action, removed });
@@ -1298,7 +1298,7 @@ public sealed class WarpKMAgentServer : IDisposable
                         double inches = args.ContainsKey("physical_inches") ? GetDouble(args, "physical_inches", _vm.MacPortal.PhysicalInches) : _vm.MacPortal.PhysicalInches;
                         _vm.MacPortal = new EdgePortal(Math.Clamp(pos, 0.0, 1.0), Math.Clamp(span, 0.06, 1.0), Math.Max(0, inches));
                     }
-                    cfg.Save();
+                    _vm.SaveConfigNow();
                 }
                 else if (isPixel)
                 {
@@ -1314,7 +1314,7 @@ public sealed class WarpKMAgentServer : IDisposable
                         double inches = args.ContainsKey("physical_inches") ? GetDouble(args, "physical_inches", _vm.PixelPortal.PhysicalInches) : _vm.PixelPortal.PhysicalInches;
                         _vm.PixelPortal = new EdgePortal(Math.Clamp(pos, 0.0, 1.0), Math.Clamp(span, 0.06, 1.0), Math.Max(0, inches));
                     }
-                    cfg.Save();
+                    _vm.SaveConfigNow();
                 }
                 else
                 {
@@ -1343,7 +1343,7 @@ public sealed class WarpKMAgentServer : IDisposable
                         if (args.ContainsKey("span")) ep.Portal.Span = Math.Clamp(NormalizeFraction(GetDouble(args, "span", ep.Portal.Span)), 0.06, 1.0);
                         if (args.ContainsKey("physical_inches")) ep.Portal.PhysicalInches = Math.Max(0, GetDouble(args, "physical_inches", ep.Portal.PhysicalInches));
                     }
-                    cfg.Save();
+                    _vm.SaveConfigNow();
                 }
             }).ConfigureAwait(false);
 

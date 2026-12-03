@@ -1027,28 +1027,28 @@
                                         <Grid Margin="0,2.5">
                                             <TextBlock Text="Mac USB4 / TB4 IP" FontSize="11" Foreground="{StaticResource TextSecondaryBrush}" VerticalAlignment="Center"/>
                                             <TextBox Style="{StaticResource DarkTextBox}" Width="152" HorizontalAlignment="Right"
-                                                     Text="{Binding Usb4PeerIp, UpdateSourceTrigger=PropertyChanged}"/>
+                                                     Text="{Binding Usb4PeerIp, UpdateSourceTrigger=LostFocus}"/>
                                         </Grid>
                                         <Grid Margin="0,2.5">
                                             <TextBlock Text="Mac LAN IP" FontSize="11" Foreground="{StaticResource TextSecondaryBrush}" VerticalAlignment="Center"/>
                                             <TextBox Style="{StaticResource DarkTextBox}" Width="152" HorizontalAlignment="Right"
-                                                     Text="{Binding LanPeerIp, UpdateSourceTrigger=PropertyChanged}"/>
+                                                     Text="{Binding LanPeerIp, UpdateSourceTrigger=LostFocus}"/>
                                         </Grid>
                                         <Grid Margin="0,2.5">
                                             <TextBlock Text="Mac Tailscale IP" FontSize="11" Foreground="{StaticResource TextSecondaryBrush}" VerticalAlignment="Center"/>
                                             <TextBox Style="{StaticResource DarkTextBox}" Width="152" HorizontalAlignment="Right"
-                                                     Text="{Binding TailscalePeerIp, UpdateSourceTrigger=PropertyChanged}"/>
+                                                     Text="{Binding TailscalePeerIp, UpdateSourceTrigger=LostFocus}"/>
                                         </Grid>
                                         <Border Height="1" Background="#16FFFFFF" Margin="0,5"/>
                                         <Grid Margin="0,2.5">
                                             <TextBlock Text="Pixel LAN IP" FontSize="11" Foreground="{StaticResource TextSecondaryBrush}" VerticalAlignment="Center"/>
                                             <TextBox Style="{StaticResource DarkTextBox}" Width="152" HorizontalAlignment="Right"
-                                                     Text="{Binding PixelLanIp, UpdateSourceTrigger=PropertyChanged}"/>
+                                                     Text="{Binding PixelLanIp, UpdateSourceTrigger=LostFocus}"/>
                                         </Grid>
                                         <Grid Margin="0,2.5">
                                             <TextBlock Text="Pixel Tailscale IP" FontSize="11" Foreground="{StaticResource TextSecondaryBrush}" VerticalAlignment="Center"/>
                                             <TextBox Style="{StaticResource DarkTextBox}" Width="152" HorizontalAlignment="Right"
-                                                     Text="{Binding PixelTailscaleIp, UpdateSourceTrigger=PropertyChanged}"/>
+                                                     Text="{Binding PixelTailscaleIp, UpdateSourceTrigger=LostFocus}"/>
                                         </Grid>
                                     </StackPanel>
                                 </StackPanel>

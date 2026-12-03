@@ -65,6 +65,12 @@ public sealed class WarpViewModel : INotifyPropertyChanged, IDisposable
     private readonly WarpIpcServer? _ipc;
     private readonly DispatcherTimer _hwTimer;
 
+    // Settings changes reach the engines at once but are written to config.json once they stop
+    // for ConfigSaveDelay, and on flyout close, drag end and exit (PERF-3).
+    internal static readonly TimeSpan ConfigSaveDelay = TimeSpan.FromMilliseconds(400);
+    private readonly DebouncedAction _configSave;
+    private UdpRouteSettings? _appliedUdpRoutes;
+
     public Task RunOnUiAsync(Action action) => _dispatcher.InvokeAsync(action).Task;
 
     // Mac paths
@@ -127,6 +133,8 @@ public sealed class WarpViewModel : INotifyPropertyChanged, IDisposable
         _cfg.Bindings ??= KeyBindingsConfig.Preset(_cfg.SwapCmdCtrl ? WinBindingPreset.WinToMacSmart : WinBindingPreset.Passthrough);
         _cfg.MacPortal ??= EdgePortal.DefaultMac;
         _cfg.PixelPortal ??= EdgePortal.DefaultPixel;
+        // WarpConfig.Save refuses to write when the load failed, so a debounced save keeps rule 4.
+        _configSave = new DebouncedAction(_dispatcher, ConfigSaveDelay, () => _cfg.Save());
         _isElevated = SystemHelpers.IsElevated();
         _startAtLogin = SystemHelpers.IsScheduledTaskInstalled();
         if (SystemHelpers.ElevationLocationProblem() is string elevationProblem)
@@ -232,6 +240,7 @@ public sealed class WarpViewModel : INotifyPropertyChanged, IDisposable
         {
             if (_hwTimer.IsEnabled) _hwTimer.Stop();
             if (_inspectInputEnabled) InspectInputEnabled = false;
+            FlushPendingConfigSave();
         }
     }
 
@@ -443,19 +452,19 @@ public sealed class WarpViewModel : INotifyPropertyChanged, IDisposable
     public string Usb4PeerIp
     {
         get => _cfg.Usb4PeerIp;
-        set { if (_cfg.Usb4PeerIp == value) return; _cfg.Usb4PeerIp = value; SaveAndApply(); OnPropertyChanged(); }
+        set => SetPeerIp(value, _cfg.Usb4PeerIp, ip => _cfg.Usb4PeerIp = ip);
     }
 
     public string LanPeerIp
     {
         get => _cfg.LanPeerIp;
-        set { if (_cfg.LanPeerIp == value) return; _cfg.LanPeerIp = value; SaveAndApply(); OnPropertyChanged(); }
+        set => SetPeerIp(value, _cfg.LanPeerIp, ip => _cfg.LanPeerIp = ip);
     }
 
     public string TailscalePeerIp
     {
         get => _cfg.TailscalePeerIp;
-        set { if (_cfg.TailscalePeerIp == value) return; _cfg.TailscalePeerIp = value; SaveAndApply(); OnPropertyChanged(); }
+        set => SetPeerIp(value, _cfg.TailscalePeerIp, ip => _cfg.TailscalePeerIp = ip);
     }
 
     // MARK: - Android (Secondary Peer) Properties
@@ -516,13 +525,13 @@ public sealed class WarpViewModel : INotifyPropertyChanged, IDisposable
     public string PixelLanIp
     {
         get => _cfg.PixelLanIp;
-        set { if (_cfg.PixelLanIp == value) return; _cfg.PixelLanIp = value; SaveAndApply(); OnPropertyChanged(); }
+        set => SetPeerIp(value, _cfg.PixelLanIp, ip => _cfg.PixelLanIp = ip);
     }
 
     public string PixelTailscaleIp
     {
         get => _cfg.PixelTailscaleIp;
-        set { if (_cfg.PixelTailscaleIp == value) return; _cfg.PixelTailscaleIp = value; SaveAndApply(); OnPropertyChanged(); }
+        set => SetPeerIp(value, _cfg.PixelTailscaleIp, ip => _cfg.PixelTailscaleIp = ip);
     }
 
     public bool PixelDaemonBusy
@@ -1401,19 +1410,67 @@ public sealed class WarpViewModel : INotifyPropertyChanged, IDisposable
         });
     }
 
+    /// <summary>
+    /// Stores a peer route typed into the flyout or set by an agent. Only IP literals and "" are
+    /// accepted (the engine ignores anything else); an invalid value is dropped and the box shows
+    /// the stored address again (ENG-15).
+    /// </summary>
+    private void SetPeerIp(string? value, string current, Action<string> store, [CallerMemberName] string? propertyName = null)
+    {
+        string? ip = PeerAddress.Normalize(value);
+        if (ip == null)
+        {
+            SystemHelpers.Log($"[config] {propertyName} not changed: the value is not an IPv4 or IPv6 address");
+            OnPropertyChanged(propertyName);
+            return;
+        }
+        if (ip == current)
+        {
+            if (!string.Equals(value, ip, StringComparison.Ordinal)) OnPropertyChanged(propertyName);
+            return;
+        }
+        store(ip);
+        SaveAndApply();
+        OnPropertyChanged(propertyName);
+    }
+
+    /// <summary>
+    /// Applies the settings to the engines now and schedules the config.json write, so a burst of
+    /// changes (slider ticks, canvas drags, multi-field agent updates) is written once (PERF-3).
+    /// </summary>
     private void SaveAndApply(bool syncPeerRole = false)
     {
-        _cfg.Save();
+        _configSave.Request();
         ApplyConfig(syncPeerRole);
+    }
+
+    /// <summary>Writes a scheduled settings change to config.json now, if one is waiting.</summary>
+    public void FlushPendingConfigSave() => _configSave.Flush();
+
+    /// <summary>
+    /// Writes config.json now, replacing any scheduled write. Returns false when nothing was saved
+    /// (for example when config.json could not be read at startup).
+    /// </summary>
+    public bool SaveConfigNow()
+    {
+        _configSave.Cancel();
+        return _cfg.Save();
     }
 
     private void ApplyConfig(bool syncPeerRole)
     {
         Udp.SetPairingSecret(_cfg.PairingSecret);
-        Udp.UpdateConfig(
-            _cfg.Transport, _cfg.Role,
-            _cfg.Usb4PeerIp, _cfg.LanPeerIp, _cfg.TailscalePeerIp,
-            _cfg.PixelEnabled, _cfg.PixelLanIp, _cfg.PixelTailscaleIp);
+        // UpdateConfig refreshes the local addresses and sends a HELLO/PING burst to every route,
+        // so it only runs when a setting it uses changed, not for every slider tick (PERF-3).
+        var routes = UdpRouteSettings.From(_cfg);
+        if (routes != _appliedUdpRoutes)
+        {
+            _appliedUdpRoutes = routes;
+            Udp.UpdateConfig(
+                _cfg.Transport, _cfg.Role,
+                _cfg.Usb4PeerIp, _cfg.LanPeerIp, _cfg.TailscalePeerIp,
+                _cfg.PixelEnabled, _cfg.PixelLanIp, _cfg.PixelTailscaleIp);
+        }
         Input.UpdateSettings(_cfg);
         if (syncPeerRole)
         {
@@ -1896,9 +1953,22 @@ public sealed class WarpViewModel : INotifyPropertyChanged, IDisposable
     public void Dispose()
     {
         _hwTimer.Stop();
+        FlushPendingConfigSave();
         AgentServer?.Dispose();
         _ipc?.Dispose();
         Input.Dispose();
         Udp.Dispose();
     }
+}
+
+/// <summary>The settings UdpEngine.UpdateConfig uses; ApplyConfig calls it only when they change.</summary>
+internal readonly record struct UdpRouteSettings(
+    TransportPreference Transport, WarpRole Role,
+    string Usb4Ip, string LanIp, string TailscaleIp,
+    bool PixelEnabled, string PixelLanIp, string PixelTailscaleIp)
+{
+    public static UdpRouteSettings From(WarpConfig cfg) => new(
+        cfg.Transport, cfg.Role,
+        (cfg.Usb4PeerIp ?? "").Trim(), (cfg.LanPeerIp ?? "").Trim(), (cfg.TailscalePeerIp ?? "").Trim(),
+        cfg.PixelEnabled, (cfg.PixelLanIp ?? "").Trim(), (cfg.PixelTailscaleIp ?? "").Trim());
 }

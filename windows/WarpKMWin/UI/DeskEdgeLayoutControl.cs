@@ -352,6 +352,8 @@ public sealed class DeskEdgeLayoutControl : FrameworkElement
         {
             _draggingTarget = null;
             if (IsMouseCaptured) ReleaseMouseCapture();
+            // The drag moved the portal in memory; write config.json once, now (PERF-3).
+            _vm?.FlushPendingConfigSave();
             UpdateHoverCursor(e.GetPosition(this));
             InvalidateVisual();
             e.Handled = true;

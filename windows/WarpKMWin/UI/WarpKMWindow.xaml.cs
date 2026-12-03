@@ -60,6 +60,8 @@ public partial class WarpKMWindow : Window
     public void HideFlyout()
     {
         _lastHiddenAt = DateTime.UtcNow;
+        // The peer IP boxes commit on focus loss, which hiding the window does not raise.
+        CommitFocusedTextBox();
         _vm.SetFlyoutVisible(false);
         Hide();
     }
@@ -148,6 +150,18 @@ public partial class WarpKMWindow : Window
             HideFlyout();
             e.Handled = true;
         }
+        else if (e.Key == Key.Enter && e.OriginalSource is System.Windows.Controls.TextBox { AcceptsReturn: false } tb)
+        {
+            // Enter commits a peer IP box without leaving it (the binding updates on focus loss).
+            tb.GetBindingExpression(System.Windows.Controls.TextBox.TextProperty)?.UpdateSource();
+            e.Handled = true;
+        }
+    }
+
+    private void CommitFocusedTextBox()
+    {
+        if (FocusManager.GetFocusedElement(this) is System.Windows.Controls.TextBox tb)
+            tb.GetBindingExpression(System.Windows.Controls.TextBox.TextProperty)?.UpdateSource();
     }
 
     private void Tab_Click(object sender, RoutedEventArgs e)
