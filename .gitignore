@@ -19,6 +19,8 @@ macos/.build/
 # .NET / Windows build outputs
 windows/WarpKMWin/bin/
 windows/WarpKMWin/obj/
+windows/WarpKMWin.Tests/bin/
+windows/WarpKMWin.Tests/obj/
 windows/WarpKMWin/publish/
 windows/WarpKMWin/publish_stage/
 *.exe
