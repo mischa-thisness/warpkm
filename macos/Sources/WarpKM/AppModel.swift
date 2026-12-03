@@ -35,32 +35,39 @@ final class AppModel: ObservableObject {
     }
     @Published var swapCmdCtrl: Bool {
         didSet {
-            if !syncingBindingsFromSwap {
-                syncingBindingsFromSwap = true
-                if swapCmdCtrl {
-                    keyBindings.leftCommand = .leftCtrl
-                    keyBindings.leftControl = .leftWin
-                    keyBindings.rightCommand = .rightCtrl
-                    keyBindings.rightControl = .rightWin
-                } else {
-                    keyBindings.leftCommand = .leftWin
-                    keyBindings.leftControl = .leftCtrl
-                    keyBindings.rightCommand = .rightWin
-                    keyBindings.rightControl = .rightCtrl
+            // One apply for the toggle and the four bindings it rewrites (PERF-2).
+            batchUpdate {
+                if !syncingBindingsFromSwap {
+                    syncingBindingsFromSwap = true
+                    var kb = keyBindings
+                    if swapCmdCtrl {
+                        kb.leftCommand = .leftCtrl
+                        kb.leftControl = .leftWin
+                        kb.rightCommand = .rightCtrl
+                        kb.rightControl = .rightWin
+                    } else {
+                        kb.leftCommand = .leftWin
+                        kb.leftControl = .leftCtrl
+                        kb.rightCommand = .rightWin
+                        kb.rightControl = .rightCtrl
+                    }
+                    keyBindings = kb
+                    syncingBindingsFromSwap = false
                 }
-                syncingBindingsFromSwap = false
+                saveAndApply()
             }
-            saveAndApply()
         }
     }
     @Published var keyBindings: KeyBindingsConfig {
         didSet {
-            if !syncingBindingsFromSwap {
-                syncingBindingsFromSwap = true
-                swapCmdCtrl = (keyBindings.leftCommand == .leftCtrl)
-                syncingBindingsFromSwap = false
+            batchUpdate {
+                if !syncingBindingsFromSwap {
+                    syncingBindingsFromSwap = true
+                    swapCmdCtrl = (keyBindings.leftCommand == .leftCtrl)
+                    syncingBindingsFromSwap = false
+                }
+                saveAndApply()
             }
-            saveAndApply()
         }
     }
     @Published var clipboardSync: Bool {
@@ -176,6 +183,21 @@ final class AppModel: ObservableObject {
     private var applyingRemoteRoleSync: Bool = false
     private var syncingBindingsFromSwap: Bool = false
     private var suppressPortalRecalc: Bool = false
+
+    // Settings edits reach UDPEngine and InputController at once. UserDefaults and config.json
+    // are written once the edits stop for persistDelay, and on popover close, drag end, agent
+    // edits and quit, so slider ticks, drags and typing do not each write the file (PERF-2).
+    private static let persistDelay: TimeInterval = 0.4
+    private var pendingPersist: DispatchWorkItem?
+    private let persistQueue = DispatchQueue(label: "dev.warpkm.persist", qos: .utility)
+    private var batchDepth = 0
+    private var batchNeedsApply = false
+    /// The route settings UDPEngine was last configured with; updateConfig (and its HELLO/PING
+    /// burst) runs only when they change.
+    private var appliedRoutes: UDPRouteSettings?
+
+    /// Peer IP text being typed in the popover, not yet committed (Return or focus loss).
+    @Published var endpointDrafts: [PeerRouteField: String] = [:]
 
     private let defaults = UserDefaults.standard
 
@@ -377,6 +399,7 @@ final class AppModel: ObservableObject {
     }
 
     func shutdown() {
+        flushPendingSave()
         uiRefreshTimer?.invalidate()
         uiRefreshTimer = nil
         agentServer?.stop()
@@ -395,6 +418,8 @@ final class AppModel: ObservableObject {
         if visible {
             paths = latestPaths
             pixelPaths = latestPixelPaths
+            // Pick up a PairingSecret edited in config.json since the routes were last applied.
+            udp.setPairingSecret(WarpKMAgentServer.loadSharedConfig()[WireAuth.configKey] as? String ?? "")
             refreshHardwareStatus()
             if uiRefreshTimer == nil {
                 uiRefreshTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
@@ -407,6 +432,8 @@ final class AppModel: ObservableObject {
             }
             uiRefreshTimer?.invalidate()
             uiRefreshTimer = nil
+            commitEndpointDrafts()
+            flushPendingSave()
         }
     }
 
@@ -759,7 +786,65 @@ final class AppModel: ObservableObject {
         return "--"
     }
 
+    /// Applies the settings to the engines now and schedules the UserDefaults and config.json
+    /// write. Inside batchUpdate it only notes that an apply is due.
     private func saveAndApply() {
+        if batchDepth > 0 {
+            batchNeedsApply = true
+            return
+        }
+        applyAll()
+        schedulePersist()
+    }
+
+    /// Runs `body` and applies and saves the settings once afterwards, however many it changed
+    /// (agent and CLI multi-field updates, the swapCmdCtrl cascade).
+    func batchUpdate(_ body: () -> Void) {
+        batchDepth += 1
+        body()
+        batchDepth -= 1
+        if batchDepth == 0 && batchNeedsApply {
+            batchNeedsApply = false
+            saveAndApply()
+        }
+    }
+
+    private func schedulePersist() {
+        pendingPersist?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self = self else { return }
+            self.persistNow(waitForFile: false)
+            self.agentServer?.broadcastStatusEvent()
+        }
+        pendingPersist = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.persistDelay, execute: work)
+    }
+
+    /// Writes a scheduled settings change now and waits for config.json, if one is pending.
+    /// Main thread only.
+    func flushPendingSave() {
+        guard let work = pendingPersist else { return }
+        work.cancel()
+        persistNow(waitForFile: true)
+        agentServer?.broadcastStatusEvent()
+    }
+
+    /// Writes UserDefaults and patches config.json with a snapshot taken here on the main thread.
+    /// The file write runs on persistQueue, so the config.json lock wait never blocks the UI.
+    /// updateSharedConfig writes nothing while config.json cannot be read (docs/config.md, rule 4).
+    private func persistNow(waitForFile: Bool) {
+        pendingPersist = nil
+        writeDefaults()
+        let patch = sharedConfigPatch()
+        let write = { _ = Self.patchSharedConfig(patch) }
+        if waitForFile {
+            persistQueue.sync(execute: write)
+        } else {
+            persistQueue.async(execute: write)
+        }
+    }
+
+    private func writeDefaults() {
         defaults.set(enabled, forKey: "enabled")
         defaults.set(role.rawValue, forKey: "role")
         defaults.set(transportPreference.rawValue, forKey: "transport")
@@ -791,55 +876,73 @@ final class AppModel: ObservableObject {
         }
         defaults.set(pixelLanIP, forKey: "pixelLanIP")
         defaults.set(pixelTailscaleIP, forKey: "pixelTailscaleIP")
-        writeSharedConfig()
-        applyAll()
     }
 
-    /// Writes the settings config.json shares with the other components (docs/config.md). Only
-    /// these keys are patched into the file as it is on disk now, so keys written by the other
-    /// components survive; nothing is written while config.json cannot be read.
-    @discardableResult
-    private func writeSharedConfig() -> Bool {
+    /// The settings config.json shares with the other components (docs/config.md).
+    private func sharedConfigPatch() -> [String: Any] {
+        [
+            "LocalName": localName,
+            "PrimaryPeerName": primaryPeerName,
+            "PixelPeerName": pixelPeerName,
+            "Enabled": enabled,
+            "Role": role.configName,
+            "Transport": transportPreference.configName,
+            "CrossingEdge": crossingEdge.configName,
+            "MacPortal": legionPortal.configObject,
+            "PollingRateHz": pollingRate.rawValue,
+            "Sensitivity": (sensitivity * 100).rounded() / 100.0,
+            "BarrierMs": barrierMs,
+            "SwapCmdCtrl": swapCmdCtrl,
+            "ClipboardSync": clipboardSync,
+            "LockToCurrent": lockToCurrent,
+            "Usb4PeerIp": usb4PeerIP,
+            "LanPeerIp": lanPeerIP,
+            "TailscalePeerIp": tailscalePeerIP,
+            "PixelEnabled": pixelEnabled,
+            "PixelEdge": pixelEdge.configName,
+            "PixelPortal": pixelPortal.configObject,
+            "PixelLanIp": pixelLanIP,
+            "PixelTailscaleIp": pixelTailscaleIP,
+        ]
+    }
+
+    /// Only these keys are patched into the file as it is on disk now, so keys written by the
+    /// other components survive; nothing is written while config.json cannot be read.
+    private static func patchSharedConfig(_ patch: [String: Any]) -> Bool {
         WarpKMAgentServer.updateSharedConfig { shared in
-            shared["LocalName"] = localName
-            shared["PrimaryPeerName"] = primaryPeerName
-            shared["PixelPeerName"] = pixelPeerName
-            shared["Enabled"] = enabled
-            shared["Role"] = role.configName
-            shared["Transport"] = transportPreference.configName
-            shared["CrossingEdge"] = crossingEdge.configName
-            shared["MacPortal"] = legionPortal.configObject
-            shared["PollingRateHz"] = pollingRate.rawValue
-            shared["Sensitivity"] = (sensitivity * 100).rounded() / 100.0
-            shared["BarrierMs"] = barrierMs
-            shared["SwapCmdCtrl"] = swapCmdCtrl
-            shared["ClipboardSync"] = clipboardSync
-            shared["LockToCurrent"] = lockToCurrent
-            shared["Usb4PeerIp"] = usb4PeerIP
-            shared["LanPeerIp"] = lanPeerIP
-            shared["TailscalePeerIp"] = tailscalePeerIP
-            shared["PixelEnabled"] = pixelEnabled
-            shared["PixelEdge"] = pixelEdge.configName
-            shared["PixelPortal"] = pixelPortal.configObject
-            shared["PixelLanIp"] = pixelLanIP
-            shared["PixelTailscaleIp"] = pixelTailscaleIP
+            for (key, value) in patch { shared[key] = value }
         }
     }
 
+    /// Writes the shared settings to config.json now (first-run migration from UserDefaults).
+    @discardableResult
+    private func writeSharedConfig() -> Bool {
+        Self.patchSharedConfig(sharedConfigPatch())
+    }
+
     private func applyAll() {
-        // The pairing secret lives only in config.json (never in UserDefaults), like the agent token.
-        udp.setPairingSecret(WarpKMAgentServer.loadSharedConfig()[WireAuth.configKey] as? String ?? "")
-        udp.updateConfig(
-            preference: transportPreference,
-            role: role,
-            usb4IP: usb4PeerIP,
-            lanIP: lanPeerIP,
-            tsIP: tailscalePeerIP,
+        let routes = UDPRouteSettings(
+            preference: transportPreference, role: role,
+            usb4IP: usb4PeerIP, lanIP: lanPeerIP, tsIP: tailscalePeerIP,
             serialDevice: selectedSerialDevice,
-            pixelEnabled: pixelEnabled,
-            pixelLanIP: pixelLanIP,
-            pixelTsIP: pixelTailscaleIP
+            pixelEnabled: pixelEnabled, pixelLanIP: pixelLanIP, pixelTsIP: pixelTailscaleIP
         )
+        if routes != appliedRoutes {
+            appliedRoutes = routes
+            // The pairing secret lives only in config.json (never in UserDefaults), like the agent token.
+            udp.setPairingSecret(WarpKMAgentServer.loadSharedConfig()[WireAuth.configKey] as? String ?? "")
+            udp.updateConfig(
+                preference: transportPreference,
+                role: role,
+                usb4IP: usb4PeerIP,
+                lanIP: lanPeerIP,
+                tsIP: tailscalePeerIP,
+                serialDevice: selectedSerialDevice,
+                pixelEnabled: pixelEnabled,
+                pixelLanIP: pixelLanIP,
+                pixelTsIP: pixelTailscaleIP
+            )
+        }
         input.updateSettings(
             enabled: enabled,
             role: role,
@@ -857,7 +960,49 @@ final class AppModel: ObservableObject {
             bindings: keyBindings
         )
         onMenuBarNeedsUpdate?()
-        agentServer?.broadcastStatusEvent()
+    }
+
+    // MARK: - Peer endpoint editing
+
+    /// The text a popover endpoint field shows: the draft being typed, else the stored route.
+    func endpointText(_ field: PeerRouteField) -> String {
+        endpointDrafts[field] ?? route(field)
+    }
+
+    func editEndpoint(_ field: PeerRouteField, _ text: String) {
+        endpointDrafts[field] = text
+    }
+
+    /// Stores a typed route on Return or focus loss. Only IP literals and "" are accepted (the
+    /// engine ignores anything else); an invalid entry is dropped and the stored route shown again.
+    func commitEndpoint(_ field: PeerRouteField) {
+        guard let draft = endpointDrafts.removeValue(forKey: field) else { return }
+        guard let ip = PeerAddress.normalize(draft) else {
+            WarpLog.write("\(field.label) not changed: the value is not an IPv4 or IPv6 address")
+            return
+        }
+        guard ip != route(field) else { return }
+        switch field {
+        case .usb4: usb4PeerIP = ip
+        case .lan: lanPeerIP = ip
+        case .tailscale: tailscalePeerIP = ip
+        case .pixelLan: pixelLanIP = ip
+        case .pixelTailscale: pixelTailscaleIP = ip
+        }
+    }
+
+    func commitEndpointDrafts() {
+        for field in PeerRouteField.allCases { commitEndpoint(field) }
+    }
+
+    private func route(_ field: PeerRouteField) -> String {
+        switch field {
+        case .usb4: return usb4PeerIP
+        case .lan: return lanPeerIP
+        case .tailscale: return tailscalePeerIP
+        case .pixelLan: return pixelLanIP
+        case .pixelTailscale: return pixelTailscaleIP
+        }
     }
 
     private func syncPeerRole() {
@@ -1390,4 +1535,32 @@ final class AppModel: ObservableObject {
             reply("{\"error\":\"unknown command: \(cmd) (try 'help')\"}")
         }
     }
+}
+
+/// A peer route field editable in the popover.
+enum PeerRouteField: CaseIterable {
+    case usb4, lan, tailscale, pixelLan, pixelTailscale
+
+    var label: String {
+        switch self {
+        case .usb4: return "PC USB4 / TB4 IP"
+        case .lan: return "PC LAN IP"
+        case .tailscale: return "PC Tailscale IP"
+        case .pixelLan: return "Pixel LAN IP"
+        case .pixelTailscale: return "Pixel Tailscale IP"
+        }
+    }
+}
+
+/// The settings UDPEngine.updateConfig uses; AppModel.applyAll calls it only when they change.
+struct UDPRouteSettings: Equatable {
+    let preference: TransportPreference
+    let role: HostRole
+    let usb4IP: String
+    let lanIP: String
+    let tsIP: String
+    let serialDevice: String
+    let pixelEnabled: Bool
+    let pixelLanIP: String
+    let pixelTsIP: String
 }

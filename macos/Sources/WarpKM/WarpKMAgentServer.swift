@@ -1099,41 +1099,47 @@ final class WarpKMAgentServer: @unchecked Sendable {
             if Self.configProblem() != nil { return Self.configUnreadableResult() }
             var updated: [String: Any] = [:]
             onMain { model in
-                if let ln = args["local_name"] as? String, !ln.trimmingCharacters(in: .whitespaces).isEmpty {
-                    model.localName = ln.trimmingCharacters(in: .whitespaces); updated["local_name"] = model.localName
-                }
-                if let r = (args["role"] as? String)?.lowercased(), let nr = HostRole(rawValue: r) {
-                    model.role = nr; updated["role"] = nr.rawValue
-                }
-                if let t = (args["transport"] as? String)?.lowercased() {
-                    if let tp = TransportPreference(rawValue: t == "ts" ? "tailscale" : t) {
-                        model.transportPreference = tp; updated["transport"] = tp.rawValue
+                // One apply and one config.json write for all the fields of this call (PERF-2).
+                model.batchUpdate {
+                    if let ln = args["local_name"] as? String, !ln.trimmingCharacters(in: .whitespaces).isEmpty {
+                        model.localName = ln.trimmingCharacters(in: .whitespaces); updated["local_name"] = model.localName
+                    }
+                    if let r = (args["role"] as? String)?.lowercased(), let nr = HostRole(rawValue: r) {
+                        model.role = nr; updated["role"] = nr.rawValue
+                    }
+                    if let t = (args["transport"] as? String)?.lowercased() {
+                        if let tp = TransportPreference(rawValue: t == "ts" ? "tailscale" : t) {
+                            model.transportPreference = tp; updated["transport"] = tp.rawValue
+                        }
+                    }
+                    if let hz = args["polling_rate_hz"] as? Int, let pr = PollingRate(rawValue: hz) {
+                        model.pollingRate = pr; updated["polling_rate_hz"] = hz
+                    }
+                    if let s = (args["sensitivity"] as? Double) ?? (args["sensitivity"] as? Int).map(Double.init) {
+                        let c = min(max(s, 0.4), 2.2)
+                        model.sensitivity = c; updated["sensitivity"] = (c * 100).rounded() / 100.0
+                    }
+                    if let b = args["barrier_ms"] as? Int {
+                        let c = min(max(b, 0), 500)
+                        model.barrierMs = c; updated["barrier_ms"] = c
+                    }
+                    if let sw = args["swap_cmd_ctrl"] as? Bool { model.swapCmdCtrl = sw; updated["swap_cmd_ctrl"] = sw }
+                    if let cs = args["clipboard_sync"] as? Bool { model.clipboardSync = cs; updated["clipboard_sync"] = cs }
+                    if let bp = args["binding_preset"] as? String, let p = BindingPreset.fromCLI(bp) {
+                        model.applyBindingPreset(p); updated["binding_preset"] = p.rawValue
                     }
                 }
-                if let hz = args["polling_rate_hz"] as? Int, let pr = PollingRate(rawValue: hz) {
-                    model.pollingRate = pr; updated["polling_rate_hz"] = hz
-                }
-                if let s = (args["sensitivity"] as? Double) ?? (args["sensitivity"] as? Int).map(Double.init) {
-                    let c = min(max(s, 0.4), 2.2)
-                    model.sensitivity = c; updated["sensitivity"] = (c * 100).rounded() / 100.0
-                }
-                if let b = args["barrier_ms"] as? Int {
-                    let c = min(max(b, 0), 500)
-                    model.barrierMs = c; updated["barrier_ms"] = c
-                }
-                if let sw = args["swap_cmd_ctrl"] as? Bool { model.swapCmdCtrl = sw; updated["swap_cmd_ctrl"] = sw }
-                if let cs = args["clipboard_sync"] as? Bool { model.clipboardSync = cs; updated["clipboard_sync"] = cs }
-                if let bp = args["binding_preset"] as? String, let p = BindingPreset.fromCLI(bp) {
-                    model.applyBindingPreset(p); updated["binding_preset"] = p.rawValue
-                }
-                var cfg = Self.loadSharedConfig()
-                if let sn = args["scroll_natural"] as? Bool { cfg["ScrollNatural"] = sn; updated["scroll_natural"] = sn }
-                if let ht = args["hotkey_toggle"] as? String { cfg["HotkeyToggle"] = ht; updated["hotkey_toggle"] = ht }
-                if let hp = args["hotkey_panic"] as? String { cfg["HotkeyPanic"] = hp; updated["hotkey_panic"] = hp }
+                model.flushPendingSave()
+                // Only the keys the model does not own are patched here, so this cannot write back
+                // values older than the model's own write.
+                var extra: [String: Any] = [:]
+                if let sn = args["scroll_natural"] as? Bool { extra["ScrollNatural"] = sn; updated["scroll_natural"] = sn }
+                if let ht = args["hotkey_toggle"] as? String { extra["HotkeyToggle"] = ht; updated["hotkey_toggle"] = ht }
+                if let hp = args["hotkey_panic"] as? String { extra["HotkeyPanic"] = hp; updated["hotkey_panic"] = hp }
                 // The guardrail flags can only be lowered here; refuseGuardrailEnable already refused true.
-                if let me = args["agent_mcp_enabled"] as? Bool, !me { cfg["agent_mcp_enabled"] = false; updated["agent_mcp_enabled"] = false }
-                if let inj = args["agent_allow_input_injection"] as? Bool, !inj { cfg["agent_allow_input_injection"] = false; updated["agent_allow_input_injection"] = false }
-                Self.saveSharedConfig(cfg)
+                if let me = args["agent_mcp_enabled"] as? Bool, !me { extra["agent_mcp_enabled"] = false; updated["agent_mcp_enabled"] = false }
+                if let inj = args["agent_allow_input_injection"] as? Bool, !inj { extra["agent_allow_input_injection"] = false; updated["agent_allow_input_injection"] = false }
+                if !extra.isEmpty { Self.saveSharedConfig(extra) }
             }
             broadcastStatusEvent()
             return (true, ["ok": true, "updated": updated, "preferences": buildPreferencesSnapshot()])
@@ -1182,7 +1188,7 @@ final class WarpKMAgentServer: @unchecked Sendable {
             ipArgs[field] = ip
         }
 
-        return onMain { model -> (Bool, [String: Any]) in
+        func apply(_ model: AppModel) -> (Bool, [String: Any]) {
             let isPrimary = (peerKey == "primary" || peerKey == "legion" || peerKey == "mac" || peerKey == model.primaryPeerName.lowercased())
             let isPixel = (peerKey == "pixel" || peerKey == "android" || peerKey == "secondary" || peerKey == model.pixelPeerName.lowercased())
 
@@ -1231,6 +1237,14 @@ final class WarpKMAgentServer: @unchecked Sendable {
                 return (false, ["ok": false, "error": "unknown_peer", "peer": peerKey])
             }
             return (false, ["ok": false, "error": "unknown_action", "action": action])
+        }
+
+        // One apply for all the fields of this call, written to config.json before the reply (PERF-2).
+        return onMain { model -> (Bool, [String: Any]) in
+            var result: (Bool, [String: Any]) = (false, ["ok": false, "error": "model_unavailable"])
+            model.batchUpdate { result = apply(model) }
+            model.flushPendingSave()
+            return result
         } ?? (false, ["ok": false, "error": "model_unavailable"])
     }
 

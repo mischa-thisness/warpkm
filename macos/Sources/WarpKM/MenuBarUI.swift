@@ -512,12 +512,12 @@ struct WarpKMPopoverView: View {
 
                 DisclosureGroup("Peer Endpoints", isExpanded: $model.uiShowEndpointsEditor) {
                     VStack(spacing: 6) {
-                        endpointRow("PC USB4 / TB4 IP", text: $model.usb4PeerIP)
-                        endpointRow("PC LAN IP", text: $model.lanPeerIP)
-                        endpointRow("PC Tailscale IP", text: $model.tailscalePeerIP)
+                        endpointRow(.usb4)
+                        endpointRow(.lan)
+                        endpointRow(.tailscale)
                         Divider().opacity(0.3)
-                        endpointRow("Pixel LAN IP", text: $model.pixelLanIP)
-                        endpointRow("Pixel Tailscale IP", text: $model.pixelTailscaleIP)
+                        endpointRow(.pixelLan)
+                        endpointRow(.pixelTailscale)
                     }
                     .padding(.top, 4)
                 }
@@ -627,7 +627,10 @@ struct WarpKMPopoverView: View {
                         }
                     ),
                     in: 0.0...1.0,
-                    step: 0.01
+                    step: 0.01,
+                    onEditingChanged: { editing in
+                        if !editing { model.flushPendingSave() }
+                    }
                 )
                 .controlSize(.small)
                 .disabled(activePortal.clampedSpan >= 0.999)
@@ -663,7 +666,10 @@ struct WarpKMPopoverView: View {
                         }
                     ),
                     in: 0.06...1.0,
-                    step: 0.01
+                    step: 0.01,
+                    onEditingChanged: { editing in
+                        if !editing { model.flushPendingSave() }
+                    }
                 )
                 .controlSize(.small)
                 Text("\(spanPct)%")
@@ -767,13 +773,25 @@ struct WarpKMPopoverView: View {
         .cornerRadius(6)
     }
 
-    private func endpointRow(_ label: String, text: Binding<String>) -> some View {
+    // Typing edits a draft; the route is validated and stored on Return or focus loss, so
+    // half-typed addresses are neither applied nor saved (ENG-15).
+    private func endpointRow(_ field: PeerRouteField) -> some View {
         HStack {
-            Text(label)
+            Text(field.label)
                 .font(.system(size: 11))
                 .foregroundColor(.secondary)
             Spacer()
-            TextField("", text: text)
+            TextField(
+                "",
+                text: Binding(
+                    get: { model.endpointText(field) },
+                    set: { model.editEndpoint(field, $0) }
+                ),
+                onEditingChanged: { editing in
+                    if !editing { model.commitEndpoint(field) }
+                },
+                onCommit: { model.commitEndpoint(field) }
+            )
                 .textFieldStyle(.roundedBorder)
                 .font(.system(size: 11, design: .monospaced))
                 .frame(width: 155)
@@ -1094,7 +1112,9 @@ struct WarpKMPopoverView: View {
                             .font(.system(size: 11, design: .monospaced))
                             .foregroundColor(.secondary)
                     }
-                    Slider(value: $model.sensitivity, in: 0.4...2.2, step: 0.05)
+                    Slider(value: $model.sensitivity, in: 0.4...2.2, step: 0.05) { editing in
+                        if !editing { model.flushPendingSave() }
+                    }
                 }
 
                 HStack {
@@ -1493,6 +1513,10 @@ struct DeskEdgeLayoutView: View {
                     } else {
                         model.legionPortal.position = newPos
                     }
+                }
+                .onEnded { _ in
+                    // The drag moved the portal in memory; write the settings once, now (PERF-2).
+                    model.flushPendingSave()
                 }
         )
         .position(blockCenter)

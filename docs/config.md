@@ -59,12 +59,19 @@ These rules keep four independent writers from destroying each other's settings,
    `warpkm-peer -log`) are 0600 too; `WarpKM.app` copies log lines to the system log only with
    `WARPKM_NSLOG=1`. On Windows the files inherit the user-only ACL of the profile folder. Keep
    `WARPKM_CONFIG_PATH` inside a folder only you can read.
+10. **Coalesced saves from the desktop apps.** `WarpKM.app` and `WarpKMWin` apply a settings change at
+   once but write `config.json` about 0.4 s after the last change of a burst (a slider move, a drag on
+   the desk canvas), and at once when the popover or flyout closes, a canvas drag ends,
+   `warp_preferences` or `warp_peers_config` changes settings, or the app quits. Another writer that edits the file within that window keeps its
+   own keys, because only the app's keys are patched in.
 
 Peer route keys (`Usb4PeerIp`, `LanPeerIp`, `TailscalePeerIp`, `PixelLanIp`, `PixelTailscaleIp`, and
 `Usb4Ip`/`LanIp`/`TailscaleIp` in `ExtraPeers`) hold plain IPv4 or IPv6 literals, or `""` for no route.
 Host names, IPv4 leading zeros and IPv6 zones are refused by `warp_peers_config` (`invalid_ip`), and the
 desktop apps refuse to start the Android peer over adb while `LanPeerIp` or `TailscalePeerIp` (the keys
-that reach the phone's shell) holds anything else.
+that reach the phone's shell) holds anything else. The peer IP boxes in the popover and flyout
+take a value on Return or when they lose focus, and keep the stored address when the entry is not an
+IP literal.
 
 ### Android peer bootstrap (`AndroidSerial`, `AndroidBinarySha256`)
 
