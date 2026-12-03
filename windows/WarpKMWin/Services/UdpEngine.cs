@@ -26,7 +26,9 @@ public sealed class UdpEngine : IDisposable
     };
     private TransportTag? _activeTag;
     private uint _lastMacSessionId;
-    private DateTime _lastMacRxUtc = DateTime.MinValue;
+    // Monotonic (WkmProto.MonotonicNowNs) receive times, 0 = never: a wall-clock step must not
+    // end or stretch a session (COR-41).
+    private ulong _lastMacRxNs;
 
     // Secondary peer (Android UHID)
     private bool _pixelEnabled = true;
@@ -38,7 +40,7 @@ public sealed class UdpEngine : IDisposable
     };
     private TransportTag? _pixelActiveTag;
     private uint _lastPixelSessionId;
-    private DateTime _lastPixelRxUtc = DateTime.MinValue;
+    private ulong _lastPixelRxNs;
     private long _txPackets;
     private long _rxPackets;
     private int _boundPort = WkmProto.DefaultPort;
@@ -586,9 +588,8 @@ public sealed class UdpEngine : IDisposable
     {
         lock (_stateLock)
         {
-            var dt = target == RemoteTarget.Pixel ? _lastPixelRxUtc : _lastMacRxUtc;
-            if (dt == DateTime.MinValue) return TimeSpan.MaxValue;
-            return DateTime.UtcNow - dt;
+            ulong last = target == RemoteTarget.Pixel ? _lastPixelRxNs : _lastMacRxNs;
+            return WkmProto.ElapsedSinceMonotonic(last);
         }
     }
 
@@ -611,7 +612,7 @@ public sealed class UdpEngine : IDisposable
         PeerPathInfo? best = null;
         foreach (var candidate in table.Values)
         {
-            if (candidate.IsAlive && (best == null || candidate.LastSeenUtc > best.LastSeenUtc)) best = candidate;
+            if (candidate.IsAlive && (best == null || candidate.LastSeenNs > best.LastSeenNs)) best = candidate;
         }
         return best?.Flags ?? 0;
     }
@@ -1239,26 +1240,26 @@ public sealed class UdpEngine : IDisposable
                         {
                             if (probe.Target == RemoteTarget.Pixel)
                             {
-                                _lastPixelRxUtc = DateTime.UtcNow;
+                                _lastPixelRxNs = WkmProto.MonotonicNowNs();
                                 if (_pixelPaths.TryGetValue(probe.Tag, out var pinfo))
                                 {
                                     var prevBand = LatencyClassifier.Classify(pinfo.LastRttMs, true);
                                     var nextBand = LatencyClassifier.Classify(rttMs, true);
                                     if (!pinfo.LastRttMs.HasValue || prevBand != nextBand || _uiVisible) needNotify = true;
                                     pinfo.LastRttMs = rttMs;
-                                    pinfo.LastSeenUtc = DateTime.UtcNow;
+                                    pinfo.LastSeenNs = WkmProto.MonotonicNowNs();
                                 }
                             }
                             else
                             {
-                                _lastMacRxUtc = DateTime.UtcNow;
+                                _lastMacRxNs = WkmProto.MonotonicNowNs();
                                 if (_paths.TryGetValue(probe.Tag, out var info))
                                 {
                                     var prevBand = LatencyClassifier.Classify(info.LastRttMs, true);
                                     var nextBand = LatencyClassifier.Classify(rttMs, true);
                                     if (!info.LastRttMs.HasValue || prevBand != nextBand || _uiVisible) needNotify = true;
                                     info.LastRttMs = rttMs;
-                                    info.LastSeenUtc = DateTime.UtcNow;
+                                    info.LastSeenNs = WkmProto.MonotonicNowNs();
                                 }
                             }
                         }
@@ -1302,8 +1303,8 @@ public sealed class UdpEngine : IDisposable
             // session (COR-26).
             lock (_stateLock)
             {
-                if (isPixelSender) _lastPixelRxUtc = DateTime.UtcNow;
-                else _lastMacRxUtc = DateTime.UtcNow;
+                if (isPixelSender) _lastPixelRxNs = WkmProto.MonotonicNowNs();
+                else _lastMacRxNs = WkmProto.MonotonicNowNs();
             }
 
             switch (msgType)
@@ -1339,7 +1340,7 @@ public sealed class UdpEngine : IDisposable
                                 Ip = srcIp,
                                 Port = src.Port,
                                 EndPoint = src,
-                                LastSeenUtc = DateTime.UtcNow,
+                                LastSeenNs = WkmProto.MonotonicNowNs(),
                                 LastRttMs = existingRtt,
                                 ScreenW = sw,
                                 ScreenH = sh,
@@ -1363,7 +1364,7 @@ public sealed class UdpEngine : IDisposable
                                 Ip = srcIp,
                                 Port = src.Port,
                                 EndPoint = src,
-                                LastSeenUtc = DateTime.UtcNow,
+                                LastSeenNs = WkmProto.MonotonicNowNs(),
                                 LastRttMs = existingRtt,
                                 ScreenW = sw,
                                 ScreenH = sh,

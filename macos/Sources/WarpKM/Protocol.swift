@@ -509,6 +509,14 @@ func monotonicNowNs() -> UInt64 {
     DispatchTime.now().uptimeNanoseconds
 }
 
+/// Seconds since a monotonicNowNs() stamp; .infinity for 0 (never). Peer liveness and safety
+/// timeouts use this instead of Date() so a wall-clock step cannot trip or stretch them (COR-41).
+func monotonicSecondsSince(_ stampNs: UInt64, now: UInt64 = monotonicNowNs()) -> TimeInterval {
+    if stampNs == 0 { return .infinity }
+    if now <= stampNs { return 0 }
+    return TimeInterval(now - stampNs) / 1_000_000_000.0
+}
+
 // MARK: - macOS CGKeyCode <-> USB HID Usage Page 0x07
 
 enum KeyCodeMapper {

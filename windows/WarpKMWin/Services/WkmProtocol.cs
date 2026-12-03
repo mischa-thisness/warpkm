@@ -68,6 +68,20 @@ public static class WkmProto
         return Is10Mhz ? unchecked((ulong)ts * 100UL) : (ulong)((double)ts * 1_000_000_000.0 / TickFreq);
     }
 
+    /// <summary>
+    /// Time elapsed since a MonotonicNowNs() stamp; TimeSpan.MaxValue for 0 (never). Liveness and
+    /// safety timeouts use this instead of DateTime.UtcNow so a wall-clock step cannot trip or
+    /// stretch them (COR-41).
+    /// </summary>
+    public static TimeSpan ElapsedSinceMonotonic(ulong stampNs) => ElapsedSinceMonotonic(stampNs, MonotonicNowNs());
+
+    internal static TimeSpan ElapsedSinceMonotonic(ulong stampNs, ulong nowNs)
+    {
+        if (stampNs == 0) return TimeSpan.MaxValue;
+        if (nowNs <= stampNs) return TimeSpan.Zero;
+        return TimeSpan.FromTicks((long)Math.Min((nowNs - stampNs) / 100UL, (ulong)long.MaxValue));
+    }
+
     public static void EncodeHeader(Span<byte> buf, byte msgType, uint seq, ulong tsNs, uint sessionId)
     {
         BinaryPrimitives.WriteUInt16LittleEndian(buf[0..2], Magic);
@@ -635,7 +649,8 @@ public sealed class PeerPathInfo
     public int Port { get; init; } = WkmProto.DefaultPort;
     public IPEndPoint EndPoint { get; init; } = new(IPAddress.Loopback, WkmProto.DefaultPort);
     public SocketAddress SocketAddress => _socketAddress ??= EndPoint.Serialize();
-    public DateTime LastSeenUtc { get; set; }
+    /// <summary>Monotonic receive time (WkmProto.MonotonicNowNs), 0 = never seen (COR-41).</summary>
+    public ulong LastSeenNs { get; set; }
     public double? LastRttMs { get; set; }
     public int ScreenW { get; set; }
     public int ScreenH { get; set; }
@@ -645,7 +660,9 @@ public sealed class PeerPathInfo
     /// <summary>HELLO / HELLO_ACK flags byte (WkmProto.HelloFlag*): whether the peer takes control now.</summary>
     public byte Flags { get; set; }
 
-    public bool IsAlive => (DateTime.UtcNow - LastSeenUtc).TotalSeconds < 4.0;
+    public bool IsAlive => WkmProto.ElapsedSinceMonotonic(LastSeenNs) < AliveWindow;
+
+    private static readonly TimeSpan AliveWindow = TimeSpan.FromSeconds(4);
 
     public string OsName => OsCode switch
     {
@@ -663,7 +680,7 @@ public sealed class PeerPathInfo
         Ip = Ip,
         Port = Port,
         EndPoint = EndPoint,
-        LastSeenUtc = LastSeenUtc,
+        LastSeenNs = LastSeenNs,
         LastRttMs = LastRttMs,
         ScreenW = ScreenW,
         ScreenH = ScreenH,

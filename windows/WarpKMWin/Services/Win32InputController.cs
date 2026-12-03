@@ -74,7 +74,6 @@ public sealed class Win32InputController : IDisposable
     private CrossingEdge _clientReturnEdge = CrossingEdge.Right;
     private int _clientEdgePushAccum;
     private ulong _clientEdgeHoverStartNs;
-    private DateTime _clientEnteredUtc = DateTime.MinValue;
     private ulong _clientEnteredNs;
     private double _clientFracX;
     private double _clientFracY;
@@ -1637,7 +1636,7 @@ public sealed class Win32InputController : IDisposable
         {
             canClient = _enabled && (_role == WarpRole.Client || _role == WarpRole.Dual) && !_controllingRemote;
             alreadyControlled = canClient && _clientControlled && _clientReturnEdge == ourEdge
-                && (DateTime.UtcNow - _clientEnteredUtc).TotalMilliseconds < 120;
+                && WkmProto.ElapsedSinceMonotonic(_clientEnteredNs).TotalMilliseconds < 120;
             portal = _macPortal;
         }
         if (!canClient)
@@ -1671,7 +1670,6 @@ public sealed class Win32InputController : IDisposable
             _clientEdgePushAccum = 0;
             _clientEdgeHoverStartNs = 0;
             _clientEdgeHoverActiveVolatile = false;
-            _clientEnteredUtc = DateTime.UtcNow;
             _clientEnteredNs = nowNs;
             _clientFracX = 0;
             _clientFracY = 0;

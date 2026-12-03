@@ -8,7 +8,8 @@ struct PeerPathInfo: Identifiable {
     var ip: String
     var port: UInt16
     var addr: sockaddr_in
-    var lastSeen: Date
+    /// Monotonic receive time (monotonicNowNs), 0 = never seen (COR-41).
+    var lastSeenNs: UInt64
     var lastRttMs: Double?
     var screenW: Int
     var screenH: Int
@@ -21,7 +22,7 @@ struct PeerPathInfo: Identifiable {
     var id: UInt8 { tag.rawValue }
 
     var isAlive: Bool {
-        Date().timeIntervalSince(lastSeen) < 4.0
+        monotonicSecondsSince(lastSeenNs) < 4.0
     }
 
     var osName: String {
@@ -67,7 +68,9 @@ final class UDPEngine {
         .tailscale: "",
     ]
     private var lastLegionSessionID: UInt32 = 0
-    private var lastLegionRxDate: Date = .distantPast
+    // Monotonic receive times (monotonicNowNs), 0 = never: a wall-clock step must not end or
+    // stretch a session (COR-41).
+    private var lastLegionRxNs: UInt64 = 0
 
     // Secondary peer (Android UHID cursor/keyboard client)
     private var pixelEnabled: Bool = true
@@ -79,7 +82,7 @@ final class UDPEngine {
     private var pixelActiveTag: TransportTag? = nil
     private var cachedPixelActiveAddr: sockaddr_in? = nil
     private var lastPixelSessionID: UInt32 = 0
-    private var lastPixelRxDate: Date = .distantPast
+    private var lastPixelRxNs: UInt64 = 0
     private var activeControlTarget: RemoteTarget = .legion
 
     private var preference: TransportPreference = .auto
@@ -511,7 +514,7 @@ final class UDPEngine {
         let table = target == .pixel ? pixelPaths : paths
         let active = target == .pixel ? pixelActiveTag : activeTag
         if let t = active, let p = table[t], p.isAlive { return p.flags }
-        return table.values.filter { $0.isAlive }.max(by: { $0.lastSeen < $1.lastSeen })?.flags ?? 0
+        return table.values.filter { $0.isAlive }.max(by: { $0.lastSeenNs < $1.lastSeenNs })?.flags ?? 0
     }
 
     /// Whether the target says it would take an ENTER now (or does not say, as older peers).
@@ -1012,12 +1015,12 @@ final class UDPEngine {
         stateLock.lock()
         defer { stateLock.unlock() }
         if target == .pixel {
-            return Date().timeIntervalSince(lastPixelRxDate)
+            return monotonicSecondsSince(lastPixelRxNs)
         }
         if preference == .usbHID && serialFD >= 0 {
             return 0
         }
-        return Date().timeIntervalSince(lastLegionRxDate)
+        return monotonicSecondsSince(lastLegionRxNs)
     }
 
     /// Seconds since any packet from the primary peer, over any route and regardless of the
@@ -1025,7 +1028,7 @@ final class UDPEngine {
     func timeSinceLastPrimaryPacket() -> TimeInterval {
         stateLock.lock()
         defer { stateLock.unlock() }
-        return Date().timeIntervalSince(lastLegionRxDate)
+        return monotonicSecondsSince(lastLegionRxNs)
     }
 
     private func recomputeActivePath() {
@@ -1171,23 +1174,23 @@ final class UDPEngine {
                     let clientSendNs = readU64LE(ptr, 24)
                     let peerProcUs = readU32LE(ptr, 32)
                     let rttMs = Double(recvNs &- clientSendNs) / 1_000_000.0
-                    let now = Date()
+                    let now = monotonicNowNs()
 
                     if benchID == self.probeBenchID || benchID == self.pixelProbeBenchID {
                         self.stateLock.lock()
                         if let (target, tag, _) = self.pendingProbes.removeValue(forKey: seq) {
                             if target == .pixel {
-                                self.lastPixelRxDate = now
+                                self.lastPixelRxNs = now
                                 if var info = self.pixelPaths[tag] {
                                     info.lastRttMs = rttMs
-                                    info.lastSeen = now
+                                    info.lastSeenNs = now
                                     self.pixelPaths[tag] = info
                                 }
                             } else {
-                                self.lastLegionRxDate = now
+                                self.lastLegionRxNs = now
                                 if var info = self.paths[tag] {
                                     info.lastRttMs = rttMs
-                                    info.lastSeen = now
+                                    info.lastSeenNs = now
                                     self.paths[tag] = info
                                 }
                             }
@@ -1196,9 +1199,9 @@ final class UDPEngine {
                     } else {
                         self.stateLock.lock()
                         if self.isPixelSenderLocked(srcAddr: senderAddr) {
-                            self.lastPixelRxDate = now
+                            self.lastPixelRxNs = now
                         } else {
-                            self.lastLegionRxDate = now
+                            self.lastLegionRxNs = now
                         }
                         if benchID == self.activeBenchID, self.benchSentTimes.removeValue(forKey: seq) != nil {
                             self.benchSamples.append((rttMs, peerProcUs))
@@ -1220,12 +1223,12 @@ final class UDPEngine {
                         self.storeU32LE(rptr, 32, UInt32((monotonicNowNs() &- recvNs) / 1000))
                         self.rawSendUnsafe(rptr, count: 36, fd: fd, to: senderAddr)
                     }
-                    let now = Date()
+                    let now = monotonicNowNs()
                     self.stateLock.lock()
                     if self.isPixelSenderLocked(srcAddr: senderAddr) {
-                        self.lastPixelRxDate = now
+                        self.lastPixelRxNs = now
                     } else {
-                        self.lastLegionRxDate = now
+                        self.lastLegionRxNs = now
                     }
                     self.stateLock.unlock()
                     return
@@ -1242,7 +1245,7 @@ final class UDPEngine {
                     let h = Int(readU16LE(ptr, 24))
                     let osCode = ptr[26]
                     let peerFlags = ptr[27]
-                    let now = Date()
+                    let now = monotonicNowNs()
 
                     var restartedTarget: RemoteTarget? = nil
                     self.stateLock.lock()
@@ -1260,14 +1263,14 @@ final class UDPEngine {
                             restartedTarget = .pixel
                         }
                         if peerSession != 0 { self.lastPixelSessionID = peerSession }
-                        self.lastPixelRxDate = now
+                        self.lastPixelRxNs = now
                         let existingRtt = self.pixelPaths[tag]?.lastRttMs
                         self.pixelPaths[tag] = PeerPathInfo(
                             tag: tag,
                             ip: srcIP,
                             port: srcPort,
                             addr: senderAddr,
-                            lastSeen: now,
+                            lastSeenNs: now,
                             lastRttMs: existingRtt,
                             screenW: w,
                             screenH: h,
@@ -1283,14 +1286,14 @@ final class UDPEngine {
                             self.lastClientSeqSessionID = 0
                         }
                         if peerSession != 0 { self.lastLegionSessionID = peerSession }
-                        self.lastLegionRxDate = now
+                        self.lastLegionRxNs = now
                         let existingRtt = self.paths[tag]?.lastRttMs
                         self.paths[tag] = PeerPathInfo(
                             tag: tag,
                             ip: srcIP,
                             port: srcPort,
                             addr: senderAddr,
-                            lastSeen: now,
+                            lastSeenNs: now,
                             lastRttMs: existingRtt,
                             screenW: w,
                             screenH: h,
@@ -1334,14 +1337,14 @@ final class UDPEngine {
                         return
                     }
                     let norm = readU16LE(ptr, 22)
-                    let now = Date()
+                    let now = monotonicNowNs()
                     self.stateLock.lock()
                     let fromPixel = self.isPixelSenderLocked(srcAddr: senderAddr)
                     let fromTarget: RemoteTarget = fromPixel ? .pixel : .legion
                     if fromPixel {
-                        self.lastPixelRxDate = now
+                        self.lastPixelRxNs = now
                     } else {
-                        self.lastLegionRxDate = now
+                        self.lastLegionRxNs = now
                     }
                     let key = (peerSession, seq)
                     let isDup: Bool
@@ -1368,26 +1371,26 @@ final class UDPEngine {
 
                 case WKMProto.msgEnterAck:
                     guard n >= 24 else { return }
-                    let now = Date()
+                    let now = monotonicNowNs()
                     self.stateLock.lock()
                     let fromPixel = self.isPixelSenderLocked(srcAddr: senderAddr)
                     if fromPixel {
-                        self.lastPixelRxDate = now
+                        self.lastPixelRxNs = now
                     } else {
-                        self.lastLegionRxDate = now
+                        self.lastLegionRxNs = now
                     }
                     self.stateLock.unlock()
                     self.onEnterAcked?(fromPixel ? .pixel : .legion)
 
                 case WKMProto.msgClipboardText:
                     if n > WKMProto.headerSize {
-                        let now = Date()
+                        let now = monotonicNowNs()
                         self.stateLock.lock()
                         let fromPixel = self.isPixelSenderLocked(srcAddr: senderAddr)
                         if fromPixel {
-                            self.lastPixelRxDate = now
+                            self.lastPixelRxNs = now
                         } else {
-                            self.lastLegionRxDate = now
+                            self.lastLegionRxNs = now
                         }
                         self.stateLock.unlock()
                         let data = Data(bytes: ptr.advanced(by: WKMProto.headerSize), count: n - WKMProto.headerSize)
@@ -1403,13 +1406,13 @@ final class UDPEngine {
                         return
                     }
                     let norm = readU16LE(ptr, 22)
-                    let now = Date()
+                    let now = monotonicNowNs()
                     self.stateLock.lock()
                     if self.isPixelSenderLocked(srcAddr: senderAddr) {
                         self.stateLock.unlock()
                         return
                     }
-                    self.lastLegionRxDate = now
+                    self.lastLegionRxNs = now
                     let dupEnter = (self.lastEnterKey.0 == peerSession && self.lastEnterKey.1 == seq)
                     if !dupEnter {
                         self.lastEnterKey = (peerSession, seq)
@@ -1424,7 +1427,7 @@ final class UDPEngine {
 
                 case WKMProto.msgMouseRel:
                     guard n >= 26 else { return }
-                    let now = Date()
+                    let now = monotonicNowNs()
                     self.stateLock.lock()
                     if self.isPixelSenderLocked(srcAddr: senderAddr) {
                         self.stateLock.unlock()
@@ -1440,7 +1443,7 @@ final class UDPEngine {
                     self.lastClientMouseSeq = seq
                     self.lastClientSeqSessionID = peerSession
                     self.hasClientMouseSeq = true
-                    self.lastLegionRxDate = now
+                    self.lastLegionRxNs = now
                     self.stateLock.unlock()
                     let dx = Int16(bitPattern: readU16LE(ptr, 20))
                     let dy = Int16(bitPattern: readU16LE(ptr, 22))
@@ -1448,25 +1451,25 @@ final class UDPEngine {
 
                 case WKMProto.msgMouseBtn:
                     guard n >= 22 else { return }
-                    let now = Date()
+                    let now = monotonicNowNs()
                     self.stateLock.lock()
                     if self.isPixelSenderLocked(srcAddr: senderAddr) {
                         self.stateLock.unlock()
                         return
                     }
-                    self.lastLegionRxDate = now
+                    self.lastLegionRxNs = now
                     self.stateLock.unlock()
                     self.onClientMouseBtn?(ptr[20], ptr[21] != 0)
 
                 case WKMProto.msgMouseWheel:
                     guard n >= 25 else { return }
-                    let now = Date()
+                    let now = monotonicNowNs()
                     self.stateLock.lock()
                     if self.isPixelSenderLocked(srcAddr: senderAddr) {
                         self.stateLock.unlock()
                         return
                     }
-                    self.lastLegionRxDate = now
+                    self.lastLegionRxNs = now
                     self.stateLock.unlock()
                     let dx = Int16(bitPattern: readU16LE(ptr, 20))
                     let dy = Int16(bitPattern: readU16LE(ptr, 22))
@@ -1474,38 +1477,38 @@ final class UDPEngine {
 
                 case WKMProto.msgKey:
                     guard n >= 24 else { return }
-                    let now = Date()
+                    let now = monotonicNowNs()
                     self.stateLock.lock()
                     if self.isPixelSenderLocked(srcAddr: senderAddr) {
                         self.stateLock.unlock()
                         return
                     }
-                    self.lastLegionRxDate = now
+                    self.lastLegionRxNs = now
                     self.stateLock.unlock()
                     let hid = readU16LE(ptr, 20)
                     let down = ptr[22] != 0
                     self.onClientKey?(hid, down)
 
                 case WKMProto.msgReleaseAll:
-                    let now = Date()
+                    let now = monotonicNowNs()
                     self.stateLock.lock()
                     if self.isPixelSenderLocked(srcAddr: senderAddr) {
                         self.stateLock.unlock()
                         return
                     }
-                    self.lastLegionRxDate = now
+                    self.lastLegionRxNs = now
                     self.stateLock.unlock()
                     self.onClientReleaseAll?()
 
                 case WKMProto.msgRoleSync:
                     guard n >= 22 else { return }
-                    let now = Date()
+                    let now = monotonicNowNs()
                     self.stateLock.lock()
                     if self.isPixelSenderLocked(srcAddr: senderAddr) {
                         self.stateLock.unlock()
                         return
                     }
-                    self.lastLegionRxDate = now
+                    self.lastLegionRxNs = now
                     self.stateLock.unlock()
                     // A role change rewrites and persists local settings, so it is taken only from an
                     // authenticated primary peer (PairingSecret set) and only with valid values (SEC-7).
