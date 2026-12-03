@@ -7,7 +7,13 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <!-- Per-monitor v2 DPI awareness lives in app.manifest. ApplicationHighDpiMode only
+         configures Windows Forms startup code, which this WPF app does not use (COR-20). -->
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <!-- WFAC010 is the Windows Forms analyzer asking for ApplicationHighDpiMode instead of a manifest
+         DPI setting. That property is honoured only by Windows Forms startup code; WPF reads the
+         manifest, so the manifest is the right place here. -->
+    <NoWarn>$(NoWarn);WFAC010</NoWarn>
     <AssemblyName>WarpKMWin</AssemblyName>
     <RootNamespace>WarpKMWin</RootNamespace>
     <ApplicationIcon Condition="Exists('Assets\warpkm.ico')">Assets\warpkm.ico</ApplicationIcon>

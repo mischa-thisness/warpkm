@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Input;
 using System.Windows.Media;
@@ -69,9 +70,16 @@ public partial class WarpKMWindow : Window
             ? WinForms.Screen.FromPoint(anchorPhysical.Value)
             : (WinForms.Screen.PrimaryScreen ?? WinForms.Screen.FromPoint(WinForms.Cursor.Position));
         var pt = anchorPhysical ?? WinForms.Cursor.Position;
+        // The process is per-monitor DPI aware (app.manifest), so Screen and Cursor report
+        // physical pixels. Lay out in the target monitor's DIPs, then convert the result back to
+        // physical pixels and into the DIPs of the monitor the window is on right now, which is
+        // what WPF uses to place Left/Top. A move onto a monitor with another scale triggers
+        // WM_DPICHANGED, SizeChanged, and one more pass here with matching scales.
+        double targetScale = MonitorScaleAt(pt);
         var dpi = VisualTreeHelper.GetDpi(this);
-        double sx = dpi.DpiScaleX > 0 ? dpi.DpiScaleX : 1.0;
-        double sy = dpi.DpiScaleY > 0 ? dpi.DpiScaleY : 1.0;
+        double currentScale = dpi.DpiScaleX > 0 ? dpi.DpiScaleX : 1.0;
+        double sx = targetScale;
+        double sy = targetScale;
 
         double waLeft = screen.WorkingArea.Left / sx;
         double waTop = screen.WorkingArea.Top / sy;
@@ -103,8 +111,34 @@ public partial class WarpKMWindow : Window
         left = Math.Max(waLeft - 4, Math.Min(left, waRight - w + 4));
         top = Math.Max(waTop - 4, Math.Min(top, waBottom - h + 4));
 
-        Left = Math.Round(left);
-        Top = Math.Round(top);
+        Left = Math.Round(left * targetScale / currentScale);
+        Top = Math.Round(top * targetScale / currentScale);
+    }
+
+    private const uint MONITOR_DEFAULTTONEAREST = 2;
+    private const int MDT_EFFECTIVE_DPI = 0;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct POINT { public int X; public int Y; }
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr MonitorFromPoint(POINT pt, uint dwFlags);
+
+    [DllImport("shcore.dll")]
+    private static extern int GetDpiForMonitor(IntPtr hmonitor, int dpiType, out uint dpiX, out uint dpiY);
+
+    /// <summary>Scale factor (1.0 = 96 DPI) of the monitor that contains a physical point.</summary>
+    private static double MonitorScaleAt(System.Drawing.Point physical)
+    {
+        try
+        {
+            IntPtr mon = MonitorFromPoint(new POINT { X = physical.X, Y = physical.Y }, MONITOR_DEFAULTTONEAREST);
+            if (mon != IntPtr.Zero && GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, out uint dx, out _) == 0 && dx > 0)
+                return dx / 96.0;
+        }
+        catch (DllNotFoundException) { }
+        catch (EntryPointNotFoundException) { }
+        return 1.0;
     }
 
     private void Window_PreviewKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
