@@ -21,8 +21,18 @@ final class WarpKMAgentServer: @unchecked Sendable {
     private weak var model: AppModel?
     private let sessionId = "warpkmmac-" + UUID().uuidString.prefix(12).lowercased()
     private let acceptQueue = DispatchQueue(label: "dev.warpkm.mcp.accept", qos: .utility)
-    private let sseLock = NSLock()
-    private var sseClients: [Int32] = []
+    // Event streams live on sseQueue: the fan-out, the shared ping timer and every close of a
+    // registered stream run there, never on main. A registered fd is owned by its read source and
+    // closed only by that source's cancel handler.
+    private let sseQueue = DispatchQueue(label: "dev.warpkm.mcp.sse", qos: .utility)
+    private var sseClients: [Int32: DispatchSourceRead] = [:]   // sseQueue only
+    private var ssePingTimer: DispatchSourceTimer?              // sseQueue only
+    private var statusBroadcastPending = false                  // sseQueue only
+    static let maxSseClients = 16
+    static let sseWriteTimeout: TimeInterval = 2
+    static let ssePingSeconds = 20
+    private static let ssePing = Data(": ping\n\n".utf8)
+    private static let timestampFormatter = ISO8601DateFormatter()
     private var listenFD: Int32 = -1
     private var running: Bool = false
     private(set) var port: UInt16 = 18433
@@ -402,41 +412,68 @@ final class WarpKMAgentServer: @unchecked Sendable {
             Darwin.close(listenFD)
             listenFD = -1
         }
-        sseLock.lock()
-        let clients = sseClients
-        sseClients.removeAll()
-        sseLock.unlock()
-        for cfd in clients { Darwin.close(cfd) }
+        sseQueue.async { [weak self] in
+            guard let self = self else { return }
+            for fd in Array(self.sseClients.keys) { self.dropSseClient(fd) }
+            self.ssePingTimer?.cancel()
+            self.ssePingTimer = nil
+        }
     }
 
     var isListening: Bool { running && listenFD >= 0 }
 
+    /// Queues a status frame for every event stream. Safe to call from main: the snapshot (which
+    /// reads config.json) and the socket writes happen on sseQueue, and a burst of calls (one per
+    /// crossing) collapses into one frame that carries the latest state.
     func broadcastStatusEvent() {
-        sseLock.lock()
-        let hasClients = !sseClients.isEmpty
-        sseLock.unlock()
-        guard hasClients else { return }
-        let json = Self.encodeJSONString(buildStatusSnapshot(), pretty: false)
-        broadcastSseEvent("status", jsonData: json)
+        sseQueue.async { [weak self] in
+            guard let self = self, !self.sseClients.isEmpty, !self.statusBroadcastPending else { return }
+            self.statusBroadcastPending = true
+            self.sseQueue.async { [weak self] in
+                guard let self = self else { return }
+                self.statusBroadcastPending = false
+                guard !self.sseClients.isEmpty else { return }
+                self.fanOutSse(Self.sseFrame("status", Self.encodeJSONString(self.buildStatusSnapshot(), pretty: false)))
+            }
+        }
     }
 
     func broadcastSseEvent(_ eventName: String, jsonData: String) {
-        sseLock.lock()
-        let clients = sseClients
-        sseLock.unlock()
-        guard !clients.isEmpty else { return }
+        let payload = Self.sseFrame(eventName, jsonData)
+        sseQueue.async { [weak self] in self?.fanOutSse(payload) }
+    }
+
+    private static func sseFrame(_ eventName: String, _ jsonData: String) -> Data {
         let singleLine = jsonData.replacingOccurrences(of: "\r", with: "").replacingOccurrences(of: "\n", with: " ")
-        let payload = Data("event: \(eventName)\ndata: \(singleLine)\n\n".utf8)
+        return Data("event: \(eventName)\ndata: \(singleLine)\n\n".utf8)
+    }
+
+    /// sseQueue only. Stream sockets carry SO_SNDTIMEO = sseWriteTimeout, so a subscriber that
+    /// stopped reading costs at most that long once its buffer is full, and is then dropped.
+    private func fanOutSse(_ payload: Data) {
         var dead: [Int32] = []
-        for fd in clients {
-            if !sendAll(fd, payload) { dead.append(fd) }
+        for fd in sseClients.keys where !sendAll(fd, payload) { dead.append(fd) }
+        for fd in dead { dropSseClient(fd) }
+    }
+
+    /// sseQueue only. Unregisters a stream; its read source's cancel handler does the one close.
+    private func dropSseClient(_ fd: Int32) {
+        guard let source = sseClients.removeValue(forKey: fd) else { return }
+        source.cancel()
+        if sseClients.isEmpty {
+            ssePingTimer?.cancel()
+            ssePingTimer = nil
         }
-        if !dead.isEmpty {
-            sseLock.lock()
-            sseClients.removeAll { dead.contains($0) }
-            sseLock.unlock()
-            for fd in dead { Darwin.close(fd) }
-        }
+    }
+
+    /// sseQueue only. One timer pings every stream instead of a parked thread per subscriber.
+    private func ensureSsePingTimer() {
+        guard ssePingTimer == nil else { return }
+        let timer = DispatchSource.makeTimerSource(queue: sseQueue)
+        timer.schedule(deadline: .now() + .seconds(Self.ssePingSeconds), repeating: .seconds(Self.ssePingSeconds))
+        timer.setEventHandler { [weak self] in self?.fanOutSse(Self.ssePing) }
+        timer.resume()
+        ssePingTimer = timer
     }
 
     private func acceptLoop() {
@@ -464,6 +501,7 @@ final class WarpKMAgentServer: @unchecked Sendable {
             var sent = 0
             while sent < data.count {
                 let n = Darwin.send(fd, base.advanced(by: sent), data.count - sent, 0)
+                if n < 0 && errno == EINTR { continue }
                 if n <= 0 { return false }
                 sent += n
             }
@@ -494,47 +532,55 @@ final class WarpKMAgentServer: @unchecked Sendable {
         if method != "HEAD" && !body.isEmpty { _ = sendAll(fd, body) }
     }
 
-    private func handleSseClient(_ fd: Int32) {
-        sseLock.lock()
-        let tooMany = sseClients.count >= 16
-        if !tooMany { sseClients.append(fd) }
-        sseLock.unlock()
+    static func makeTimeval(_ seconds: TimeInterval) -> timeval {
+        // A zero timeval means "no timeout" to SO_RCVTIMEO/SO_SNDTIMEO, so never go below 1 ms.
+        let clamped = max(0.001, seconds)
+        let whole = Int(clamped)
+        let usec = Int32(min(999_999, (clamped - Double(whole)) * 1_000_000))
+        return timeval(tv_sec: whole, tv_usec: usec)
+    }
 
-        if tooMany {
-            sendHTTP(fd, status: 503, contentType: "application/json", body: Data("{\"ok\":false,\"error\":\"too_many_sse_clients\"}".utf8), method: "GET")
-            return
-        }
+    private static func setSocketTimeout(_ fd: Int32, _ option: Int32, _ seconds: TimeInterval) {
+        var tv = makeTimeval(seconds)
+        setsockopt(fd, SOL_SOCKET, option, &tv, socklen_t(MemoryLayout<timeval>.size))
+    }
 
-        let hdr = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nCache-Control: no-cache, no-transform\r\nConnection: keep-alive\r\nX-Accel-Buffering: no\r\n\r\n"
-        guard sendAll(fd, Data(hdr.utf8)) else {
-            sseLock.lock(); sseClients.removeAll { $0 == fd }; sseLock.unlock()
-            return
-        }
-
-        let initial = Self.encodeJSONString(buildStatusSnapshot(), pretty: false)
-            .replacingOccurrences(of: "\r", with: "").replacingOccurrences(of: "\n", with: " ")
-        _ = sendAll(fd, Data("event: status\ndata: \(initial)\n\n".utf8))
-
-        let ping = Data(": ping\n\n".utf8)
-        while running {
-            for _ in 0..<20 {
-                if !running { break }
-                usleep(1_000_000)
+    /// Takes ownership of `fd`: from here on it is closed on sseQueue, either at once (refused or
+    /// failed handshake) or by the read source's cancel handler once the stream is dropped.
+    private func handleSseClient(_ fd: Int32, release: @escaping (Int32) -> Void) {
+        Self.setSocketTimeout(fd, SO_SNDTIMEO, Self.sseWriteTimeout)
+        sseQueue.async { [weak self] in
+            guard let self = self, self.running else { release(fd); return }
+            guard self.sseClients.count < Self.maxSseClients else {
+                self.sendHTTP(fd, status: 503, contentType: "application/json", body: Data("{\"ok\":false,\"error\":\"too_many_sse_clients\"}".utf8), method: "GET")
+                release(fd)
+                return
             }
-            sseLock.lock()
-            let active = sseClients.contains(fd)
-            sseLock.unlock()
-            if !active || !running { break }
-            if !sendAll(fd, ping) { break }
-        }
+            let hdr = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nCache-Control: no-cache, no-transform\r\nConnection: keep-alive\r\nX-Accel-Buffering: no\r\n\r\n"
+            let initial = Self.sseFrame("status", Self.encodeJSONString(self.buildStatusSnapshot(), pretty: false))
+            guard self.sendAll(fd, Data(hdr.utf8)), self.sendAll(fd, initial) else { release(fd); return }
 
-        sseLock.lock()
-        sseClients.removeAll { $0 == fd }
-        sseLock.unlock()
+            // The read side only tells us when the subscriber goes away; anything it sends is dropped.
+            // The handler holds the server strongly; cancelling the source releases it.
+            let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: self.sseQueue)
+            source.setEventHandler {
+                var buf = [UInt8](repeating: 0, count: 512)
+                let n = Darwin.recv(fd, &buf, buf.count, MSG_DONTWAIT)
+                if n > 0 { return }
+                if n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) { return }
+                self.dropSseClient(fd)
+            }
+            source.setCancelHandler { release(fd) }
+            self.sseClients[fd] = source
+            source.resume()
+            self.ensureSsePingTimer()
+        }
     }
 
     private func handleClient(_ fd: Int32, remoteIP: String) {
-        defer { Darwin.close(fd) }
+        // One owner closes fd: this function, unless it hands an event stream to sseQueue.
+        var ownsFD = true
+        defer { if ownsFD { Darwin.close(fd) } }
         var noSigPipe: Int32 = 1
         setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
         var tv = timeval(tv_sec: 10, tv_usec: 0)
@@ -627,7 +673,8 @@ final class WarpKMAgentServer: @unchecked Sendable {
                 sendHTTP(fd, status: 503, contentType: "application/json", body: Data("{\"ok\":false,\"error\":\"agent_mcp_disabled\"}".utf8), method: method)
                 return
             }
-            handleSseClient(fd)
+            ownsFD = false
+            handleSseClient(fd, release: { Darwin.close($0) })
             return
         }
 
@@ -1197,7 +1244,7 @@ final class WarpKMAgentServer: @unchecked Sendable {
                     "agent_allow_input_injection": Self.isInputInjectionAllowed(cfg: cfg),
                     "remote_token_configured": !Self.resolveToken(cfg: cfg).isEmpty
                 ],
-                "ts_utc": ISO8601DateFormatter().string(from: Date())
+                "ts_utc": Self.timestampFormatter.string(from: Date())
             ]
         } ?? ["ok": false, "error": "model_unavailable"]
     }

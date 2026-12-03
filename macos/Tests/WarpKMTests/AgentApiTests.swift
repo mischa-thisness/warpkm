@@ -81,4 +81,15 @@ final class AgentApiTests: XCTestCase {
             XCTAssertNil(WarpKMAgentServer.refuseGuardrailEnable(["action": "set", key: false]), key)
         }
     }
+
+    func testSocketTimeoutsAreNeverZero() {
+        // A zero timeval disables SO_RCVTIMEO/SO_SNDTIMEO, so a spent deadline must still time out.
+        for seconds in [-1.0, 0.0, 0.0000001] {
+            let tv = WarpKMAgentServer.makeTimeval(seconds)
+            XCTAssertTrue(tv.tv_sec > 0 || tv.tv_usec > 0, "\(seconds)")
+        }
+        let tv = WarpKMAgentServer.makeTimeval(2.5)
+        XCTAssertEqual(tv.tv_sec, 2)
+        XCTAssertEqual(tv.tv_usec, 500_000)
+    }
 }
