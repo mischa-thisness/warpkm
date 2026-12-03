@@ -43,6 +43,9 @@ Copy-Item -Path (Join-Path $stageDir '*') -Destination $publishDir -Recurse -For
 Remove-Item -Recurse -Force $stageDir -ErrorAction SilentlyContinue
 
 Write-Host "==> Published: $(Join-Path $publishDir 'WarpKMWin.exe')"
+Write-Host "    To run WarpKMWin elevated, copy this folder to `$env:ProgramFiles\WarpKM from an elevated shell"
+Write-Host "    and start it from there (README: Elevation). Elevated from this folder, which any program you"
+Write-Host "    run can modify, it reports a diagnostics issue and registers Start at login without elevation."
 
 if ($RestartTray) {
     Write-Host "==> Restarting \WarpKM-Peer ..."

@@ -1705,6 +1705,10 @@ public sealed class WarpKMAgentServer : IDisposable
         var issues = new List<string>();
         if (!_vm.Udp.IsListening) issues.Add("UDP WKM1 socket is not bound on port 48890.");
         if (!_vm.IsElevated) issues.Add("WarpKMWin is not elevated; UAC/Administrator windows may block Win32 input injection (UIPI).");
+        if (SystemHelpers.ElevationLocationProblem() is string elevationProblem) issues.Add(elevationProblem);
+        string adbPath = SystemHelpers.FindAdbExecutable(out string? adbRefused) ?? "";
+        if (adbRefused != null && adbPath.Length == 0)
+            issues.Add($"adb.exe at {adbRefused} is in a user-writable folder, which an elevated WarpKMWin does not run; install Android Platform-Tools under %ProgramFiles%.");
         if (_vm.PortalsConflict) issues.Add("Primary peer and Android peer edge portals overlap on the same screen edge.");
         if (string.IsNullOrWhiteSpace(cfg.Usb4PeerIp) && string.IsNullOrWhiteSpace(cfg.LanPeerIp) && string.IsNullOrWhiteSpace(cfg.TailscalePeerIp))
             issues.Add("No routes configured for primary peer.");
@@ -1740,7 +1744,7 @@ public sealed class WarpKMAgentServer : IDisposable
             usb4 = new { bridge_up = usb4.BridgeUp, local_ip = usb4.LocalIp ?? "", interface_name = usb4.InterfaceName },
             config = new { path = WarpConfig.ConfigPath, exists = File.Exists(WarpConfig.ConfigPath), portal_conflict = _vm.PortalsConflict },
             peers_reachable = (snap.Active.HasValue ? 1 : 0) + (pxSnap.Active.HasValue ? 1 : 0),
-            adb_executable = SystemHelpers.FindAdbExecutable() ?? "",
+            adb_executable = adbPath,
             issues,
             network_interfaces = ifaces
         };

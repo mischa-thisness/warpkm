@@ -433,60 +433,206 @@ public static class SystemHelpers
     {
         try
         {
-            var psi = new ProcessStartInfo("schtasks.exe", "/Query /TN WarpKM-Peer")
-            {
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true
-            };
-            using var proc = Process.Start(psi);
-            if (proc == null) return false;
-            proc.WaitForExit(2000);
-            return proc.ExitCode == 0;
+            return RunSchtasks(new[] { "/Query", "/TN", StartupTaskName }, 2000);
         }
         catch { return false; }
     }
 
+    /// <summary>The running WarpKMWin.exe.</summary>
+    public static string ExecutablePath => Environment.ProcessPath ?? Path.Combine(AppContext.BaseDirectory, "WarpKMWin.exe");
+
+    /// <summary>
+    /// True when <paramref name="path"/> lies under %ProgramFiles% or %ProgramFiles(x86)%, which only
+    /// administrators can write by default. An elevated WarpKMWin runs code only from there (SEC-9):
+    /// anything in the user's profile or clone can be replaced by any program the user runs.
+    /// </summary>
+    public static bool IsInAdminOnlyLocation(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return false;
+        string full;
+        try { full = Path.GetFullPath(path); }
+        catch { return false; }
+        foreach (var folder in new[] { Environment.SpecialFolder.ProgramFiles, Environment.SpecialFolder.ProgramFilesX86 })
+        {
+            string root = Environment.GetFolderPath(folder);
+            if (string.IsNullOrEmpty(root)) continue;
+            root = root.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            if (full.StartsWith(root, StringComparison.OrdinalIgnoreCase)) return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Why this elevated process is a privilege-escalation risk, or null. Elevated from a folder the
+    /// user can write (the default publish folder inside the clone), any program running as the user
+    /// can swap WarpKMWin.exe or its DLLs and get administrator rights at the next start.
+    /// </summary>
+    public static string? ElevationLocationProblem()
+    {
+        if (!IsElevated() || IsInAdminOnlyLocation(ExecutablePath)) return null;
+        return $"WarpKMWin is elevated but runs from a user-writable folder ({ExecutablePath}). Copy the publish " +
+               "folder to %ProgramFiles%\\WarpKM from an elevated shell and start it from there, or run it without elevation.";
+    }
+
+    private const string StartupTaskName = "WarpKM-Peer";
+
+    /// <summary>
+    /// Registers (or removes) the WarpKM-Peer logon task. The task runs elevated (RunLevel Highest)
+    /// only when this process is elevated and WarpKMWin.exe is installed under %ProgramFiles%;
+    /// otherwise it runs with the user's normal rights (RunLevel Limited), see SEC-9. The task is
+    /// written with %SystemRoot%\System32\schtasks.exe and a task XML file, not through PowerShell,
+    /// so no module or profile from the user's folders is loaded into an elevated process.
+    /// </summary>
     public static bool SetStartAtLogin(bool enable)
     {
         try
         {
-            string exePath = Environment.ProcessPath ?? Path.Combine(AppContext.BaseDirectory, "WarpKMWin.exe");
-            if (enable)
+            if (!enable)
+                return RunSchtasks(new[] { "/Delete", "/TN", StartupTaskName, "/F" }, 5000);
+
+            string exePath = ExecutablePath;
+            bool elevated = IsElevated();
+            bool runElevated = elevated && IsInAdminOnlyLocation(exePath);
+            if (elevated && !runElevated)
+                Log($"[startup] registering {StartupTaskName} without elevation: {exePath} is in a user-writable folder. " +
+                    "Install WarpKMWin under %ProgramFiles%\\WarpKM to start it elevated at logon.");
+
+            string xml = BuildStartupTaskXml(exePath, runElevated);
+            string xmlPath = Path.Combine(Path.GetTempPath(), $"warpkm-task-{Guid.NewGuid():N}.xml");
+            byte[] body = System.Text.Encoding.Unicode.GetPreamble().Concat(System.Text.Encoding.Unicode.GetBytes(xml)).ToArray();
+            File.WriteAllBytes(xmlPath, body);
+            try
             {
-                string ps = $@"
-$action = New-ScheduledTaskAction -Execute '{exePath.Replace("'", "''")}' -Argument '--tray'
-$trigger = New-ScheduledTaskTrigger -AtLogOn -User ""$env:COMPUTERNAME\$env:USERNAME""
-$principal = New-ScheduledTaskPrincipal -UserId ""$env:COMPUTERNAME\$env:USERNAME"" -LogonType Interactive -RunLevel Highest
-$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)
-Register-ScheduledTask -TaskName 'WarpKM-Peer' -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null";
-                return RunHiddenPowerShell(ps);
+                // Reopened read-only without write or delete sharing and compared with what was
+                // written, then held while schtasks reads it: nothing can swap the command line in
+                // between.
+                using var hold = new FileStream(xmlPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+                var check = new byte[body.Length + 1];
+                int n = hold.ReadAtLeast(check, check.Length, throwOnEndOfStream: false);
+                if (n != body.Length || !check.AsSpan(0, n).SequenceEqual(body))
+                {
+                    Log($"[startup] {StartupTaskName} not registered: the task file changed before it was read");
+                    return false;
+                }
+                return RunSchtasks(new[] { "/Create", "/TN", StartupTaskName, "/XML", xmlPath, "/F" }, 5000);
             }
-            else
+            finally
             {
-                return RunHiddenPowerShell("Unregister-ScheduledTask -TaskName 'WarpKM-Peer' -Confirm:$false -ErrorAction SilentlyContinue");
+                try { File.Delete(xmlPath); } catch { }
             }
         }
-        catch { return false; }
+        catch (Exception ex)
+        {
+            Log($"[startup] {StartupTaskName} not changed: {ex.Message}");
+            return false;
+        }
     }
 
-    public static string? FindAdbExecutable()
+    /// <summary>
+    /// Task Scheduler XML for the logon task: the same settings the PowerShell registration used
+    /// (logon trigger for this user, no battery limits, no time limit, ignore a second instance,
+    /// three restarts one minute apart).
+    /// </summary>
+    internal static string BuildStartupTaskXml(string exePath, bool runElevated)
     {
-        string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        // adb.exe only: a .cmd/.bat wrapper would have to run through cmd.exe, which re-parses the
-        // arguments (SEC-5).
-        string[] candidates =
+        string user;
+        using (var id = WindowsIdentity.GetCurrent())
+            user = id.User?.Value ?? id.Name;
+        static string Esc(string v) => System.Security.SecurityElement.Escape(v) ?? "";
+        return $@"<?xml version=""1.0"" encoding=""UTF-16""?>
+<Task version=""1.2"" xmlns=""http://schemas.microsoft.com/windows/2004/02/mit/task"">
+  <RegistrationInfo><Description>WarpKM tray at logon</Description></RegistrationInfo>
+  <Triggers>
+    <LogonTrigger><Enabled>true</Enabled><UserId>{Esc(user)}</UserId></LogonTrigger>
+  </Triggers>
+  <Principals>
+    <Principal id=""Author"">
+      <UserId>{Esc(user)}</UserId>
+      <LogonType>InteractiveToken</LogonType>
+      <RunLevel>{(runElevated ? "HighestAvailable" : "LeastPrivilege")}</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <RestartOnFailure><Interval>PT1M</Interval><Count>3</Count></RestartOnFailure>
+    <Enabled>true</Enabled>
+  </Settings>
+  <Actions Context=""Author"">
+    <Exec><Command>{Esc(exePath)}</Command><Arguments>--tray</Arguments></Exec>
+  </Actions>
+</Task>
+";
+    }
+
+    private static bool RunSchtasks(IEnumerable<string> args, int timeoutMs)
+    {
+        var psi = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "schtasks.exe"))
         {
-            Path.Combine(home, "AppData", "Local", "Microsoft", "WinGet", "Packages", "Google.PlatformTools_Microsoft.Winget.Source_8wekyb3d8bbwe", "platform-tools", "adb.exe"),
-            Path.Combine(home, "AppData", "Local", "Android", "Sdk", "platform-tools", "adb.exe"),
-            "adb.exe"
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true
         };
+        foreach (var a in args) psi.ArgumentList.Add(a);
+        using var p = Process.Start(psi);
+        if (p == null) return false;
+        var stdout = p.StandardOutput.ReadToEndAsync();
+        var stderr = p.StandardError.ReadToEndAsync();
+        if (!p.WaitForExit(timeoutMs))
+        {
+            try { p.Kill(); } catch { }
+            return false;
+        }
+        return p.ExitCode == 0;
+    }
+
+    private const string WinGetPlatformTools = "Google.PlatformTools_Microsoft.Winget.Source_8wekyb3d8bbwe";
+
+    public static string? FindAdbExecutable() => FindAdbExecutable(out _);
+
+    /// <summary>
+    /// The absolute path of adb.exe, or null. Never a bare name (which Windows would resolve from
+    /// the application and current directories) and never a .cmd/.bat wrapper. An elevated
+    /// WarpKMWin only accepts an adb.exe under %ProgramFiles% (SEC-9); <paramref name="refused"/>
+    /// then names the user-writable copy it skipped, if any.
+    /// </summary>
+    public static string? FindAdbExecutable(out string? refused)
+    {
+        refused = null;
+        bool elevated = IsElevated();
+        string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        string programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+        var candidates = new List<string>
+        {
+            Path.Combine(programFiles, "WinGet", "Packages", WinGetPlatformTools, "platform-tools", "adb.exe"),
+            Path.Combine(programFiles, "Android", "platform-tools", "adb.exe"),
+            Path.Combine(home, "AppData", "Local", "Microsoft", "WinGet", "Packages", WinGetPlatformTools, "platform-tools", "adb.exe"),
+            Path.Combine(home, "AppData", "Local", "Android", "Sdk", "platform-tools", "adb.exe"),
+        };
+        foreach (string entry in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
+        {
+            string dir = entry.Trim().Trim('"');
+            // Relative PATH entries would resolve against the current directory.
+            if (dir.Length == 0 || !Path.IsPathFullyQualified(dir)) continue;
+            candidates.Add(Path.Combine(dir, "adb.exe"));
+        }
         foreach (var c in candidates)
         {
-            if (c.Contains('\\') && File.Exists(c)) return c;
+            string full;
+            try { full = Path.GetFullPath(c); }
+            catch { continue; }
+            if (!File.Exists(full)) continue;
+            if (elevated && !IsInAdminOnlyLocation(full))
+            {
+                refused ??= full;
+                continue;
+            }
+            return full;
         }
-        return "adb.exe";
+        return null;
     }
 
     /// <summary>
@@ -514,8 +660,15 @@ Register-ScheduledTask -TaskName 'WarpKM-Peer' -Action $action -Trigger $trigger
                 macLanIp = PeerAddress.Normalize(macLanIp)!;
                 macTsIp = PeerAddress.Normalize(macTsIp)!;
 
-                string? adb = FindAdbExecutable();
-                if (string.IsNullOrEmpty(adb)) return false;
+                string? adb = FindAdbExecutable(out string? refusedAdb);
+                if (string.IsNullOrEmpty(adb))
+                {
+                    Log(refusedAdb != null
+                        ? $"[pixel] StartPeer: WarpKMWin is elevated and only runs adb.exe from %ProgramFiles%; {refusedAdb} is in a user-writable folder. " +
+                          "Install Android Platform-Tools under %ProgramFiles% (for example winget install Google.PlatformTools --scope machine) or run WarpKMWin without elevation."
+                        : "[pixel] StartPeer: adb.exe not found (Android Platform-Tools)");
+                    return false;
+                }
 
                 string serial = FindFirstOnlineAdbDevice(adb);
                 if (string.IsNullOrEmpty(serial))
@@ -709,20 +862,5 @@ Register-ScheduledTask -TaskName 'WarpKM-Peer' -Action $action -Trigger $trigger
             return stdoutTask.Wait(250) ? stdoutTask.Result : "";
         }
         catch { return ""; }
-    }
-
-    private static bool RunHiddenPowerShell(string script)
-    {
-        var psi = new ProcessStartInfo("powershell.exe", $"-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command \"{script.Replace("\"", "\\\"")}\"")
-        {
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true
-        };
-        using var p = Process.Start(psi);
-        if (p == null) return false;
-        p.WaitForExit(5000);
-        return p.ExitCode == 0;
     }
 }

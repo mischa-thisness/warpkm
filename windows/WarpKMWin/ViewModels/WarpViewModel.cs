@@ -128,6 +128,7 @@ public sealed class WarpViewModel : INotifyPropertyChanged, IDisposable
         _cfg.MacPortal ??= EdgePortal.DefaultMac;
         _cfg.PixelPortal ??= EdgePortal.DefaultPixel;
         _isElevated = SystemHelpers.IsElevated();
+        if (SystemHelpers.ElevationLocationProblem() is string elevationProblem) SystemHelpers.Log($"[startup] {elevationProblem}");
         _startAtLogin = SystemHelpers.IsScheduledTaskInstalled();
 
         Udp = new UdpEngine();

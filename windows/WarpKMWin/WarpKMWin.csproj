@@ -13,6 +13,9 @@
     <ApplicationIcon Condition="Exists('Assets\warpkm.ico')">Assets\warpkm.ico</ApplicationIcon>
     <Version>0.5.0</Version>
     <Product>WarpKM — Ultra-Low-Latency Multi-Peer KVM</Product>
+    <!-- Ignore DOTNET_STARTUP_HOOKS: the user's environment must not be able to load code into
+         an elevated WarpKMWin (SEC-9). -->
+    <StartupHookSupport>false</StartupHookSupport>
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="WarpKMWin.Tests" />

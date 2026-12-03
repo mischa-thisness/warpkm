@@ -242,6 +242,14 @@ cd warpkm\windows
 ```
 `build.ps1` makes a framework-dependent single file that runs on the .NET 10 Desktop Runtime (LTS, patched through Windows Update / Microsoft Update). `.\build.ps1 -SelfContained` bundles the runtime instead, so the target PC needs no .NET install; rebuild it after each .NET servicing release to pick up runtime security fixes.
 
+**Elevation.** WarpKMWin works without administrator rights, except that Windows (UIPI) blocks its input injection into elevated windows. To run it elevated, install it where only administrators can write, from an elevated PowerShell:
+```powershell
+New-Item -ItemType Directory -Force "$env:ProgramFiles\WarpKM" | Out-Null
+Copy-Item .\WarpKMWin\publish\* "$env:ProgramFiles\WarpKM" -Recurse -Force
+& "$env:ProgramFiles\WarpKM\WarpKMWin.exe" --tray
+```
+An elevated WarpKMWin started from a user-writable folder (such as `publish\` in your clone) logs and reports a `warp_diagnostics` issue, because any program you run could replace the files there and inherit administrator rights. *Start at login* registers the `WarpKM-Peer` task to run elevated only when WarpKMWin is elevated and installed under `%ProgramFiles%`; otherwise the task runs with your normal rights. Re-enable *Start at login* after upgrading to replace a task registered by an older version. An elevated WarpKMWin also runs `adb.exe` only from under `%ProgramFiles%` (for example `winget install Google.PlatformTools --scope machine` from an elevated shell); a non-elevated one also finds the per-user WinGet and Android SDK copies and `adb.exe` on `PATH`. It never runs an `adb.cmd`/`.bat` wrapper.
+
 *(Allow `UDP 48890` inbound on your Private network in Windows Defender Firewall for peer heartbeats and input handoff.)*
 
 #### macOS (`WarpKM.app`) + Cross-Compiled Go Peers
