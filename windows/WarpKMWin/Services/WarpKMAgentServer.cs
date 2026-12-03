@@ -2069,7 +2069,9 @@ public sealed class WarpKMAgentServer : IDisposable
         {
             Console.Error.WriteLine($"[warpkm-mcp] WARNING: WARPKM_URL {baseUrl} is plain HTTP; the token crosses the network in clear");
         }
-        using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(12) };
+        // The token goes to the WARPKM_URL host only: never through a system or HTTP_PROXY proxy,
+        // and redirects are not followed.
+        using var http = new HttpClient(new HttpClientHandler { UseProxy = false, AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(12) };
         using var reader = new StreamReader(Console.OpenStandardInput(), Encoding.UTF8);
         using var writer = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)) { AutoFlush = true };
 

@@ -58,7 +58,9 @@ server, then `python3 tools/dev.py test`.
    - **Bridges.** The stdio bridges attach the token only when `WARPKM_URL` names a loopback host
      (`127.0.0.0/8`, `::1`, `localhost`) or a host listed in `WARPKM_TOKEN_HOSTS`
      (comma-separated); for any other host they send no token and say so on stderr, and for an
-     allowed non-loopback `http://` URL they warn that the token is sent in clear.
+     allowed non-loopback `http://` URL they warn that the token is sent in clear. They connect
+     to that host directly, never through an HTTP proxy (`HTTP_PROXY` or the system proxy), and
+     do not follow redirects.
 3. `agent_mcp_enabled: false` is a kill switch: everything except the two discovery documents
    answers 503 `agent_mcp_disabled`.
 4. Every JSON response carries `Cache-Control: no-store`.

@@ -1952,6 +1952,18 @@ class WarpKMStandaloneEngine:
 _warned_urls: set = set()
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """urllib keeps Authorization on a redirect to another host; the bridge never follows one."""
+
+    def redirect_request(self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> None:
+        return None
+
+
+# The token goes to the WARPKM_URL host and nowhere else: no HTTP_PROXY/HTTPS_PROXY (urllib would
+# send even a 127.0.0.1 request, token and clipboard text included, through one) and no redirects.
+_bridge_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+
+
 def proxy_to_live_mcp(raw_line: str) -> Optional[Tuple[int, str]]:
     port = resolve_mcp_port()
     base_url = os.environ.get("WARPKM_URL", f"http://127.0.0.1:{port}").rstrip("/")
@@ -1974,7 +1986,7 @@ def proxy_to_live_mcp(raw_line: str) -> Optional[Tuple[int, str]]:
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=4.0) as resp:
+        with _bridge_opener.open(req, timeout=4.0) as resp:
             return resp.status, resp.read().decode("utf-8", errors="replace")
     except urllib.error.HTTPError as e:
         body = e.read().decode("utf-8", errors="replace")

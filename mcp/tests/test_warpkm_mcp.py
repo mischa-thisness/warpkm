@@ -212,12 +212,22 @@ class _FakeApp(http.server.BaseHTTPRequestHandler):
         rid = body.get("id") if isinstance(body, dict) else None
         if mode == "absent":
             self._reply(404, b"")
+        elif mode == "redirect":
+            self.send_response(302)
+            self.send_header("Location", self.server.redirect_to)  # type: ignore[attr-defined]
+            self.send_header("Content-Length", "0")
+            self.end_headers()
         elif rid == 1:
             self._reply(200, json.dumps({"jsonrpc": "2.0", "id": 1, "result": {"proxied": True}}).encode())
         elif rid == 2:
             self._reply(202, b"")
         else:
             self._reply(503, json.dumps({"ok": False, "error": "agent_mcp_disabled"}).encode())
+
+    def do_GET(self) -> None:  # noqa: N802 - http.server naming
+        # Only reached by a followed redirect (urllib turns a redirected POST into a GET).
+        type(self).seen.append({"path": self.path, "auth": self.headers.get("Authorization"), "body": None})
+        self._reply(404, b"")
 
     def _reply(self, status: int, payload: bytes) -> None:
         self.send_response(status)
@@ -288,20 +298,22 @@ class HttpSecurityTests(IsolatedConfig):
 class StdioTests(IsolatedConfig):
     """The default stdio transport, run as a subprocess the way MCP clients start it."""
 
-    def _fake_app(self, mode: str) -> str:
+    def _fake_app(self, mode: str, redirect_to: str = "") -> str:
         _FakeApp.seen = []
         srv = http.server.HTTPServer(("127.0.0.1", 0), _FakeApp)
         srv.mode = mode  # type: ignore[attr-defined]
+        srv.redirect_to = redirect_to  # type: ignore[attr-defined]
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         self.addCleanup(srv.server_close)
         self.addCleanup(srv.shutdown)
         return f"http://127.0.0.1:{srv.server_address[1]}"
 
-    def _run_stdio(self, url: str, lines: List[str], token: str = "") -> List[Dict[str, Any]]:
+    def _run_stdio(self, url: str, lines: List[str], token: str = "", extra_env: Optional[Dict[str, str]] = None) -> List[Dict[str, Any]]:
         env = dict(os.environ)
         env["WARPKM_URL"] = url
         if token:
             env["WARPKM_MCP_TOKEN"] = token
+        env.update(extra_env or {})
         proc = subprocess.run(
             [sys.executable, str(MCP_SCRIPT)],
             input="\n".join(lines) + "\n",
@@ -354,6 +366,27 @@ class StdioTests(IsolatedConfig):
             {"ok": False, "error": "agent_mcp_disabled"},
         ])
         self.assertEqual([r["auth"] for r in _FakeApp.seen], ["Bearer placeholder-token"] * 3)
+
+    def test_bridge_ignores_http_proxy_settings(self) -> None:
+        # urllib would send a 127.0.0.1 request, token included, through HTTP_PROXY; the closed
+        # port below stands in for a proxy that must never see it.
+        url = self._fake_app("present")
+        proxy = {k: "http://127.0.0.1:9" for k in ("HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy")}
+        proxy.update({"NO_PROXY": "", "no_proxy": ""})
+        out = self._run_stdio(url, [json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})],
+                              token="placeholder-token", extra_env=proxy)
+        self.assertEqual(out, [{"jsonrpc": "2.0", "id": 1, "result": {"proxied": True}}])
+        self.assertEqual([r["auth"] for r in _FakeApp.seen], ["Bearer placeholder-token"])
+
+    def test_bridge_does_not_follow_redirects_with_the_token(self) -> None:
+        target = self._fake_app("present")
+        _FakeApp.seen = []
+        url = self._fake_app("redirect", redirect_to=target + "/mcp")
+        out = self._run_stdio(url, [json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})], token="placeholder-token")
+        # Only the redirecting server was contacted; the bridge answered from its standalone engine.
+        self.assertEqual([r["auth"] for r in _FakeApp.seen], ["Bearer placeholder-token"])
+        self.assertEqual(len(out), 1)
+        self.assertNotEqual(out[0].get("result"), {"proxied": True})
 
 
 if __name__ == "__main__":

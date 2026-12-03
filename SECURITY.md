@@ -14,7 +14,7 @@ WarpKM is designed for **zero-cloud, local-network / point-to-point USB4 / priva
 1. **Loopback-Only MCP & REST Default:**
    - The embedded Streamable HTTP MCP, REST API v1, OpenAPI 3.1, Agent Manifest, and SSE server (`WarpKM.app`, `WarpKMWin.exe`, `warpkm-peer`, and `mcp/warpkm_mcp.py`) binds to `127.0.0.1:18433` by default.
    - Binding to a non-loopback interface (`WARPKM_MCP_HOST`, `warpkm-peer -mcp-http`, `warpkm_mcp.py --http --host`) is refused unless the Bearer token (`agent_remote_token` or `WARPKM_MCP_TOKEN`) is at least 32 characters. There is no TLS, so the token crosses that network in clear and the server logs a warning: prefer a Tailscale address or an SSH tunnel. 10 wrong tokens from one address within 60 s answer `429 too_many_auth_failures` for the rest of the window.
-   - The stdio bridges (`warpkm_mcp.py`, `WarpKMWin.exe --mcp`) send the token only to a loopback `WARPKM_URL` or to a host listed in `WARPKM_TOKEN_HOSTS`.
+   - The stdio bridges (`warpkm_mcp.py`, `WarpKMWin.exe --mcp`) send the token only to a loopback `WARPKM_URL` or to a host listed in `WARPKM_TOKEN_HOSTS`, directly (never through an HTTP proxy) and without following redirects.
 2. **Browser CSRF & DNS-Rebinding Protection:**
    - All HTTP endpoints reject any request containing a browser `Origin:` header with `403 Forbidden` (`browser_origin_forbidden`).
    - Without a token, a request whose `Host` header is not a loopback address or `localhost` is rejected with `403 host_not_allowed`, so a web page whose DNS name rebinds to `127.0.0.1` cannot read status, config or diagnostics. With a token, the token is the defence: a browser cannot attach it.
