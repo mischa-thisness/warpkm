@@ -1112,9 +1112,9 @@ struct WarpKMPopoverView: View {
                             .font(.system(size: 11, design: .monospaced))
                             .foregroundColor(.secondary)
                     }
-                    Slider(value: $model.sensitivity, in: 0.4...2.2, step: 0.05) { editing in
+                    Slider(value: $model.sensitivity, in: 0.4...2.2, step: 0.05, onEditingChanged: { editing in
                         if !editing { model.flushPendingSave() }
-                    }
+                    })
                 }
 
                 HStack {
