@@ -2587,8 +2587,34 @@ def make_http_handler(engine: WarpKMStandaloneEngine):
     return WarpKMHTTPHandler
 
 
+class _ThreadingHTTPServer6(_ThreadingHTTPServer):
+    address_family = socket.AF_INET6
+
+
+def normalize_bind_host(host: str) -> str:
+    """--host without URL brackets: "[::1]" -> "::1"."""
+    h = host.strip()
+    if h.startswith("[") and h.endswith("]"):
+        h = h[1:-1]
+    return h
+
+
+def make_http_server(host: str, port: int, handler: Any) -> _ThreadingHTTPServer:
+    """The HTTP server bound to host, with an IPv6 socket for an IPv6 literal such as ::1
+    (HTTPServer itself is IPv4-only, so binding "::1" used to fail at startup: COR-35)."""
+    h = normalize_bind_host(host)
+    cls = _ThreadingHTTPServer6 if ":" in h else _ThreadingHTTPServer
+    return cls((h, port), handler)
+
+
+def url_host(host: str) -> str:
+    """host as it appears in a URL: IPv6 literals in brackets."""
+    return f"[{host}]" if ":" in host else host
+
+
 def serve_http(host: str, port: int) -> int:
     cfg = load_config()
+    host = normalize_bind_host(host)
     if host != "localhost" and not is_loopback_ip(host):
         why = remote_bind_refusal(resolve_remote_token(cfg))
         if why:
@@ -2597,9 +2623,13 @@ def serve_http(host: str, port: int) -> int:
         else:
             sys.stderr.write(f"[warpkm-mcp] WARNING: serving the control API on {host} over plain HTTP; the token crosses the network in clear. Prefer a Tailscale address or an SSH tunnel.\n")
     engine = WarpKMStandaloneEngine(port=port)
-    srv = _ThreadingHTTPServer((host, port), make_http_handler(engine))
+    try:
+        srv = make_http_server(host, port, make_http_handler(engine))
+    except OSError as exc:
+        sys.stderr.write(f"[warpkm-mcp] cannot listen on {url_host(host)}:{port}: {exc}\n")
+        return 1
     engine.port = srv.server_address[1]
-    sys.stderr.write(f"[warpkm-mcp] Streamable HTTP MCP + REST + SSE listening on http://{host}:{engine.port}/mcp\n")
+    sys.stderr.write(f"[warpkm-mcp] Streamable HTTP MCP + REST + SSE listening on http://{url_host(host)}:{engine.port}/mcp\n")
     sys.stderr.flush()
     try:
         srv.serve_forever()
@@ -3388,6 +3418,29 @@ def run_self_test() -> int:
                     os.environ.pop("WARPKM_URL", None)
                 else:
                     os.environ["WARPKM_URL"] = prev_url
+            # 13. --host ::1 (COR-35): the server binds an IPv6 socket instead of failing at startup.
+            if not socket.has_ipv6:
+                print("[SKIP] --host ::1: this Python has no IPv6 support")
+            else:
+                try:
+                    srv6 = make_http_server("[::1]", 0, make_http_handler(WarpKMStandaloneEngine(port=0)))
+                except OSError as exc:
+                    srv6 = None
+                    print(f"[SKIP] --host ::1: IPv6 loopback unavailable here ({exc})")
+                if srv6 is not None:
+                    threading.Thread(target=srv6.serve_forever, daemon=True).start()
+                    try:
+                        c6 = http.client.HTTPConnection("::1", srv6.server_address[1], timeout=5.0)
+                        c6.request("GET", "/.well-known/agent.json", headers={"Authorization": f"Bearer {resolve_remote_token()}"})
+                        r6 = c6.getresponse()
+                        m6 = json.loads(r6.read() or b"{}")
+                        c6.close()
+                        check("--host ::1 binds an IPv6 socket and serves discovery",
+                              srv6.socket.family == socket.AF_INET6 and r6.status == 200 and m6.get("name") == "warpkm", (r6.status, m6))
+                    finally:
+                        srv6.shutdown()
+                        srv6.server_close()
+
             probe_long = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
                                      "params": {"name": "warp_probe_routes", "arguments": {"samples": 10, "timeout_ms": 2000}}})
             check("bridge: read timeout covers a long probe, 30 s otherwise",
