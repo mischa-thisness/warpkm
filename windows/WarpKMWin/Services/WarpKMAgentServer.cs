@@ -2125,13 +2125,12 @@ public sealed class WarpKMAgentServer : IDisposable
                 if (!string.IsNullOrEmpty(token))
                     reqMsg.Headers.TryAddWithoutValidation("Authorization", $"Bearer {token}");
                 using var respMsg = await http.SendAsync(reqMsg).ConfigureAwait(false);
-                if (respMsg.StatusCode == HttpStatusCode.Accepted) continue;
                 string body = await respMsg.Content.ReadAsStringAsync().ConfigureAwait(false);
-                if (!string.IsNullOrWhiteSpace(body))
-                {
-                    await writer.WriteLineAsync(body.Trim()).ConfigureAwait(false);
-                    continue;
-                }
+                // The app answered, so the request is not re-run locally; a refusal (403 token,
+                // 503 kill switch, ...) reaches the client as a JSON-RPC error with its id.
+                string? reply = BridgeReply(trimmed, (int)respMsg.StatusCode, body);
+                if (reply != null) await writer.WriteLineAsync(reply).ConfigureAwait(false);
+                continue;
             }
             catch { }
 
@@ -2149,6 +2148,63 @@ public sealed class WarpKMAgentServer : IDisposable
                 await writer.WriteLineAsync(fallbackResp.ToJsonString(CompactJson)).ConfigureAwait(false);
         }
         return 0;
+    }
+
+    /// <summary>
+    /// Whether a stdin line expects a reply, and its id. Unparseable or non-object messages
+    /// expect one with a null id, as the server answers them with an error.
+    /// </summary>
+    internal static (bool ExpectsReply, JsonNode? Id) BridgeRequestId(string requestLine)
+    {
+        JsonNode? msg;
+        try { msg = JsonNode.Parse(requestLine); }
+        catch (JsonException) { return (true, null); }
+        if (msg is not JsonObject obj) return (true, null);
+        string? method = obj["method"] is JsonValue mv && mv.TryGetValue<string>(out var m) ? m : null;
+        if (!obj.ContainsKey("id") || (method != null && method.StartsWith("notifications/", StringComparison.Ordinal)))
+            return (false, null);
+        return (true, obj["id"]?.DeepClone());
+    }
+
+    /// <summary>
+    /// The stdout line for the live app's HTTP answer to <paramref name="requestLine"/>, or null
+    /// when nothing is due. A JSON-RPC response passes through unchanged whatever the status;
+    /// anything else (the {"ok":false,"error":...} body of a 403 or a 503 kill switch) is wrapped
+    /// as a JSON-RPC error with the request's id so the client can match it (COR-14).
+    /// </summary>
+    internal static string? BridgeReply(string requestLine, int status, string body)
+    {
+        string text = (body ?? "").Trim();
+        JsonNode? parsed = null;
+        if (text.Length > 0)
+        {
+            try { parsed = JsonNode.Parse(text); }
+            catch (JsonException) { parsed = null; }
+        }
+        if (parsed is JsonObject po && po.ContainsKey("jsonrpc") && (po.ContainsKey("result") || po.ContainsKey("error")))
+            return text;
+        var (expectsReply, id) = BridgeRequestId(requestLine);
+        if (!expectsReply)
+        {
+            if (status < 200 || status > 299)
+                Console.Error.WriteLine($"[warpkm-mcp] WarpKM app answered a notification with HTTP {status}: {(text.Length > 200 ? text[..200] : text)}");
+            return null;
+        }
+        string message;
+        if (parsed is JsonObject eo && eo["error"] is JsonValue ev && ev.TryGetValue<string>(out var errCode))
+            message = $"WarpKM app refused the request (HTTP {status}): {errCode}";
+        else if (text.Length == 0)
+            message = $"WarpKM app answered HTTP {status} with an empty body";
+        else
+            message = $"WarpKM app answered HTTP {status} without a JSON-RPC response";
+        var data = new JsonObject
+        {
+            ["http_status"] = status,
+            ["body"] = parsed?.DeepClone() ?? JsonValue.Create(text.Length > 2000 ? text[..2000] : text)
+        };
+        var err = JsonRpcError(id, -32000, message);
+        err["error"]!.AsObject()["data"] = data;
+        return err.ToJsonString(CompactJson);
     }
 
     private static async Task<JsonObject?> HandleStandaloneRpcAsync(JsonObject req)

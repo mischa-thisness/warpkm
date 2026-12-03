@@ -60,7 +60,10 @@ server, then `python3 tools/dev.py test`.
      (comma-separated); for any other host they send no token and say so on stderr, and for an
      allowed non-loopback `http://` URL they warn that the token is sent in clear. They connect
      to that host directly, never through an HTTP proxy (`HTTP_PROXY` or the system proxy), and
-     do not follow redirects.
+     do not follow redirects. A JSON-RPC response from the app is passed through as is; any
+     other answer (a 403, the 503 kill switch, an empty or non-JSON body) reaches the client as
+     JSON-RPC error -32000 with the request's `id` and `data: {"http_status", "body"}`, and the
+     request is not run locally. Notifications get no line.
 3. `agent_mcp_enabled: false` is a kill switch: everything except the two discovery documents
    answers 503 `agent_mcp_disabled`.
 4. Every JSON response carries `Cache-Control: no-store`.

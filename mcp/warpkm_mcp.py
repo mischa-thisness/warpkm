@@ -2112,12 +2112,56 @@ def proxy_to_live_mcp(raw_line: str) -> Optional[Tuple[int, str]]:
         with _bridge_opener.open(req, timeout=4.0) as resp:
             return resp.status, resp.read().decode("utf-8", errors="replace")
     except urllib.error.HTTPError as e:
-        body = e.read().decode("utf-8", errors="replace")
-        if e.code in (400, 403, 503):
-            return e.code, body
-        return None
+        # The app answered, so the request is not re-run locally: bridge_reply turns the status
+        # (403 token, 503 kill switch, 429 lockout, ...) into a JSON-RPC error for the client.
+        return e.code, e.read().decode("utf-8", errors="replace")
     except Exception:
         return None
+
+
+def _bridge_request_id(raw_line: str) -> Tuple[bool, Any]:
+    """(whether the message expects a reply, its id). Unparseable or non-object messages expect
+    one, with id null, as the server would answer them with an error."""
+    try:
+        msg = json.loads(raw_line)
+    except ValueError:
+        return True, None
+    if not isinstance(msg, dict):
+        return True, None
+    method = msg.get("method")
+    if "id" not in msg or (isinstance(method, str) and method.startswith("notifications/")):
+        return False, None
+    return True, msg["id"]
+
+
+def bridge_reply(raw_line: str, status: int, body: str) -> Optional[str]:
+    """The stdout line for the live app's HTTP answer to raw_line, or None when nothing is due.
+
+    A JSON-RPC response passes through unchanged (whatever the status). Anything else, such as
+    the {"ok":false,"error":...} bodies of a 403 or a 503 kill switch, is wrapped as a JSON-RPC
+    error carrying the request's id, so the client can match it instead of hanging (COR-14)."""
+    text = body.strip()
+    parsed: Any = None
+    if text:
+        try:
+            parsed = json.loads(text)
+        except ValueError:
+            parsed = None
+    if isinstance(parsed, dict) and "jsonrpc" in parsed and ("result" in parsed or "error" in parsed):
+        return text
+    expects_reply, rid = _bridge_request_id(raw_line)
+    if not expects_reply:
+        if not 200 <= status < 300:
+            sys.stderr.write(f"[warpkm-mcp] WarpKM app answered a notification with HTTP {status}: {text[:200]}\n")
+        return None
+    if isinstance(parsed, dict) and isinstance(parsed.get("error"), str):
+        message = f"WarpKM app refused the request (HTTP {status}): {parsed['error']}"
+    elif not text:
+        message = f"WarpKM app answered HTTP {status} with an empty body"
+    else:
+        message = f"WarpKM app answered HTTP {status} without a JSON-RPC response"
+    data = {"http_status": status, "body": parsed if parsed is not None else text[:2000]}
+    return json.dumps(jsonrpc_error(rid, -32000, message, data))
 
 
 # ---------------------------------------------------------------------------
@@ -2456,34 +2500,34 @@ def print_client_config(client: str) -> None:
     print(json.dumps(out, indent=2))
 
 
+def stdio_handle_line(engine: WarpKMStandaloneEngine, line: str) -> Optional[str]:
+    """The stdout line answering one stdin line (None when nothing is due): the live app's answer
+    when it is reachable, otherwise the standalone engine's."""
+    proxied = proxy_to_live_mcp(line)
+    if proxied is not None:
+        status, body = proxied
+        return bridge_reply(line, status, body)
+
+    try:
+        req = json.loads(line)
+    except Exception as e:
+        return json.dumps(jsonrpc_error(None, -32700, str(e)))
+
+    try:
+        resp = engine.handle_jsonrpc(req)
+        return json.dumps(resp) if resp is not None else None
+    except Exception as e:  # handle_jsonrpc does not raise; this keeps the loop alive regardless
+        rid = req.get("id") if isinstance(req, dict) else None
+        return json.dumps(jsonrpc_error(rid, -32603, f"Internal error: {type(e).__name__}: {e}"))
+
+
 def serve_stdio() -> int:
     engine = WarpKMStandaloneEngine()
     for raw in sys.stdin:
         line = raw.strip()
         if not line:
             continue
-        proxied = proxy_to_live_mcp(line)
-        if proxied is not None:
-            status, body = proxied
-            if status == 202 or not body.strip():
-                continue
-            sys.stdout.write(body.strip() + "\n")
-            sys.stdout.flush()
-            continue
-
-        try:
-            req = json.loads(line)
-        except Exception as e:
-            sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": str(e)}}) + "\n")
-            sys.stdout.flush()
-            continue
-
-        try:
-            resp = engine.handle_jsonrpc(req)
-            out = json.dumps(resp) if resp is not None else None
-        except Exception as e:  # handle_jsonrpc does not raise; this keeps the loop alive regardless
-            rid = req.get("id") if isinstance(req, dict) else None
-            out = json.dumps(jsonrpc_error(rid, -32603, f"Internal error: {type(e).__name__}: {e}"))
+        out = stdio_handle_line(engine, line)
         if out is not None:
             sys.stdout.write(out + "\n")
             sys.stdout.flush()
@@ -3112,6 +3156,34 @@ def run_self_test() -> int:
                   prefs_ok.get("isError") is False and prefs_ok["structuredContent"]["updated"] == {"sensitivity": 1.5, "barrier_ms": 40}, by_id.get(108))
             check("stdio: process still serving after malformed input (ping answered, exit 0)",
                   "result" in by_id.get(109, {}) and proc.returncode == 0 and "Traceback" not in proc.stderr, (proc.returncode, proc.stderr[-400:]))
+
+            # 11. Stdio bridge to a live app that refuses (COR-14): the kill switch from step 8 is
+            # still on, so the app answers 503 {"ok":false,...}; the bridge must hand the client a
+            # JSON-RPC error with the request's id, not the raw body.
+            prev_url = os.environ.get("WARPKM_URL")
+            os.environ["WARPKM_URL"] = base
+            try:
+                bridge_engine = WarpKMStandaloneEngine(port=0)
+                killed = stdio_handle_line(bridge_engine, json.dumps({"jsonrpc": "2.0", "id": "k-1", "method": "tools/list"}))
+                killed_r = json.loads(killed or "{}")
+                check("bridge: 503 kill switch -> JSON-RPC error with the request id",
+                      killed_r.get("jsonrpc") == "2.0" and killed_r.get("id") == "k-1"
+                      and killed_r.get("error", {}).get("code") == -32000
+                      and killed_r["error"].get("data", {}).get("body", {}).get("error") == "agent_mcp_disabled", killed)
+                check("bridge: refused notification writes nothing",
+                      stdio_handle_line(bridge_engine, json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"})) is None)
+            finally:
+                if prev_url is None:
+                    os.environ.pop("WARPKM_URL", None)
+                else:
+                    os.environ["WARPKM_URL"] = prev_url
+            forbidden = json.loads(bridge_reply('{"jsonrpc":"2.0","id":7,"method":"ping"}', 403, '{"ok":false,"error":"invalid_token"}') or "{}")
+            check("bridge: 403 body -> JSON-RPC error naming invalid_token",
+                  forbidden.get("id") == 7 and "invalid_token" in forbidden.get("error", {}).get("message", ""), forbidden)
+            passthrough = '{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"bad"}}'
+            check("bridge: JSON-RPC error bodies pass through unchanged", bridge_reply("{", 400, passthrough) == passthrough)
+            empty = json.loads(bridge_reply('{"jsonrpc":"2.0","id":8,"method":"ping"}', 200, "") or "{}")
+            check("bridge: empty 200 for a request -> JSON-RPC error", empty.get("id") == 8 and "error" in empty, empty)
 
             udp_stop.set()
             udp_sock.close()
