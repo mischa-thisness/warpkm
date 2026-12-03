@@ -137,6 +137,10 @@ not read-only because it sends UDP probes. Error codes shared by all servers:
 | `unknown_or_unrouted_peer` / `peer_not_found` | the peer is not configured or has no route |
 | `locked_to_current` | `warp_switch_target` while the edge is locked and `force` is not true |
 | `input_injection_disabled` / `confirmation_required` | `warp_send_input` guardrails (section 2) |
+| `no_control_session` | (Go, Python) `warp_send_input` to a target without a control session that `warp_switch_target` started; peers drop input from any other session |
+| `enter_not_acknowledged` / `target_refused_control` / `target_not_accepting_control` | (Go, Python) `warp_switch_target`: no ENTER_ACK within 500 ms, a refusing LEAVE, or a HELLO_ACK saying the target does not take control; the target stays local |
+| `local_engine_running` | (Go `-mcp-stdio`, Python) `warp_switch_target`: UDP 48890 is owned by a WarpKM engine on this machine, whose session an ENTER from here would take over |
+| `target_not_a_daemon_peer` / `agent_busy` | (Go with a running daemon) the target is not one of the daemon's configured peers, or the daemon is controlled or capturing |
 | `file_only_setting` | `warp_preferences` was asked to turn a guardrail flag on (section 2); nothing is written |
 | `config_unreadable` / `config_save_failed` | config.json could not be read or written; it is left unchanged (`docs/config.md`) |
 | `unsupported_on_this_server` | a documented action this server cannot perform (below) |
@@ -149,6 +153,22 @@ These are known and intentional until the control plane is consolidated; each is
 | Behaviour | macOS | Windows | Go peer | Python |
 | --- | --- | --- | --- | --- |
 | `warp_control(action="start_android_peer")` | bootstraps the Android peer over ADB | same | `unsupported_on_this_server` | `unsupported_on_this_server` |
-| `warp_switch_target` to a peer | jumps the cursor to the peer | same | sends one ENTER from a temporary socket | same as Go |
+| `warp_switch_target` to a peer | jumps the cursor to the peer | same | starts a control session (below) | same as Go |
 | `warp_send_input` `type_text` characters | full keyboard map | full keyboard map | about 10 punctuation symbols | about 40 symbols |
 | Tools over stdio | all 10 | 5 in the `--mcp` fallback without the app running | all 10 | all 10 |
+
+**Control sessions (Go peer and Python).** A receiver injects key and button presses only from
+the session that sent the ENTER it accepted, and a packet with another session from its
+controlling host's address ends that host's session. So `warp_switch_target` reports success only
+once the target answered the ENTER with ENTER_ACK, and `warp_send_input` (and a clipboard push to
+that target) sends every packet in that session: one socket, one session ID, a rising sequence
+number. Input to a target without a session fails with `no_control_session`. The session ends with
+`warp_switch_target(target="local")`, `warp_control(action="pause")` (both send RELEASE_ALL) or
+when the target hands control back with a LEAVE; `controlling_remote` in `warp_status` follows it.
+
+- With a running daemon (`warpkm-peer -mcp-http`) the packets use the daemon's socket and session;
+  its HELLO beacons keep the session alive. The target must be one of the daemon's peers.
+- Without one (`warpkm-peer -mcp-stdio`, `warpkm_mcp.py` without a reachable app) the server binds
+  UDP 48890 exclusively for the session, where peers send their answers, and sends a HELLO each
+  second until the session ends. If the port is taken, a WarpKM engine runs on this machine and
+  the switch fails with `local_engine_running` instead of taking over that engine's session.

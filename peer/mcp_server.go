@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -177,6 +178,13 @@ type MCPServer struct {
 	httpSrv    *http.Server
 	sseClients map[chan string]struct{}
 	activeNode string
+	ctl        *standaloneControl // control session without an agent (mcp_control.go); guarded by mu
+
+	// WKM1 session ID and sequence counter of the packets this server sends itself (no agent), and
+	// the UDP port of its control session: DefaultPort, where peers send their answers.
+	wireSession    uint32
+	wireSeq        atomic.Uint32
+	standalonePort int
 
 	authFails authFailureLimiter
 }
@@ -300,12 +308,14 @@ func newMCPServer(agent *Agent, cfgPath string) *MCPServer {
 		}
 	}
 	return &MCPServer{
-		agent:      agent,
-		cfgPath:    cfgPath,
-		sessionID:  fmt.Sprintf("warpkmgo-%08x", randUint32()),
-		port:       p,
-		sseClients: make(map[chan string]struct{}),
-		activeNode: "local",
+		agent:          agent,
+		cfgPath:        cfgPath,
+		sessionID:      fmt.Sprintf("warpkmgo-%08x", randUint32()),
+		port:           p,
+		sseClients:     make(map[chan string]struct{}),
+		activeNode:     "local",
+		wireSession:    randUint32(),
+		standalonePort: DefaultPort,
 	}
 }
 
@@ -936,9 +946,7 @@ func (s *MCPServer) executeTool(name string, args map[string]any) (bool, map[str
 				s.agent.mu.Unlock()
 				s.agent.platform().ReleaseAllInjected()
 			}
-			s.mu.Lock()
-			s.activeNode = "local"
-			s.mu.Unlock()
+			s.releaseControl()
 			s.broadcastStatus()
 			return true, map[string]any{"ok": true, "active_target": "local"}
 		}
@@ -949,16 +957,7 @@ func (s *MCPServer) executeTool(name string, args map[string]any) (bool, map[str
 		if ip == "" {
 			return false, map[string]any{"ok": false, "error": "unknown_or_unrouted_peer", "target": target}
 		}
-		_ = sendStandaloneUDPPacket(ip, port, func(sid uint32) []byte {
-			var buf [24]byte
-			n := encodeEdgeEvent(buf[:], Header{MsgType: MsgEnter, Seq: 1, TimestampNs: uint64(time.Now().UnixNano()), SessionID: sid}, EdgeRight, 32768)
-			return buf[:n]
-		})
-		s.mu.Lock()
-		s.activeNode = peerName
-		s.mu.Unlock()
-		s.broadcastStatus()
-		return true, map[string]any{"ok": true, "active_target": peerName, "ip": ip, "port": port}
+		return s.switchToTarget(ip, port, peerName)
 
 	case "warp_control":
 		action := strings.ToLower(strings.TrimSpace(getArgStr(args, "action")))
@@ -973,6 +972,7 @@ func (s *MCPServer) executeTool(name string, args map[string]any) (bool, map[str
 		switch action {
 		case "pause":
 			cfg.Enabled = false
+			s.releaseControl()
 			if s.agent != nil {
 				s.agent.paused.Store(true)
 				s.agent.platform().ReleaseAllInjected()
@@ -1057,12 +1057,19 @@ func (s *MCPServer) executeTool(name string, args map[string]any) (bool, map[str
 		clipBytes := utf8SafePrefix([]byte(txt), MaxClipboardBytes)
 		truncated := len(clipBytes) < len(txt)
 		sendClip := func(ip string, port int) {
-			_ = sendStandaloneUDPPacket(ip, port, func(sid uint32) []byte {
+			build := func(h Header) []byte {
+				h.MsgType = MsgClipboardText
 				pkt := make([]byte, HeaderSize+len(clipBytes))
-				encodeHeader(pkt, Header{MsgType: MsgClipboardText, Seq: 1, TimestampNs: uint64(time.Now().UnixNano()), SessionID: sid})
+				encodeHeader(pkt, h)
 				copy(pkt[HeaderSize:], clipBytes)
 				return pkt
-			})
+			}
+			// Inside the control session with that peer, the only place peers accept it (SEC-8).
+			if send, _ := s.controlSender(ip, port, ""); send != nil {
+				_ = send(build)
+				return
+			}
+			_ = s.sendOneShot(ip, port, build)
 		}
 		if action == "push_to_peer" {
 			peer := strings.ToLower(strings.TrimSpace(getArgStr(args, "peer")))
@@ -1448,21 +1455,49 @@ func (s *MCPServer) executeSendInput(args map[string]any, cfg warpPeerConfig) (b
 	if ip == "" {
 		return false, map[string]any{"ok": false, "error": "unknown_or_unrouted_peer", "target": target}
 	}
+	switch action {
+	case "release_all", "mouse_move", "mouse_click", "mouse_wheel", "key_chord", "type_text":
+	default:
+		return false, map[string]any{"ok": false, "error": "unknown_input_action", "action": action}
+	}
+	// Every packet goes out in the control session warp_switch_target started (COR-16, PERF-17).
+	send, noSession := s.controlSender(ip, port, peerName)
+	if noSession != nil {
+		return false, noSession
+	}
+	sendKey := func(usage uint16, down bool) {
+		_ = send(func(h Header) []byte {
+			h.MsgType = MsgKey
+			var buf [24]byte
+			n := encodeKey(buf[:], h, usage, down, 0)
+			return buf[:n]
+		})
+	}
+	sendBtn := func(btn uint8, down bool) {
+		_ = send(func(h Header) []byte {
+			h.MsgType = MsgMouseBtn
+			var buf [22]byte
+			n := encodeMouseBtn(buf[:], h, btn, down)
+			return buf[:n]
+		})
+	}
 
 	switch action {
 	case "release_all":
-		_ = sendStandaloneUDPPacket(ip, port, func(sid uint32) []byte {
-			var buf [20]byte
-			encodeHeader(buf[:], Header{MsgType: MsgReleaseAll, Seq: 1, TimestampNs: uint64(time.Now().UnixNano()), SessionID: sid})
+		_ = send(func(h Header) []byte {
+			h.MsgType = MsgReleaseAll
+			var buf [HeaderSize]byte
+			encodeHeader(buf[:], h)
 			return buf[:]
 		})
 		return true, map[string]any{"ok": true, "action": action, "target": peerName}
 	case "mouse_move":
 		dx := int16(clampInt32(int32(toInt(args["dx"], 0)), -2000, 2000))
 		dy := int16(clampInt32(int32(toInt(args["dy"], 0)), -2000, 2000))
-		_ = sendStandaloneUDPPacket(ip, port, func(sid uint32) []byte {
+		_ = send(func(h Header) []byte {
+			h.MsgType = MsgMouseRel
 			var buf [26]byte
-			n := encodeMouseRel(buf[:], Header{MsgType: MsgMouseRel, Seq: 1, TimestampNs: uint64(time.Now().UnixNano()), SessionID: sid}, dx, dy, 0)
+			n := encodeMouseRel(buf[:], h, dx, dy, 0)
 			return buf[:n]
 		})
 		return true, map[string]any{"ok": true, "action": action, "target": peerName, "dx": dx, "dy": dy}
@@ -1478,24 +1513,17 @@ func (s *MCPServer) executeSendInput(args map[string]any, cfg warpPeerConfig) (b
 		case "x2":
 			btn = BtnX2
 		}
-		_ = sendStandaloneUDPPacket(ip, port, func(sid uint32) []byte {
-			var buf [22]byte
-			n := encodeMouseBtn(buf[:], Header{MsgType: MsgMouseBtn, Seq: 1, TimestampNs: uint64(time.Now().UnixNano()), SessionID: sid}, btn, true)
-			return buf[:n]
-		})
+		sendBtn(btn, true)
 		time.Sleep(15 * time.Millisecond)
-		_ = sendStandaloneUDPPacket(ip, port, func(sid uint32) []byte {
-			var buf [22]byte
-			n := encodeMouseBtn(buf[:], Header{MsgType: MsgMouseBtn, Seq: 2, TimestampNs: uint64(time.Now().UnixNano()), SessionID: sid}, btn, false)
-			return buf[:n]
-		})
+		sendBtn(btn, false)
 		return true, map[string]any{"ok": true, "action": action, "target": peerName, "button": btn}
 	case "mouse_wheel":
 		dx := int16(clampInt32(int32(toInt(args["dx"], 0)), -1200, 1200))
 		dy := int16(clampInt32(int32(toInt(args["dy"], 0)), -1200, 1200))
-		_ = sendStandaloneUDPPacket(ip, port, func(sid uint32) []byte {
+		_ = send(func(h Header) []byte {
+			h.MsgType = MsgMouseWheel
 			var buf [25]byte
-			n := encodeMouseWheel(buf[:], Header{MsgType: MsgMouseWheel, Seq: 1, TimestampNs: uint64(time.Now().UnixNano()), SessionID: sid}, dx, dy, 0)
+			n := encodeMouseWheel(buf[:], h, dx, dy, 0)
 			return buf[:n]
 		})
 		return true, map[string]any{"ok": true, "action": action, "target": peerName, "dx": dx, "dy": dy}
@@ -1515,28 +1543,15 @@ func (s *MCPServer) executeSendInput(args map[string]any, cfg warpPeerConfig) (b
 			hids = append(hids, h)
 			names = append(names, fmt.Sprintf("0x%02X", h))
 		}
-		var seq uint32
 		for _, h := range hids {
-			seq++
-			sCopy, hCopy := seq, h
-			_ = sendStandaloneUDPPacket(ip, port, func(sid uint32) []byte {
-				var buf [24]byte
-				n := encodeKey(buf[:], Header{MsgType: MsgKey, Seq: sCopy, TimestampNs: uint64(time.Now().UnixNano()), SessionID: sid}, hCopy, true, 0)
-				return buf[:n]
-			})
+			sendKey(h, true)
 		}
 		time.Sleep(15 * time.Millisecond)
 		for i := len(hids) - 1; i >= 0; i-- {
-			seq++
-			sCopy, hCopy := seq, hids[i]
-			_ = sendStandaloneUDPPacket(ip, port, func(sid uint32) []byte {
-				var buf [24]byte
-				n := encodeKey(buf[:], Header{MsgType: MsgKey, Seq: sCopy, TimestampNs: uint64(time.Now().UnixNano()), SessionID: sid}, hCopy, false, 0)
-				return buf[:n]
-			})
+			sendKey(hids[i], false)
 		}
 		return true, map[string]any{"ok": true, "action": action, "target": peerName, "hids_sent": names}
-	case "type_text":
+	default: // type_text
 		txt := getArgStr(args, "text")
 		if txt == "" {
 			return false, map[string]any{"ok": false, "error": "missing_text"}
@@ -1545,35 +1560,23 @@ func (s *MCPServer) executeSendInput(args map[string]any, cfg warpPeerConfig) (b
 			txt = txt[:256]
 		}
 		emitted := 0
-		var seq uint32
 		for i := 0; i < len(txt); i++ {
 			h, shift, ok := goCharToHID(txt[i])
 			if !ok {
 				continue
 			}
-			sendK := func(usage uint16, down bool) {
-				seq++
-				sc := seq
-				_ = sendStandaloneUDPPacket(ip, port, func(sid uint32) []byte {
-					var buf [24]byte
-					n := encodeKey(buf[:], Header{MsgType: MsgKey, Seq: sc, TimestampNs: uint64(time.Now().UnixNano()), SessionID: sid}, usage, down, 0)
-					return buf[:n]
-				})
-			}
 			if shift {
-				sendK(0xE1, true)
+				sendKey(0xE1, true)
 			}
-			sendK(h, true)
+			sendKey(h, true)
 			time.Sleep(3 * time.Millisecond)
-			sendK(h, false)
+			sendKey(h, false)
 			if shift {
-				sendK(0xE1, false)
+				sendKey(0xE1, false)
 			}
 			emitted++
 		}
 		return true, map[string]any{"ok": true, "action": action, "target": peerName, "chars_sent": emitted}
-	default:
-		return false, map[string]any{"ok": false, "error": "unknown_input_action", "action": action}
 	}
 }
 
@@ -1619,9 +1622,7 @@ func (s *MCPServer) buildStatus() map[string]any {
 		rx = s.agent.rxPackets.Load()
 		udpPort = s.agent.boundPort
 	}
-	s.mu.Lock()
-	activeNode := s.activeNode
-	s.mu.Unlock()
+	activeNode := s.currentTarget()
 	return map[string]any{
 		"ok":                   true,
 		"app":                  "warpkm-peer",
@@ -2138,17 +2139,23 @@ func printMcpClientConfig(client string) {
 	fmt.Println(string(b))
 }
 
-func sendStandaloneUDPPacket(ip string, port int, build func(sid uint32) []byte) error {
-	ua, err := net.ResolveUDPAddr("udp4", fmt.Sprintf("%s:%d", strings.TrimSpace(ip), port))
+// sendOneShot sends one packet outside a control session: from the agent's socket and session when
+// there is an agent, otherwise from a short-lived socket with this server's fixed wire session.
+func (s *MCPServer) sendOneShot(ip string, port int, build func(h Header) []byte) error {
+	ua, err := net.ResolveUDPAddr("udp4", net.JoinHostPort(strings.TrimSpace(ip), strconv.Itoa(port)))
 	if err != nil {
 		return err
+	}
+	if s.agent != nil {
+		s.agent.sendTo(ua, build(Header{Seq: s.agent.nextSeq(), TimestampNs: uint64(time.Now().UnixNano()), SessionID: s.agent.sessionID}))
+		return nil
 	}
 	conn, err := net.DialUDP("udp4", nil, ua)
 	if err != nil {
 		return err
 	}
 	defer conn.Close()
-	_, err = conn.Write(sealPacket(build(randUint32()), currentPairingKey(), time.Now().UnixMilli()))
+	_, err = conn.Write(sealPacket(build(Header{Seq: s.wireSeq.Add(1), TimestampNs: uint64(time.Now().UnixNano()), SessionID: s.wireSession}), currentPairingKey(), time.Now().UnixMilli()))
 	return err
 }
 

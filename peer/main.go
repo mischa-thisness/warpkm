@@ -59,6 +59,12 @@ type Agent struct {
 	// neither sent on LEAVE nor overwritten by CLIPBOARD_TEXT. Loaded at startup, refreshed from
 	// config.json by the beacon loop and set directly by warp_preferences.
 	clipboardSync atomic.Bool
+	// Control session of the embedded MCP server's warp_switch_target (COR-16): the configured
+	// endpoint it sent an ENTER to (nil when none), the sequence number of the last ENTER_ACK
+	// received, and whether that peer refused the ENTER.
+	mcpTarget   atomic.Pointer[net.UDPAddr]
+	mcpEnterAck atomic.Uint32
+	mcpRejected atomic.Bool
 
 	mu                   sync.Mutex
 	activePeer           *net.UDPAddr
@@ -296,6 +302,19 @@ func (a *Agent) endpointFor(src *net.UDPAddr) *net.UDPAddr {
 		}
 	}
 	return src
+}
+
+// configuredEndpoint returns the configured endpoint with address ip, or nil when ip is not a peer.
+func (a *Agent) configuredEndpoint(ip net.IP) *net.UDPAddr {
+	if ip == nil {
+		return nil
+	}
+	for _, ep := range a.endpoints {
+		if ep.Addr != nil && ep.Addr.IP.Equal(ip) {
+			return ep.Addr
+		}
+	}
+	return nil
 }
 
 func (a *Agent) isAllowedPeer(src *net.UDPAddr) bool {
@@ -625,6 +644,9 @@ func (a *Agent) handlePacket(raw []byte, src *net.UDPAddr) {
 
 	case MsgEnterAck:
 		// The client took our ENTER (COR-1), possibly answering over another of its routes.
+		if len(data) >= 24 {
+			a.mcpEnterAck.Store(binary.LittleEndian.Uint32(data[20:24]))
+		}
 		a.mu.Lock()
 		if a.hostCapturing && a.fromHostClientLocked(src, h.SessionID) {
 			a.hostAwaitAck = false
@@ -700,6 +722,20 @@ func (a *Agent) handlePacket(raw []byte, src *net.UDPAddr) {
 		log.Printf("[client] ENTER from %v hostEdge=%d -> ourEdge=%d pos=(%d,%d) screen=%dx%d", src, hostEdge, ourEdge, ex, ey, b.W, b.H)
 
 	case MsgLeave:
+		// The target of the MCP control session refused its ENTER or handed control back (COR-16).
+		// Outside a host-mode capture that is all the LEAVE means: the cursor here stays put.
+		if t := a.mcpTarget.Load(); t != nil && len(data) >= 24 && t.IP.Equal(src.IP) {
+			if data[21]&LeaveFlagRejected != 0 {
+				a.mcpRejected.Store(true)
+			}
+			a.mcpTarget.CompareAndSwap(t, nil)
+			a.mu.Lock()
+			capturing := a.hostCapturing
+			a.mu.Unlock()
+			if !capturing {
+				return
+			}
+		}
 		// Only relevant when we are Host and remote client returns cursor to us
 		if a.role.Load() == uint32(RoleHost) && len(data) >= 24 {
 			remoteEdge := data[20]

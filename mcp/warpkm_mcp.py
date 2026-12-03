@@ -97,8 +97,8 @@ MSG_ENTER_ACK = 0x0E
 # HELLO / HELLO_ACK byte 27 carries flags: HELLO_FLAG_ADVERTISED says the sender fills in the other
 # bits (older peers send 0), HELLO_FLAG_ACCEPTS_CONTROL says it would take an ENTER now. A client
 # that advertises answers each accepted ENTER with ENTER_ACK (payload: the ENTER's seq, u32) and
-# each refused one with a LEAVE carrying LEAVE_FLAG_REJECTED in byte 21. This standalone engine
-# sends ENTER only from the switch tool and never hosts a capture session, so it needs no ack wait.
+# each refused one with a LEAVE carrying LEAVE_FLAG_REJECTED in byte 21. The standalone engine's
+# switch tool counts a switch only once the target sent ENTER_ACK (see _ControlSession).
 HELLO_FLAG_ACCEPTS_CONTROL = 0x01
 HELLO_FLAG_ADVERTISED = 0x80
 LEAVE_FLAG_REJECTED = 0x01
@@ -1160,6 +1160,139 @@ def build_prompt_result(name: str) -> Optional[Dict[str, Any]]:
 
 
 # ---------------------------------------------------------------------------
+# Standalone control session (warp_switch_target / warp_send_input, COR-16)
+# ---------------------------------------------------------------------------
+
+ROLE_HOST = 1
+TRANSPORT_TAG_LAN = 1
+CONTROL_HELLO_WAIT_S = 0.3
+CONTROL_ACK_WAIT_S = 0.5
+CONTROL_KEEPALIVE_S = 1.0
+# Screen size advertised in the control session's HELLO: the session captures no display.
+CONTROL_HELLO_SCREEN = (1920, 1080)
+
+
+def _local_os_code() -> int:
+    return {"darwin": 1, "windows": 2}.get(platform.system().lower(), 3)
+
+
+class ControlPortBusy(OSError):
+    """The WKM1 port is owned by another socket on this machine (a running WarpKM engine)."""
+
+
+class _ControlSession:
+    """One control session with one target (COR-16, PERF-17).
+
+    A receiver injects key and button presses only from the session that sent the ENTER it
+    accepted, and a packet with another session from its controlling host's address ends that
+    host's session. So every packet the switch and input tools send to a target goes out of one
+    socket with one session ID and a rising sequence number. The socket is bound exclusively to the
+    WKM1 port: peers send their answers (HELLO_ACK, ENTER_ACK, LEAVE) to that port, and a bind error
+    proves that a WarpKM engine on this machine owns it, whose live session an ENTER from here
+    would take over. A HELLO each second keeps the session alive until it is released.
+    """
+
+    def __init__(self, ip: str, port: int, name: str, session_id: int, next_seq: Any, bind_port: int, key: Optional[bytes], on_leave: Any) -> None:
+        self.ip = ip
+        self.port = int(port or WKM_DEFAULT_PORT)
+        self.name = name
+        self.sid = session_id
+        self.key = key
+        self.tx = 0
+        self._next_seq = next_seq
+        self._on_leave = on_leave
+        self._send_lock = threading.Lock()
+        self._closed = False
+        self.hello_flags: Optional[int] = None
+        self.hello_event = threading.Event()
+        self.ack_event = threading.Event()
+        self.acked: set = set()
+        self.rejected = False
+        self.ended = threading.Event()
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            exclusive = getattr(socket, "SO_EXCLUSIVEADDRUSE", None)  # Windows: no co-bind by anyone
+            if exclusive is not None:
+                sock.setsockopt(socket.SOL_SOCKET, exclusive, 1)
+            sock.bind(("0.0.0.0", int(bind_port)))
+        except OSError as exc:
+            sock.close()
+            raise ControlPortBusy(str(exc)) from exc
+        sock.settimeout(0.25)
+        self.sock = sock
+        threading.Thread(target=self._run, name="warpkm-control-session", daemon=True).start()
+
+    def send(self, msg_type: int, payload: bytes = b"", copies: int = 1) -> Optional[int]:
+        """Send one packet (copies > 1 repeats it with the same sequence); returns its sequence."""
+        with self._send_lock:
+            if self._closed:
+                return None
+            seq = self._next_seq()
+            pkt = wkm_seal(wkm_encode_header(msg_type, seq, time.monotonic_ns(), self.sid) + payload, self.key)
+            for i in range(max(1, copies)):
+                try:
+                    self.sock.sendto(pkt, (self.ip, self.port))
+                    self.tx += 1
+                except OSError:
+                    return None
+                if i + 1 < copies:
+                    time.sleep(0.001)
+            return seq
+
+    def send_hello(self) -> None:
+        w, h = CONTROL_HELLO_SCREEN
+        self.send(MSG_HELLO, struct.pack("<BBHHBBI", ROLE_HOST, TRANSPORT_TAG_LAN, w, h, _local_os_code(), HELLO_FLAG_ADVERTISED, 0))
+
+    def close(self, release: bool) -> None:
+        """End the session; with release the target first releases everything it holds."""
+        if release and not self.ended.is_set():
+            self.send(MSG_RELEASE_ALL)
+        self.ended.set()
+        with self._send_lock:
+            if self._closed:
+                return
+            self._closed = True
+        self.sock.close()
+
+    def _run(self) -> None:
+        last_hello = 0.0
+        while not self._closed:
+            now = time.monotonic()
+            if now - last_hello >= CONTROL_KEEPALIVE_S:
+                self.send_hello()
+                last_hello = now
+            try:
+                data, addr = self.sock.recvfrom(2048)
+            except socket.timeout:
+                continue
+            except OSError:  # closed, or a Windows ICMP port-unreachable report: keep reading
+                if self._closed:
+                    return
+                time.sleep(0.01)
+                continue
+            if addr[0] != self.ip:
+                continue
+            opened = wkm_open(data, self.key)
+            dec = wkm_decode_header(opened) if opened else None
+            if not opened or not dec:
+                continue
+            mtype = dec[0]
+            if mtype == MSG_HELLO_ACK and len(opened) >= 28:
+                self.hello_flags = opened[27]
+                self.hello_event.set()
+            elif mtype == MSG_ENTER_ACK and len(opened) >= 24:
+                self.acked.add(struct.unpack_from("<I", opened, 20)[0])
+                self.ack_event.set()
+            elif mtype == MSG_LEAVE and len(opened) >= 24:
+                if opened[21] & LEAVE_FLAG_REJECTED:
+                    self.rejected = True
+                    self.ack_event.set()
+                elif not self.ended.is_set():
+                    self.ended.set()
+                    self._on_leave(self)
+
+
+# ---------------------------------------------------------------------------
 # Stateful Standalone Engine (Full Real Implementation When App Is Closed or --http)
 # ---------------------------------------------------------------------------
 
@@ -1170,6 +1303,15 @@ class WarpKMStandaloneEngine:
         self.active_target = "local"
         self.tx_packets = 0
         self.rx_packets = 0
+        # One WKM1 session ID and sequence counter for every packet this engine sends, and the
+        # control session of the switch and input tools (COR-16). standalone_udp_port is the port
+        # that session binds: the WKM1 port, where peers answer (the self-test uses 0).
+        self.standalone_udp_port = WKM_DEFAULT_PORT
+        self._wire_session = random.randint(1, 0xFFFFFFFF)
+        self._wire_seq = 0
+        self._wire_lock = threading.Lock()
+        self._ctl: Optional[_ControlSession] = None
+        self._ctl_lock = threading.Lock()
         self._sse_lock = threading.Lock()
         self._sse_queues: List[queue.Queue] = []
 
@@ -1198,6 +1340,80 @@ class WarpKMStandaloneEngine:
                 q.put_nowait(frame)
             except queue.Full:
                 pass
+
+    def _next_wire_seq(self) -> int:
+        with self._wire_lock:
+            self._wire_seq = (self._wire_seq % 0xFFFFFFFF) + 1
+            return self._wire_seq
+
+    def _control_left(self, ctl: _ControlSession) -> None:
+        """The target handed control back with a LEAVE (the user crossed back)."""
+        with self._ctl_lock:
+            current = self._ctl is ctl
+            if current:
+                self._ctl = None
+                self.active_target = "local"
+        ctl.close(False)
+        if current:
+            self.broadcast_status()
+
+    def _release_control(self) -> None:
+        """End the control session, if any, telling its target to release everything it holds."""
+        with self._ctl_lock:
+            ctl, self._ctl = self._ctl, None
+            self.active_target = "local"
+        if ctl is not None:
+            self.tx_packets += 1
+            ctl.close(True)
+
+    def _control_session_for(self, ip: str, port: int) -> Optional[_ControlSession]:
+        with self._ctl_lock:
+            ctl = self._ctl
+        if ctl is None or ctl.ended.is_set() or ctl.ip != ip or ctl.port != int(port or WKM_DEFAULT_PORT):
+            return None
+        return ctl
+
+    def _switch_to(self, cfg: Dict[str, Any], ip: str, port: int, peer_name: str) -> Tuple[bool, Dict[str, Any]]:
+        """Start an acknowledged control session with the target (COR-16)."""
+        self._release_control()
+        refused_hint = "The target is paused or is itself capturing input in host mode."
+        try:
+            ctl = _ControlSession(ip, port, peer_name, self._wire_session, self._next_wire_seq, self.standalone_udp_port, resolve_pairing_secret(cfg), self._control_left)
+        except ControlPortBusy as exc:
+            return False, {
+                "ok": False,
+                "error": "local_engine_running",
+                "target": peer_name,
+                "detail": str(exc),
+                "hint": f"UDP {self.standalone_udp_port} is in use on this machine, most likely by a running WarpKM app or warpkm-peer; an ENTER from this standalone server would take over its control session. Switch through that app (or its agent API) instead.",
+            }
+        ctl.hello_event.wait(CONTROL_HELLO_WAIT_S)
+        flags = ctl.hello_flags
+        if flags is not None and flags & HELLO_FLAG_ADVERTISED and not flags & HELLO_FLAG_ACCEPTS_CONTROL:
+            ctl.close(False)
+            return False, {"ok": False, "error": "target_not_accepting_control", "target": peer_name, "hint": refused_hint}
+        enter_seq = ctl.send(MSG_ENTER, struct.pack("<BBH", EDGE_MAP["right"], 0, 32768), copies=3)
+        deadline = time.monotonic() + CONTROL_ACK_WAIT_S
+        while enter_seq not in ctl.acked and not ctl.rejected and time.monotonic() < deadline:
+            ctl.ack_event.wait(max(0.0, deadline - time.monotonic()))
+            ctl.ack_event.clear()
+        self.tx_packets += ctl.tx
+        if enter_seq is not None and enter_seq in ctl.acked:
+            with self._ctl_lock:
+                self._ctl = ctl
+                self.active_target = peer_name
+            self.broadcast_status()
+            return True, {"ok": True, "active_target": peer_name, "ip": ip, "port": port, "acknowledged": True, "mode": "standalone_session"}
+        if ctl.rejected:
+            ctl.close(False)
+            return False, {"ok": False, "error": "target_refused_control", "target": peer_name, "hint": refused_hint}
+        ctl.close(True)  # it may have taken the ENTER and lost the ack: release rather than leave it waiting
+        return False, {
+            "ok": False,
+            "error": "enter_not_acknowledged",
+            "target": peer_name,
+            "hint": "No ENTER_ACK within 500 ms: the target is unreachable, does not list this machine as a peer, or uses another PairingSecret.",
+        }
 
     def _portal_overlaps(self, cfg: Dict[str, Any]) -> bool:
         if not cfg.get("PixelEnabled", True):
@@ -1513,7 +1729,7 @@ class WarpKMStandaloneEngine:
             if not target:
                 return False, {"ok": False, "error": "missing_target"}
             if target in ("local", "self", "release", str(cfg.get("LocalName", "")).lower()):
-                self.active_target = "local"
+                self._release_control()
                 self.broadcast_status()
                 return True, {"ok": True, "active_target": "local", "controlling_remote": False}
             if cfg.get("LockToCurrent", False) and not force:
@@ -1521,13 +1737,7 @@ class WarpKMStandaloneEngine:
             ip, port, peer_name = self._resolve_peer_route(cfg, target)
             if not ip:
                 return False, {"ok": False, "error": "unknown_or_unrouted_peer", "target": target}
-            sid = random.randint(1, 0xFFFFFFFF)
-            pkt = wkm_encode_header(MSG_ENTER, 1, time.monotonic_ns(), sid) + struct.pack("<BBH", EDGE_MAP["right"], 0, 32768)
-            if wkm_send_udp(ip, port, pkt):
-                self.tx_packets += 1
-            self.active_target = peer_name
-            self.broadcast_status()
-            return True, {"ok": True, "active_target": peer_name, "ip": ip, "port": port}
+            return self._switch_to(cfg, ip, port, peer_name)
 
         if name == "warp_control":
             action = str(args.get("action", "")).strip().lower()
@@ -1539,7 +1749,7 @@ class WarpKMStandaloneEngine:
             applied: Dict[str, Any] = {"action": action}
             if action == "pause":
                 cfg["Enabled"] = False
-                self.active_target = "local"
+                self._release_control()
                 applied["enabled"] = False
             elif action == "resume":
                 cfg["Enabled"] = True
@@ -1600,14 +1810,23 @@ class WarpKMStandaloneEngine:
             clip_bytes = utf8_safe_prefix(text, 1350)
             total_bytes = len(text.encode("utf-8"))
             clip_report = {"bytes_utf8": len(clip_bytes), "bytes_total": total_bytes, "truncated": len(clip_bytes) < total_bytes}
-            sid = random.randint(1, 0xFFFFFFFF)
-            pkt = wkm_encode_header(MSG_CLIPBOARD_TEXT, 1, time.monotonic_ns(), sid) + clip_bytes
+            clip_key = resolve_pairing_secret(cfg)
+
+            def push(ip: str, port: int) -> bool:
+                # Inside the control session with that peer, the only place peers accept it (SEC-8).
+                ctl = self._control_session_for(ip, port)
+                if ctl is not None:
+                    ctl.key = clip_key
+                    return ctl.send(MSG_CLIPBOARD_TEXT, clip_bytes) is not None
+                hdr = wkm_encode_header(MSG_CLIPBOARD_TEXT, self._next_wire_seq(), time.monotonic_ns(), self._wire_session)
+                return wkm_send_udp(ip, port, hdr + clip_bytes, clip_key)
+
             if action == "push_to_peer":
                 peer_arg = str(args.get("peer", "primary")).strip()
                 ip, port, peer_name = self._resolve_peer_route(cfg, peer_arg)
                 if not ip:
                     return False, {"ok": False, "error": "unknown_or_unrouted_peer", "peer": peer_arg}
-                if wkm_send_udp(ip, port, pkt):
+                if push(ip, port):
                     self.tx_packets += 1
                 return True, {"ok": True, "action": action, "peer": peer_name, "ip": ip, **clip_report, "set_local": set_local}
             if action == "sync_all":
@@ -1616,14 +1835,14 @@ class WarpKMStandaloneEngine:
                     if key == "pixel" and not cfg.get("PixelEnabled", True):
                         continue
                     ip, port, pn = self._resolve_peer_route(cfg, key)
-                    if ip and wkm_send_udp(ip, port, pkt):
+                    if ip and push(ip, port):
                         self.tx_packets += 1
                         pushed.append(pn)
                 for ep in cfg.get("ExtraPeers", []):
                     if not ep.get("Enabled", True):
                         continue
                     ip, port, pn = self._resolve_peer_route(cfg, str(ep.get("Id") or ep.get("Name")))
-                    if ip and wkm_send_udp(ip, port, pkt):
+                    if ip and push(ip, port):
                         self.tx_packets += 1
                         pushed.append(pn)
                 return True, {"ok": True, "action": "sync_all", "peers_pushed": pushed, **clip_report, "set_local": set_local}
@@ -1888,38 +2107,47 @@ class WarpKMStandaloneEngine:
         ip, port, peer_name = self._resolve_peer_route(cfg, target)
         if not ip:
             return False, {"ok": False, "error": "unknown_or_unrouted_peer", "target": target}
-        sid = random.randint(1, 0xFFFFFFFF)
-        key = resolve_pairing_secret(cfg)
+        if action not in ("release_all", "mouse_move", "mouse_click", "mouse_wheel", "key_chord", "type_text"):
+            return False, {"ok": False, "error": "unknown_input_action", "action": action}
+        # Every packet goes out in the control session warp_switch_target started (COR-16, PERF-17):
+        # peers drop input from any other session.
+        ctl = self._control_session_for(ip, port)
+        if ctl is None:
+            return False, {
+                "ok": False,
+                "error": "no_control_session",
+                "target": peer_name,
+                "hint": "Call warp_switch_target for this target first: peers accept input only within the control session its acknowledged ENTER started.",
+            }
+        ctl.key = resolve_pairing_secret(cfg)
 
-        def send(pkt: bytes) -> bool:
-            return wkm_send_udp(ip, port, pkt, key)
+        def send(msg_type: int, payload: bytes = b"") -> bool:
+            return ctl.send(msg_type, payload) is not None
 
         if action == "release_all":
-            send(wkm_encode_header(MSG_RELEASE_ALL, 1, time.monotonic_ns(), sid))
+            send(MSG_RELEASE_ALL)
             self.tx_packets += 1
             return True, {"ok": True, "action": action, "target": peer_name}
 
         if action == "mouse_move":
             dx = max(-2000, min(2000, int_arg(args, "dx", 0)))
             dy = max(-2000, min(2000, int_arg(args, "dy", 0)))
-            pkt = wkm_encode_header(MSG_MOUSE_REL, 1, time.monotonic_ns(), sid) + struct.pack("<hhBB", dx, dy, 0, 0)
-            send(pkt)
+            send(MSG_MOUSE_REL, struct.pack("<hhBB", dx, dy, 0, 0))
             self.tx_packets += 1
             return True, {"ok": True, "action": action, "target": peer_name, "dx": dx, "dy": dy}
 
         if action == "mouse_click":
             btn = BTN_MAP.get(str(args.get("button", "left")).strip().lower(), 0)
-            send(wkm_encode_header(MSG_MOUSE_BTN, 1, time.monotonic_ns(), sid) + struct.pack("<BB", btn, 1))
+            send(MSG_MOUSE_BTN, struct.pack("<BB", btn, 1))
             time.sleep(0.015)
-            send(wkm_encode_header(MSG_MOUSE_BTN, 2, time.monotonic_ns(), sid) + struct.pack("<BB", btn, 0))
+            send(MSG_MOUSE_BTN, struct.pack("<BB", btn, 0))
             self.tx_packets += 2
             return True, {"ok": True, "action": action, "target": peer_name, "button": btn}
 
         if action == "mouse_wheel":
             dx = max(-1200, min(1200, int_arg(args, "dx", 0)))
             dy = max(-1200, min(1200, int_arg(args, "dy", 0)))
-            pkt = wkm_encode_header(MSG_MOUSE_WHEEL, 1, time.monotonic_ns(), sid) + struct.pack("<hhB", dx, dy, 0)
-            send(pkt)
+            send(MSG_MOUSE_WHEEL, struct.pack("<hhB", dx, dy, 0))
             self.tx_packets += 1
             return True, {"ok": True, "action": action, "target": peer_name, "dx": dx, "dy": dy}
 
@@ -1933,22 +2161,19 @@ class WarpKMStandaloneEngine:
                 if h is None:
                     return False, {"ok": False, "error": "unknown_key_name", "key": k}
                 hids.append(h)
-            seq = 0
             for h in hids:
-                seq += 1
-                send(wkm_encode_header(MSG_KEY, seq, time.monotonic_ns(), sid) + struct.pack("<HBB", h, 1, 0))
+                send(MSG_KEY, struct.pack("<HBB", h, 1, 0))
             time.sleep(0.015)
             for h in reversed(hids):
-                seq += 1
-                send(wkm_encode_header(MSG_KEY, seq, time.monotonic_ns(), sid) + struct.pack("<HBB", h, 0, 0))
-            self.tx_packets += seq
+                send(MSG_KEY, struct.pack("<HBB", h, 0, 0))
+            self.tx_packets += 2 * len(hids)
             return True, {"ok": True, "action": action, "target": peer_name, "hids_sent": [f"0x{h:02X}" for h in hids]}
 
         if action == "type_text":
             txt = str(args.get("text", ""))[:256]
             if not txt:
                 return False, {"ok": False, "error": "missing_text"}
-            seq = 0
+            sent = 0
             emitted = 0
             for ch in txt:
                 mapped = char_to_hid(ch)
@@ -1956,18 +2181,15 @@ class WarpKMStandaloneEngine:
                     continue
                 hid, shift = mapped
                 if shift:
-                    seq += 1
-                    send(wkm_encode_header(MSG_KEY, seq, time.monotonic_ns(), sid) + struct.pack("<HBB", 0xE1, 1, 0))
-                seq += 1
-                send(wkm_encode_header(MSG_KEY, seq, time.monotonic_ns(), sid) + struct.pack("<HBB", hid, 1, 0))
+                    send(MSG_KEY, struct.pack("<HBB", 0xE1, 1, 0))
+                send(MSG_KEY, struct.pack("<HBB", hid, 1, 0))
                 time.sleep(0.003)
-                seq += 1
-                send(wkm_encode_header(MSG_KEY, seq, time.monotonic_ns(), sid) + struct.pack("<HBB", hid, 0, 0))
+                send(MSG_KEY, struct.pack("<HBB", hid, 0, 0))
                 if shift:
-                    seq += 1
-                    send(wkm_encode_header(MSG_KEY, seq, time.monotonic_ns(), sid) + struct.pack("<HBB", 0xE1, 0, 0))
+                    send(MSG_KEY, struct.pack("<HBB", 0xE1, 0, 0))
+                sent += 4 if shift else 2
                 emitted += 1
-            self.tx_packets += seq
+            self.tx_packets += sent
             return True, {"ok": True, "action": action, "target": peer_name, "chars_sent": emitted}
 
         return False, {"ok": False, "error": "unknown_input_action", "action": action}
@@ -2717,6 +2939,7 @@ def run_self_test() -> int:
             save_config(seed)
 
             engine = WarpKMStandaloneEngine(port=0)
+            engine.standalone_udp_port = 0  # never take the real WKM1 port (a live engine may hold it)
             srv = _ThreadingHTTPServer(("127.0.0.1", 0), make_http_handler(engine))
             port = srv.server_address[1]
             engine.port = port
@@ -2728,17 +2951,27 @@ def run_self_test() -> int:
             udp_sock.bind(("127.0.0.1", 0))
             udp_port = udp_sock.getsockname()[1]
             udp_stop = threading.Event()
+            # The loopback peer also answers HELLO and ENTER like a client (ENTER_ACK unless
+            # peer_state["ack"] is off) and records (type, seq, session, source) of what it gets.
+            peer_state: Dict[str, Any] = {"ack": True, "rx": []}
 
             def udp_pong_loop() -> None:
                 udp_sock.settimeout(0.2)
                 while not udp_stop.is_set():
                     try:
-                        data, addr = udp_sock.recvfrom(256)
+                        data, addr = udp_sock.recvfrom(2048)
                         dec = wkm_decode_header(data)
+                        if dec:
+                            peer_state["rx"].append((dec[0], dec[1], dec[3], addr))
                         if dec and dec[0] == MSG_PING and len(data) >= 32:
                             bench_id, send_ns = struct.unpack_from("<IQ", data, 20)
                             resp = wkm_encode_header(MSG_PONG, dec[1], time.monotonic_ns(), 42) + struct.pack("<IQI", bench_id, send_ns, 15)
                             udp_sock.sendto(resp, addr)
+                        elif dec and dec[0] == MSG_HELLO:
+                            ack = wkm_encode_header(MSG_HELLO_ACK, 1, time.monotonic_ns(), 42)
+                            udp_sock.sendto(ack + struct.pack("<BBHHBBI", 0, 1, 100, 100, 3, HELLO_FLAG_ADVERTISED | HELLO_FLAG_ACCEPTS_CONTROL, 0), addr)
+                        elif dec and dec[0] == MSG_ENTER and peer_state["ack"]:
+                            udp_sock.sendto(wkm_encode_header(MSG_ENTER_ACK, 2, time.monotonic_ns(), 42) + struct.pack("<I", dec[1]), addr)
                     except socket.timeout:
                         continue
                     except OSError:
@@ -2966,7 +3199,11 @@ def run_self_test() -> int:
                 "jsonrpc": "2.0", "id": 11, "method": "tools/call",
                 "params": {"name": "warp_switch_target", "arguments": {"target": "loopback-node"}},
             })
-            check("warp_switch_target -> loopback-node", st == 200 and not r_sw["result"]["isError"], r_sw)
+            check(
+                "warp_switch_target -> loopback-node waits for ENTER_ACK",
+                st == 200 and not r_sw["result"]["isError"] and r_sw["result"]["structuredContent"].get("acknowledged") is True,
+                r_sw,
+            )
 
             st, _, r_clip = http_call("POST", "/mcp", {
                 "jsonrpc": "2.0", "id": 12, "method": "tools/call",
@@ -3074,6 +3311,39 @@ def run_self_test() -> int:
                 "params": {"name": "warp_send_input", "arguments": {"target": "loopback-node", "action": "key_chord", "keys": ["ctrl", "c"], "confirm": True}},
             })
             check("warp_send_input succeeds when opted in + confirm=true", st == 200 and r_inj3["result"]["isError"] is False, r_inj3)
+
+            # 6b. Control session (COR-16): ENTER and input share one socket, one session and a rising
+            # sequence; input outside an acknowledged session and switches nobody acknowledges fail.
+            ok_rel, _ = engine.execute_tool("warp_switch_target", {"target": "local"})
+            time.sleep(0.05)
+            sess_rx = [r for r in peer_state["rx"] if r[0] in (MSG_ENTER, MSG_KEY, MSG_RELEASE_ALL, MSG_HELLO)]
+            key_rx = [r for r in sess_rx if r[0] == MSG_KEY]
+            seqs = [r[1] for r in sess_rx]
+            check(
+                "Standalone ENTER, input and release share one socket and session, sequence rising",
+                ok_rel and len(key_rx) == 4 and {r[2] for r in sess_rx} == {engine._wire_session}
+                and len({r[3] for r in sess_rx}) == 1 and seqs == sorted(seqs) and sess_rx[-1][0] == MSG_RELEASE_ALL,
+                sess_rx,
+            )
+            ok_nosess, r_nosess = engine.execute_tool("warp_send_input", {"target": "loopback-node", "action": "type_text", "text": "x", "confirm": True})
+            check("warp_send_input without a control session -> no_control_session", not ok_nosess and r_nosess.get("error") == "no_control_session", r_nosess)
+            peer_state["ack"] = False
+            ok_noack, r_noack = engine.execute_tool("warp_switch_target", {"target": "loopback-node"})
+            peer_state["ack"] = True
+            check(
+                "warp_switch_target without ENTER_ACK -> enter_not_acknowledged, still local",
+                not ok_noack and r_noack.get("error") == "enter_not_acknowledged" and engine.build_status()["controlling_remote"] is False,
+                r_noack,
+            )
+            port_owner = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            port_owner.bind(("0.0.0.0", 0))
+            engine.standalone_udp_port = port_owner.getsockname()[1]
+            try:
+                ok_busy, r_busy = engine.execute_tool("warp_switch_target", {"target": "loopback-node"})
+            finally:
+                engine.standalone_udp_port = 0
+                port_owner.close()
+            check("warp_switch_target refuses while a local engine owns the WKM1 port", not ok_busy and r_busy.get("error") == "local_engine_running", r_busy)
 
             # 7. Resources & Prompts read
             st, _, r_cfg = http_call("POST", "/mcp", {"jsonrpc": "2.0", "id": 17, "method": "resources/read", "params": {"uri": "warpkm://config"}})
