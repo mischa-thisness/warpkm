@@ -1705,7 +1705,7 @@ public sealed class WarpKMAgentServer : IDisposable
         var snap = _vm.Udp.GetSnapshot();
         var pxSnap = _vm.Udp.GetPixelSnapshot();
         var issues = new List<string>();
-        if (!_vm.Udp.IsListening) issues.Add("UDP WKM1 socket is not bound on port 48890.");
+        if (!_vm.Udp.IsListening) issues.Add(_vm.Udp.BindError is string bindError ? $"UDP WKM1 socket is not bound: {bindError}" : "UDP WKM1 socket is not bound on port 48890.");
         if (!_vm.IsElevated) issues.Add("WarpKMWin is not elevated; UAC/Administrator windows may block Win32 input injection (UIPI).");
         if (SystemHelpers.ElevationLocationProblem() is string elevationProblem) issues.Add(elevationProblem);
         string adbPath = SystemHelpers.FindAdbExecutable(out string? adbRefused) ?? "";
@@ -1740,7 +1740,7 @@ public sealed class WarpKMAgentServer : IDisposable
             ok = issues.Count == 0,
             platform = "windows",
             version = ServerVersion,
-            udp_socket = new { listening = _vm.Udp.IsListening, port = _vm.Udp.BoundPort, tx_packets = _vm.Udp.TxPackets, rx_packets = _vm.Udp.RxPackets },
+            udp_socket = new { listening = _vm.Udp.IsListening, port = _vm.Udp.BoundPort, bind_error = _vm.Udp.BindError, tx_packets = _vm.Udp.TxPackets, rx_packets = _vm.Udp.RxPackets },
             mcp_server = new { listening = IsListening, port = Port, sse_clients = _sseClients.Count },
             permissions = new { elevated = _vm.IsElevated, uipi_free = _vm.IsElevated, scheduled_task_installed = SystemHelpers.IsScheduledTaskInstalled() },
             usb4 = new { bridge_up = usb4.BridgeUp, local_ip = usb4.LocalIp ?? "", interface_name = usb4.InterfaceName },

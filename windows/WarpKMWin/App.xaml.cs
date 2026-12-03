@@ -27,6 +27,7 @@ public partial class App : System.Windows.Application
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
+        InstallCrashHandlers();
 
         if (e.Args.Length > 0 && string.Equals(e.Args[0], "--mcp", StringComparison.OrdinalIgnoreCase))
         {
@@ -70,8 +71,8 @@ public partial class App : System.Windows.Application
 
         if (e.Args.Any(a => string.Equals(a, "--smoke-test", StringComparison.OrdinalIgnoreCase)))
         {
-            RunSmokeTest();
-            Shutdown();
+            // A real exit code, so CI can gate on the smoke test.
+            Shutdown(RunSmokeTest() ? 0 : 1);
             return;
         }
 
@@ -119,6 +120,8 @@ public partial class App : System.Windows.Application
         _themeHooked = true;
         UpdateTrayVisuals();
         WriteStartupDiagnostics();
+        if (_vm.UdpBindError is string bindError)
+            _trayHost.ShowWarningBalloon("WarpKM cannot receive peer traffic", bindError);
 
         bool startHidden = e.Args.Any(a => a.Equals("--tray", StringComparison.OrdinalIgnoreCase)
                                         || a.Equals("--minimized", StringComparison.OrdinalIgnoreCase));
@@ -370,7 +373,9 @@ public partial class App : System.Windows.Application
                 nim_add_win32_error = diag?.NimAddWin32Error ?? -1,
                 tray_rect_ok = diag?.RectOk ?? false,
                 tray_rect = diag?.TrayRect,
-                hotkey_ctrl_alt_w = diag?.HotkeyRegistered ?? false
+                hotkey_ctrl_alt_w = diag?.HotkeyRegistered ?? false,
+                udp_listening = _vm?.Udp.IsListening ?? false,
+                udp_bind_error = _vm?.UdpBindError
             };
             File.WriteAllText(
                 Path.Combine(WarpConfig.ConfigDir, "warpkmwin-status.json"),
@@ -427,7 +432,38 @@ public partial class App : System.Windows.Application
         }
     }
 
-    private void RunSmokeTest()
+    /// <summary>
+    /// Records unhandled exceptions from the UI thread, other threads and unobserved tasks in the
+    /// log and in warpkmwin-crash.log next to it, so a crash at startup is never silent.
+    /// </summary>
+    private void InstallCrashHandlers()
+    {
+        DispatcherUnhandledException += (_, args) => WriteCrashReport("dispatcher", args.Exception);
+        AppDomain.CurrentDomain.UnhandledException += (_, args) =>
+            WriteCrashReport(args.IsTerminating ? "appdomain (terminating)" : "appdomain", args.ExceptionObject as Exception);
+        TaskScheduler.UnobservedTaskException += (_, args) =>
+        {
+            WriteCrashReport("unobserved task", args.Exception);
+            args.SetObserved();
+        };
+    }
+
+    internal static string CrashLogPath =>
+        Path.Combine(Path.GetDirectoryName(WarpConfig.LogPath) ?? Path.GetTempPath(), "warpkmwin-crash.log");
+
+    private static void WriteCrashReport(string source, Exception? ex)
+    {
+        string text = $"{DateTime.Now:yyyy/MM/dd HH:mm:ss} unhandled exception ({source}) in WarpKMWin {typeof(App).Assembly.GetName().Version}:{Environment.NewLine}{ex}{Environment.NewLine}";
+        SystemHelpers.Log($"[crash] unhandled exception ({source}): {ex?.GetType().Name}: {ex?.Message} (details in {CrashLogPath})");
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(CrashLogPath)!);
+            File.AppendAllText(CrashLogPath, text + Environment.NewLine);
+        }
+        catch { }
+    }
+
+    private bool RunSmokeTest()
     {
         string outPath = Path.Combine(Path.GetTempPath(), "warpkmwin-smoketest.json");
         try
@@ -446,10 +482,13 @@ public partial class App : System.Windows.Application
                 hid_keys_mapped = WinHidKeyMap.HidToWin.Count
             };
             File.WriteAllText(outPath, JsonSerializer.Serialize(report, new JsonSerializerOptions { WriteIndented = true }));
+            return true;
         }
         catch (Exception ex)
         {
-            File.WriteAllText(outPath, JsonSerializer.Serialize(new { ok = false, error = ex.ToString() }, new JsonSerializerOptions { WriteIndented = true }));
+            try { File.WriteAllText(outPath, JsonSerializer.Serialize(new { ok = false, error = ex.ToString() }, new JsonSerializerOptions { WriteIndented = true })); }
+            catch { }
+            return false;
         }
     }
 }

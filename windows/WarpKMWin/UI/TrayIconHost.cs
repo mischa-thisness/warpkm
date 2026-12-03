@@ -37,6 +37,8 @@ public sealed class TrayIconHost : IDisposable
     private const uint NIF_MESSAGE = 0x00000001;
     private const uint NIF_ICON = 0x00000002;
     private const uint NIF_TIP = 0x00000004;
+    private const uint NIF_INFO = 0x00000010;
+    private const uint NIIF_WARNING = 0x00000002;
 
     private const uint ICON_UID = 1;
     private const int HOTKEY_ID = 0x574B; // "WK"
@@ -122,6 +124,19 @@ public sealed class TrayIconHost : IDisposable
             var data = BuildData(NIF_TIP);
             if (!Shell_NotifyIconW(NIM_MODIFY, ref data)) RegisterIcon();
         }
+    }
+
+    /// <summary>Shows a warning balloon (toast) from the tray icon, for errors the user must see.</summary>
+    public void ShowWarningBalloon(string title, string text)
+    {
+        if (_disposed) return;
+        if (!_added) RegisterIcon();
+        if (!_added) return;
+        var data = BuildData(NIF_INFO);
+        data.szInfoTitle = title.Length > 63 ? title[..63] : title;
+        data.szInfo = text.Length > 255 ? text[..255] : text;
+        data.dwInfoFlags = NIIF_WARNING;
+        Shell_NotifyIconW(NIM_MODIFY, ref data);
     }
 
     public Point? TryGetAnchorPoint()

@@ -84,6 +84,14 @@ jobs:
         run: python tools/dev.py build --only dotnet
       - name: Run .NET tests
         run: python tools/dev.py test --only dotnet
+      # Builds the view model (engine off) and the flyout window and renders a tray bitmap; exits
+      # 1 on any failure. Not part of tools/dev.py because it starts the GUI executable.
+      - name: Smoke-test WarpKMWin
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath windows/WarpKMWin/bin/Release/net10.0-windows/WarpKMWin.exe -ArgumentList '--smoke-test' -Wait -PassThru
+          Get-Content (Join-Path $env:TEMP 'warpkmwin-smoketest.json')
+          exit $p.ExitCode
 
   macos-swift:
     name: macOS Swift App, CLI & Unit Tests

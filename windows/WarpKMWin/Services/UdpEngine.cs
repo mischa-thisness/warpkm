@@ -45,6 +45,11 @@ public sealed class UdpEngine : IDisposable
 
     public bool IsListening => _sockVolatile != null;
     public int BoundPort => _boundPort;
+    /// <summary>
+    /// Why the last <see cref="Start"/> could not bind its port (port held by another program, or
+    /// inside a Windows excluded port range); null when it bound or was never started.
+    /// </summary>
+    public string? BindError { get; private set; }
     public long TxPackets => Interlocked.Read(ref _txPackets);
     public long RxPackets => Interlocked.Read(ref _rxPackets);
 
@@ -187,8 +192,21 @@ public sealed class UdpEngine : IDisposable
             }
             catch { }
 
-            sock.Bind(new IPEndPoint(IPAddress.Any, port));
             _boundPort = port;
+            try
+            {
+                sock.Bind(new IPEndPoint(IPAddress.Any, port));
+            }
+            catch (SocketException ex)
+            {
+                // Fail cleanly instead of crashing the app: report it through BindError (tray
+                // balloon, status line, warp_diagnostics) and leave IsListening false.
+                sock.Dispose();
+                BindError = DescribeBindFailure(port, ex);
+                SystemHelpers.Log($"WarpKMWin UDP bind 0.0.0.0:{port} failed: {BindError}");
+                return;
+            }
+            BindError = null;
             _sock = sock;
             _sockVolatile = sock;
             RefreshFallbackSockAddrsLocked();
@@ -216,6 +234,15 @@ public sealed class UdpEngine : IDisposable
         }
         RefreshLocalAddresses();
     }
+
+    internal static string DescribeBindFailure(int port, SocketException ex) => ex.SocketErrorCode switch
+    {
+        SocketError.AddressAlreadyInUse =>
+            $"UDP {port} is already in use by another program (a second WarpKMWin, warpkm-peer, or another app). Close it and restart WarpKMWin.",
+        SocketError.AccessDenied =>
+            $"Windows refused UDP {port} (access denied). It may be inside an excluded port range (netsh int ipv4 show excludedportrange protocol=udp) or held exclusively by another program.",
+        _ => $"UDP {port} could not be bound: {ex.SocketErrorCode} ({ex.Message})."
+    };
 
     private void OnNetworkChanged(object? sender, EventArgs e) => ScheduleNetworkReprobe();
     private void OnNetworkAvailabilityChanged(object? sender, NetworkAvailabilityEventArgs e) => ScheduleNetworkReprobe();

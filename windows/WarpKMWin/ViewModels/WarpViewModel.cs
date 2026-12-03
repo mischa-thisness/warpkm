@@ -1058,6 +1058,7 @@ public sealed class WarpViewModel : INotifyPropertyChanged, IDisposable
         get
         {
             if (!_cfg.Enabled) return "PAUSED";
+            if (UdpBindError != null) return "NO UDP";
             if (_controllingRemote) return _activeRemoteTarget.ActiveBadge();
             if (_controlledByRemote) return "FROM MAC";
             if (_activeTransport.HasValue) return _activeTransport.Value.ShortBadge();
@@ -1121,9 +1122,13 @@ public sealed class WarpViewModel : INotifyPropertyChanged, IDisposable
             }
             if (_cfg.PixelEnabled && PixelActivePathInfo is { IsAlive: true } pxOnly)
                 return $"{pxOnly.OsName} \u00b7 {pxOnly.Ip} \u00b7 {pxOnly.ScreenW}\u00d7{pxOnly.ScreenH}";
+            if (UdpBindError != null) return $"UDP :{Udp.BoundPort} unavailable \u00b7 see warp_diagnostics";
             return "Waiting for MacBook or Pixel on UDP :48890\u2026";
         }
     }
+
+    /// <summary>Why UDP 48890 could not be bound at startup; null when the engine is listening.</summary>
+    public string? UdpBindError => Udp.BindError;
 
     public System.Windows.Media.Imaging.BitmapImage HeaderIconImage => WarpKMWin.UI.TrayIconRenderer.GetWpfHeaderIcon(IsAnyRemoteActive);
 
