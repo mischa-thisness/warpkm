@@ -310,6 +310,7 @@ This project — including its native platform implementations, embedded & stdio
 - [AGENTS.md](AGENTS.md) — Quick architecture & codebase orientation for coding agents.
 - [skills/warpkm/SKILL.md](skills/warpkm/SKILL.md) — Drop-in portable AI agent skill.
 - [config/config.example.json](config/config.example.json) — Shared `~/.config/warpkm/config.json` schema.
+- [CHANGELOG.md](CHANGELOG.md) — Release history and notable changes.
 - [SECURITY.md](SECURITY.md) — Security posture and vulnerability reporting.
 - [CONTRIBUTING.md](CONTRIBUTING.md) — Development workflow and test checklist.
 - [LICENSE](LICENSE) — MIT License.
