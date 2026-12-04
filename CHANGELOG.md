@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [v0.6.0] — 2026-12-04
+
+### Highlights
+- **CI & Repo Hygiene:** Upgraded CI to Node 24-compatible Actions (`@v7`/`@v6`) with concurrency/timeouts, normalized `.gitattributes`, and added Dependabot & Issue/PR templates.
+
 ### Security
 - **WKC1 Replay Defense & Strict Peer Allowlists (`84e66ed`):** Enforced `±60 s` timestamp freshness checks alongside constant-time HMAC-SHA256 verification on `WKC1` TCP `:48891` clipboard frames, and enforced configured-peer source-IP allowlists on both `WKM1` UDP `:48890` and `WKC1` TCP `:48891`.
 
