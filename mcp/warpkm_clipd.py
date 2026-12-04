@@ -563,8 +563,8 @@ class ClipDaemon:
                     tok = self.token
                     en = self.enabled
 
-                if not tok and remote_ip not in self._allowed_ips():
-                    log(f"[clipd] RX rejected unknown IP {remote_ip} (no ClipboardToken)")
+                if remote_ip not in self._allowed_ips():
+                    log(f"[clipd] RX rejected non-allowlisted IP {remote_ip}")
                     return
 
                 hdr = recv_exact(conn, WKC_HEADER_SIZE)
@@ -588,6 +588,13 @@ class ClipDaemon:
                     expected = wkc_compute_auth_tag(tok, hdr[:32], payload)
                     if not has_auth or not hmac.compare_digest(expected, hdr[32:64]):
                         log(f"[clipd] RX auth failed from {remote_ip}")
+                        resp_t = WKC_MSG_PONG if msg_type == WKC_MSG_PING else WKC_MSG_ACK
+                        conn.sendall(wkc_build_ack(resp_t, WKC_ACK_REJECTED_AUTH, content_hash, payload_len))
+                        return
+                    # P2 Replay Defense: enforce +/- 60s timestampMs freshness window (covered by HMAC)
+                    now_ms = int(time.time() * 1000)
+                    if _ts_ms > 0 and abs(now_ms - _ts_ms) > 60_000:
+                        log(f"[clipd] RX replay/skew rejected from {remote_ip} (skew={now_ms - _ts_ms}ms)")
                         resp_t = WKC_MSG_PONG if msg_type == WKC_MSG_PING else WKC_MSG_ACK
                         conn.sendall(wkc_build_ack(resp_t, WKC_ACK_REJECTED_AUTH, content_hash, payload_len))
                         return

@@ -13,7 +13,7 @@
 [![MCP](https://img.shields.io/badge/MCP-Streamable%20HTTP%20%26%20Stdio-6E56CF?style=flat-square)](#ai-agent--mcp-integration)
 [![Zero Cloud](https://img.shields.io/badge/Cloud-Zero%20Cloud%2026B%20UDP%20WKM1-16A34A?style=flat-square)](#security-model)
 
-Ultra-low-latency cross-platform keyboard & mouse KVM across **macOS (`WarpKM.app`)**, **Windows 11 (`WarpKMWin`)**, **Linux**, and **Android (`/dev/uhid` Go peer)** using a custom **26-byte binary UDP wire protocol (`WKM1`, `UDP :48890`)**, multi-transport auto-failover (**USB4/TB4 Direct** → **LAN** → **Tailscale**), physical millimeter-accurate desk edge portals, and a **native embedded MCP / REST v1 / OpenAPI 3.1 / SSE AI-agent server**.
+Ultra-low-latency cross-platform keyboard, mouse & **real-time `WKC1` clipboard KVM** across **macOS (`WarpKM.app`)**, **Windows 11 (`WarpKMWin`)**, **Linux**, and **Android (`/dev/uhid` Go peer)** using a custom **26-byte binary UDP wire protocol (`WKM1`, `UDP :48890`)**, reliable **`WKC1` TCP `:48891` text/image clipboard sync**, multi-transport auto-failover (**USB4/TB4 Direct** → **LAN** → **Tailscale**), physical millimeter-accurate desk edge portals, and a **native embedded MCP / REST v1 / OpenAPI 3.1 / SSE AI-agent server**.
 
 [Highlights](#highlights) · [AI Agent & MCP](#ai-agent--mcp-integration) · [Repository Layout](#repository-layout) · [Quick Start](#quick-start) · [Configuration](#configuration-configwarpkmconfigjson) · [Security Model](#security-model) · [Documentation](#documentation)
 
@@ -39,8 +39,9 @@ Licensed under the [MIT License](LICENSE).
   - **10 Full Read & Write Tools + 4 Live Resources + 3 Prompts:** Inspect live status/RTT/packet telemetry, list and configure peers & edge portals, switch active targets, pause/resume/lock screen edges, sync UTF-8 clipboard across peers, probe live multi-transport UDP latency, run diagnostics, and emit opt-in synthetic `WKM1` input.
   - **Local REST API v1 + OpenAPI 3.1 + Live SSE Events:** `/api/v1/*`, `/openapi.json`, `/.well-known/agent.json`, and `/api/v1/events` real-time Server-Sent Events stream, plus repo-root [llms.txt](llms.txt) and portable [skills/warpkm/SKILL.md](skills/warpkm/SKILL.md).
   - **Zero-Hijack Safety Guardrails:** Loopback-only (`127.0.0.1:18433`) default, browser `Origin:` CSRF rejection (`403`), `Cache-Control: no-store`, optional constant-time Bearer token auth (`agent_remote_token`), master kill switch (`agent_mcp_enabled`), automatic secret redaction, and strict double-gated synthetic input injection (`agent_allow_input_injection: false` default + explicit `confirm: true`).
-- **26-Byte Binary UDP Wire Protocol (`WKM1`, `UDP :48890`):**
-  - Zero JSON on the hot path, zero TCP head-of-line stalls, monotonic `uint32` sequence ordering, peer-restart detection, 3× redundant `ENTER`/`LEAVE` edge handoffs, and DSCP EF (`0xB8`) QoS tagging for Wi-Fi WMM priority.
+- **26-Byte Binary UDP Wire Protocol (`WKM1`, `UDP :48890`) + Real-Time `WKC1` Clipboard Sync (`TCP :48891`):**
+  - Zero JSON on the input hot path, zero TCP head-of-line stalls, monotonic `uint32` sequence ordering, peer-restart detection, 3× redundant `ENTER`/`LEAVE` edge handoffs, DSCP EF (`0xB8`) QoS tagging for Wi-Fi WMM priority, and strict configured-peer source-IP allowlisting on `UDP :48890`.
+  - **Cross-OS `WKC1` Clipboard Sync (`TCP :48891`):** Native real-time text (up to `4 MiB` UTF-8) and PNG/TIFF image (up to `16 MiB`) sync across `WarpKM.app` (`ClipboardSyncService.swift`), `WarpKMWin` (`ClipboardSyncService.cs`), Android (`WarpKMClipBridge.java` + `warpkm_clip.dex`), Go (`peer/clip_sync.go`), and standalone Python stdlib (`mcp/warpkm_clipd.py`) — with USB4 → LAN → Tailscale failover, ACK verification, echo/loop prevention, strict peer-IP allowlist, and constant-time HMAC-SHA256 + `±60 s` timestamp replay defense.
 - **Multi-Transport Auto-Failover:**
   1. **USB4 / Thunderbolt 4 Direct** (`10.99.99.1 ↔ 10.99.99.2`, ~0.65 ms p50 RTT, 0.05 ms jitter at 1000 Hz)
   2. **Local Network (Wi-Fi / Ethernet)** (e.g., `192.168.1.20 ↔ 192.168.1.21 ↔ 192.168.1.30`)
@@ -178,8 +179,11 @@ warpkm/
 │   ├── scripts/              # warpkm-usb4-autoip.ps1 (configurable USB4/TB4 P2P auto-IP)
 │   └── build.ps1             # Single-command publish & optional \WarpKM-Peer tray restart
 ├── peer/                     # Zero-dependency Go peer agent (Android UHID / Linux / headless Windows)
+│   ├── android_clip/         # Android WarpKMClipBridge.java + DEX clipboard observer
 │   ├── android_uhid.go       # Android /dev/uhid virtual HID keyboard+mouse daemon
-│   ├── main.go               # Multi-host UDP peer loop & -mcp-http / -mcp-stdio flags
+│   ├── clip_sync.go          # WKC1 reliable TCP :48891 clipboard engine (HMAC + ±60s replay guard)
+│   ├── clip_sync_test.go     # WKC1 wire, auth & replay unit tests
+│   ├── main.go               # Multi-host UDP peer loop (strict source-IP allowlist) & MCP flags
 │   ├── mcp_server.go         # Embedded Go Streamable HTTP + stdio MCP, REST v1, OpenAPI 3.1, SSE
 │   ├── mcp_server_test.go    # Go MCP/guardrail/UDP probe unit tests
 │   ├── protocol.go           # 26-byte WKM1 binary codec
@@ -189,6 +193,7 @@ warpkm/
 │   └── go.mod
 ├── mcp/
 │   ├── warpkm_mcp.py         # Universal zero-dependency Python 3.9+ stdio & --http MCP server
+│   ├── warpkm_clipd.py       # Standalone zero-dep Python WKC1 TCP :48891 clipboard sync daemon
 │   └── README.md             # Client setup, tool schemas, REST/SSE & guardrails
 ├── skills/
 │   └── warpkm/SKILL.md       # Portable cross-agent skill definition
@@ -282,7 +287,7 @@ All components (`WarpKMWin`, `WarpKM.app`, `warpkm-peer`, and `mcp/warpkm_mcp.py
 
 ## Security Model
 
-- **Zero Cloud:** All `WKM1` UDP `:48890` input packets and `:18433` MCP/REST/SSE control traffic stay strictly on your local network, USB4 P2P cable, or private Tailscale mesh.
+- **Zero Cloud & Strict Peer Allowlists + Replay Defense:** All `WKM1` UDP `:48890` input packets, `WKC1` TCP `:48891` clipboard frames, and `:18433` MCP/REST/SSE control traffic stay strictly on your local network, USB4 P2P cable, or private Tailscale mesh. `UDP :48890` and `TCP :48891` enforce configured-peer source-IP allowlists, and authenticated `WKC1` frames enforce constant-time HMAC-SHA256 verification plus a `±60 s` timestamp freshness window against replay attacks.
 - **Loopback-Only Default & Browser CSRF Defense:** The embedded HTTP server binds to `127.0.0.1:18433` by default, rejects any request carrying a browser `Origin:` header (`403 browser_origin_forbidden`), and sets `Cache-Control: no-store`.
 - **Constant-Time Remote Auth & Secret Redaction:** Optional remote agent access requires a constant-time `Authorization: Bearer <token>` match (`agent_remote_token` / `WARPKM_MCP_TOKEN`). `warpkm://config`, `GET /api/v1/config`, and `warp_preferences(action="get")` automatically redact tokens.
 - **Zero-Hijack Input Injection Gate & Kill Switch:** `warp_send_input` is disabled by default (`agent_allow_input_injection: false`) and requires both explicit opt-in config AND `confirm: true` per call. Setting `agent_mcp_enabled: false` immediately returns `503` on all MCP/REST endpoints.

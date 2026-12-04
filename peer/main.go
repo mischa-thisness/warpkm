@@ -822,6 +822,14 @@ func main() {
 		os.Exit(0)
 	}()
 
+	// P2 Defense-in-Depth: Strict source-IP allowlist on UDP :48890 matching configured -peers
+	allowedUDP := make(map[string]bool)
+	for _, ep := range agent.endpoints {
+		if ep.Addr != nil && ep.Addr.IP != nil {
+			allowedUDP[ep.Addr.IP.String()] = true
+		}
+	}
+
 	buf := make([]byte, 2048)
 	for {
 		n, src, err := conn.ReadFromUDP(buf)
@@ -832,6 +840,9 @@ func main() {
 			default:
 				continue
 			}
+		}
+		if len(allowedUDP) > 0 && (src == nil || src.IP == nil || !allowedUDP[src.IP.String()]) {
+			continue
 		}
 		agent.handlePacket(buf[:n], src)
 	}

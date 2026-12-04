@@ -366,8 +366,8 @@ func (m *ClipSyncManager) handleConn(conn net.Conn) {
 	if ra, ok := conn.RemoteAddr().(*net.TCPAddr); ok && ra.IP != nil {
 		remoteIP = ra.IP.String()
 	}
-	if m.token == "" && !m.allowedIPs[remoteIP] {
-		log.Printf("[clip] RX rejected unknown IP %s (no ClipboardToken configured)", remoteIP)
+	if len(m.allowedIPs) > 1 && !m.allowedIPs[remoteIP] {
+		log.Printf("[clip] RX rejected non-allowlisted IP %s", remoteIP)
 		return
 	}
 
@@ -384,6 +384,7 @@ func (m *ClipSyncManager) handleConn(conn net.Conn) {
 	flags := hdr[7]
 	contentHash := binary.LittleEndian.Uint64(hdr[8:16])
 	senderID := binary.LittleEndian.Uint32(hdr[16:20])
+	tsMs := int64(binary.LittleEndian.Uint64(hdr[20:28]))
 	payloadLen := binary.LittleEndian.Uint32(hdr[28:32])
 
 	maxLen := uint32(WkcMaxTextBytes)
@@ -409,11 +410,27 @@ func (m *ClipSyncManager) handleConn(conn net.Conn) {
 		expected := wkcComputeAuthTag(m.token, hdr[0:32], payload)
 		if !hasAuth || subtle.ConstantTimeCompare(expected[:], hdr[32:64]) != 1 {
 			log.Printf("[clip] RX auth failed from %s", remoteIP)
-			respType := WkcMsgAck
+			respT := WkcMsgAck
 			if msgType == WkcMsgPing {
-				respType = WkcMsgPong
+				respT = WkcMsgPong
 			}
-			ack := wkcBuildAck(respType, WkcAckRejectedAuth, contentHash, payloadLen)
+			ack := wkcBuildAck(respT, WkcAckRejectedAuth, contentHash, payloadLen)
+			_, _ = conn.Write(ack[:])
+			return
+		}
+		// P2 Replay Defense: enforce +/- 60s timestampMs freshness window (covered by HMAC)
+		nowMs := time.Now().UnixMilli()
+		diffMs := nowMs - tsMs
+		if diffMs < 0 {
+			diffMs = -diffMs
+		}
+		if tsMs > 0 && diffMs > 60000 {
+			log.Printf("[clip] RX replay/skew rejected from %s (skew=%dms)", remoteIP, nowMs-tsMs)
+			respT := WkcMsgAck
+			if msgType == WkcMsgPing {
+				respT = WkcMsgPong
+			}
+			ack := wkcBuildAck(respT, WkcAckRejectedAuth, contentHash, payloadLen)
 			_, _ = conn.Write(ack[:])
 			return
 		}
