@@ -92,6 +92,10 @@ public sealed class Win32InputController : IDisposable
     private uint _hookThreadId;
     private bool _hooksRunning;
     private ulong _lastHookRearmNs;
+    private ulong _lastRemoteInputNs;
+    private ulong _lastDownstreamKeepaliveNs;
+    private int _downstreamKeepaliveVerified;
+    private static readonly IntPtr WARPKM_KEEPALIVE_EXTRAINFO = new(0x574B4D01);
     private LowLevelProc? _mouseProcDelegate;
     private LowLevelProc? _kbdProcDelegate;
     private WndProcDelegate? _rawWndProcDelegate;
@@ -511,12 +515,33 @@ public sealed class Win32InputController : IDisposable
                 SystemHelpers.Log($"[safety] {ctrlTarget.Label()} heartbeat timeout while controlling (sinceRx={sinceRx.TotalMilliseconds:F0}ms, limit={timeoutMs:F0}ms, alive={alive}, path={pathBadge}) — auto-releasing to Legion");
                 ForceReleaseToLocal();
             }
-            else if (now - Volatile.Read(ref _lastHookRearmNs) >= 500_000_000UL)
+            else
             {
-                // Keep WarpKM at the head of Windows' LIFO WH_KEYBOARD_LL/WH_MOUSE_LL chain while
-                // routing to a remote peer so background hotkey tools with watchdog re-armers (e.g. Hex)
-                // cannot jump ahead and hijack or swallow keys intended for macOS/Pixel.
-                RequestHostHookRearm();
+                if (now - Volatile.Read(ref _lastHookRearmNs) >= 500_000_000UL)
+                {
+                    // Keep WarpKM at the head of Windows' LIFO WH_KEYBOARD_LL/WH_MOUSE_LL chain while
+                    // routing to a remote peer so background hotkey tools with watchdog re-armers (e.g. Hex)
+                    // cannot jump ahead and hijack or swallow keys intended for macOS/Pixel.
+                    RequestHostHookRearm();
+                }
+
+                // While actively forwarding physical input to a remote peer, emit an absolute zero-movement
+                // synthetic WM_MOUSEMOVE (~1 Hz) at the parked cursor coordinate. Unlike relative (0,0) which
+                // win32k drops before hooks, MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK reliably invokes
+                // WH_MOUSE_LL, passes through WarpKM's LLMHF_INJECTED guard via CallNextHookEx, and keeps
+                // downstream watchdogs (e.g. Hex's 3 s silence detector) stamped so they never re-arm ahead
+                // of WarpKM and hijack remote modifier keys. Stops 1.5 s after real physical input ceases.
+                ulong lastIn = Volatile.Read(ref _lastRemoteInputNs);
+                if (lastIn != 0
+                    && now >= lastIn
+                    && (now - lastIn) <= 1_500_000_000UL
+                    && (now - Volatile.Read(ref _lastDownstreamKeepaliveNs)) >= 1_000_000_000UL)
+                {
+                    Volatile.Write(ref _lastDownstreamKeepaliveNs, now);
+                    int parkX, parkY;
+                    lock (_lock) { parkX = _anchorX; parkY = _anchorY; }
+                    InjectDownstreamMouseKeepalive(parkX, parkY);
+                }
             }
         }
         if (cli)
@@ -568,6 +593,8 @@ public sealed class Win32InputController : IDisposable
             _edgeHoverActiveVolatile = false;
             _nearOuterEdgeVolatile = false;
             _enteredRemoteNs = WkmProto.MonotonicNowNs();
+            Volatile.Write(ref _lastRemoteInputNs, _enteredRemoteNs);
+            Volatile.Write(ref _lastDownstreamKeepaliveNs, 0UL);
             _heldHostHid.Clear();
             _activeMouseComboKeys.Clear();
             syncClip = _clipboardSync;
@@ -864,13 +891,15 @@ public sealed class Win32InputController : IDisposable
                     {
                         if (rawDx != 0 || rawDy != 0)
                         {
+                            ulong nowMove = WkmProto.MonotonicNowNs();
+                            Volatile.Write(ref _lastRemoteInputNs, nowMove);
                             ProcessHostMouseDelta(
                                 rawDx,
                                 rawDy,
                                 _pollingRateHzVolatile,
                                 Volatile.Read(ref _sensitivityVolatile),
                                 (RemoteTarget)_activeRemoteTargetVolatile,
-                                WkmProto.MonotonicNowNs());
+                                nowMove);
                         }
                         return IntPtr.Zero;
                     }
@@ -1059,6 +1088,15 @@ public sealed class Win32InputController : IDisposable
         if (nCode >= 0)
         {
             MSLLHOOKSTRUCT info = *(MSLLHOOKSTRUCT*)lParam;
+            if ((info.Flags & LLMHF_INJECTED) != 0)
+            {
+                if (info.DwExtraInfo == WARPKM_KEEPALIVE_EXTRAINFO
+                    && Interlocked.Exchange(ref _downstreamKeepaliveVerified, 1) == 0)
+                {
+                    SystemHelpers.Log("[host] downstream WH_MOUSE_LL keepalive verified");
+                }
+                return CallNextHookEx(IntPtr.Zero, nCode, wParam, lParam);
+            }
             if ((info.Flags & LLMHF_INJECTED) == 0)
             {
                 uint msg = (uint)wParam.ToInt64();
@@ -1252,6 +1290,7 @@ public sealed class Win32InputController : IDisposable
                     }
                     else if (capturing)
                     {
+                        Volatile.Write(ref _lastRemoteInputNs, WkmProto.MonotonicNowNs());
                         switch (msg)
                         {
                             case WM_MOUSEMOVE:
@@ -1379,6 +1418,7 @@ public sealed class Win32InputController : IDisposable
 
                 if (capturing)
                 {
+                    Volatile.Write(ref _lastRemoteInputNs, WkmProto.MonotonicNowNs());
                     bool isPhysRepeat = false;
                     // Always evaluate physical Ctrl+Alt+Win+Esc Hardware Panic Unlock regardless of bindings
                     if (WinHidKeyMap.TryWinToHid(info.VkCode, info.ScanCode, isExt, out ushort physHid))
@@ -1866,6 +1906,31 @@ public sealed class Win32InputController : IDisposable
         return SendInput(1, &inp, sizeof(INPUT)) == 1;
     }
 
+    private static unsafe void InjectDownstreamMouseKeepalive(int px, int py)
+    {
+        int vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+        int vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+        int vw = Math.Max(1, GetSystemMetrics(SM_CXVIRTUALSCREEN));
+        int vh = Math.Max(1, GetSystemMetrics(SM_CYVIRTUALSCREEN));
+        int absX = Math.Clamp((int)Math.Round((px - vx) * 65535.0 / Math.Max(1, vw - 1)), 0, 65535);
+        int absY = Math.Clamp((int)Math.Round((py - vy) * 65535.0 / Math.Max(1, vh - 1)), 0, 65535);
+        var inp = new INPUT
+        {
+            Type = INPUT_MOUSE,
+            U = new InputUnion
+            {
+                mi = new MOUSEINPUT
+                {
+                    dx = absX,
+                    dy = absY,
+                    dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+                    dwExtraInfo = WARPKM_KEEPALIVE_EXTRAINFO
+                }
+            }
+        };
+        SendInput(1, &inp, sizeof(INPUT));
+    }
+
     private static unsafe void InjectMouseBtn(byte btn, bool down)
     {
         uint flags = 0, mdata = 0;
@@ -2009,6 +2074,12 @@ public sealed class Win32InputController : IDisposable
     private const uint INPUT_MOUSE = 0;
     private const uint INPUT_KEYBOARD = 1;
     private const uint MOUSEEVENTF_MOVE = 0x0001;
+    private const uint MOUSEEVENTF_VIRTUALDESK = 0x4000;
+    private const uint MOUSEEVENTF_ABSOLUTE = 0x8000;
+    private const int SM_XVIRTUALSCREEN = 76;
+    private const int SM_YVIRTUALSCREEN = 77;
+    private const int SM_CXVIRTUALSCREEN = 78;
+    private const int SM_CYVIRTUALSCREEN = 79;
     private const uint MOUSEEVENTF_LEFTDOWN = 0x0002;
     private const uint MOUSEEVENTF_LEFTUP = 0x0004;
     private const uint MOUSEEVENTF_RIGHTDOWN = 0x0008;
@@ -2191,6 +2262,9 @@ public sealed class Win32InputController : IDisposable
 
     [DllImport("user32.dll")]
     private static extern bool SetCursorPos(int X, int Y);
+
+    [DllImport("user32.dll")]
+    private static extern int GetSystemMetrics(int nIndex);
 
     [DllImport("user32.dll")]
     private static extern short GetAsyncKeyState(int vKey);
