@@ -2,7 +2,7 @@
 
 ## Security Model & Built-In Guardrails
 
-WarpKM is designed for **zero-cloud, local-network / point-to-point USB4 / private Tailscale mesh** operation:
+WarpKM operates directly over **point-to-point USB4, LAN, and private Tailscale links** with strict peer allowlisting:
 
 1. **Loopback-Only MCP & REST Default:**
    - The embedded Streamable HTTP MCP, REST API v1, OpenAPI 3.1, Agent Manifest, and SSE server (`WarpKM.app`, `WarpKMWin.exe`, `warpkm-peer`, and `mcp/warpkm_mcp.py`) binds strictly to `127.0.0.1:18433` by default.

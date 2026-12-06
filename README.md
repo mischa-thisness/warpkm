@@ -1,8 +1,8 @@
-<!-- sovereign-studio:hero:start -->
+<!-- oled-neon:hero:start -->
 <p align="center">
   <img src="docs/assets/hero-banner.png" alt="WarpKM — 26-BYTE UDP SOFTWARE KVM" width="100%" />
 </p>
-<!-- sovereign-studio:hero:end -->
+<!-- oled-neon:hero:end -->
 
 # WarpKM — Ultra-Low-Latency 3-Node KVM & AI-Native MCP Server (v0.6.0)
 
@@ -11,7 +11,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg?style=flat-square)](LICENSE)
 [![Platforms](https://img.shields.io/badge/Platforms-macOS%20%7C%20Windows%2011%20%7C%20Linux%20%7C%20Android%20UHID-222222?style=flat-square)](#quick-start)
 [![MCP](https://img.shields.io/badge/MCP-Streamable%20HTTP%20%26%20Stdio-6E56CF?style=flat-square)](#ai-agent--mcp-integration)
-[![Zero Cloud](https://img.shields.io/badge/Cloud-Zero%20Cloud%2026B%20UDP%20WKM1-16A34A?style=flat-square)](#security-model)
+[![Protocol](https://img.shields.io/badge/Wire_Protocol-26B_Binary_UDP_WKM1-00F0FF?style=flat-square)](#highlights)
 
 Ultra-low-latency cross-platform keyboard, mouse & **real-time `WKC1` clipboard KVM** across **macOS (`WarpKM.app`)**, **Windows 11 (`WarpKMWin`)**, **Linux**, and **Android (`/dev/uhid` Go peer)** using a custom **26-byte binary UDP wire protocol (`WKM1`, `UDP :48890`)**, reliable **`WKC1` TCP `:48891` text/image clipboard sync**, multi-transport auto-failover (**USB4/TB4 Direct** → **LAN** → **Tailscale**), physical millimeter-accurate desk edge portals, and a **native embedded MCP / REST v1 / OpenAPI 3.1 / SSE AI-agent server**.
 
@@ -21,13 +21,13 @@ Licensed under the [MIT License](LICENSE).
 
 ---
 
-<!-- sovereign-studio:showcase:start -->
+<!-- oled-neon:showcase:start -->
 ## Visual Showcase
 
 <p align="center">
   <img src="docs/assets/showcase-desktop.png" alt="WarpKM Visual Showcase" width="100%" />
 </p>
-<!-- sovereign-studio:showcase:end -->
+<!-- oled-neon:showcase:end -->
 
 ---
 
@@ -153,13 +153,13 @@ See [mcp/README.md](mcp/README.md) for full client configs, Bearer token auth, a
 
 ---
 
-<!-- sovereign-studio:arch:start -->
+<!-- oled-neon:arch:start -->
 ## Architecture & Signal Flow
 
 <p align="center">
   <img src="docs/assets/architecture.png" alt="WarpKM Architecture & Signal Flow" width="100%" />
 </p>
-<!-- sovereign-studio:arch:end -->
+<!-- oled-neon:arch:end -->
 
 ---
 
@@ -287,7 +287,7 @@ All components (`WarpKMWin`, `WarpKM.app`, `warpkm-peer`, and `mcp/warpkm_mcp.py
 
 ## Security Model
 
-- **Zero Cloud & Strict Peer Allowlists + Replay Defense:** All `WKM1` UDP `:48890` input packets, `WKC1` TCP `:48891` clipboard frames, and `:18433` MCP/REST/SSE control traffic stay strictly on your local network, USB4 P2P cable, or private Tailscale mesh. `UDP :48890` and `TCP :48891` enforce configured-peer source-IP allowlists, and authenticated `WKC1` frames enforce constant-time HMAC-SHA256 verification plus a `±60 s` timestamp freshness window against replay attacks.
+- **Strict Peer Allowlists & Replay Defense:** All `WKM1` UDP `:48890` input packets, `WKC1` TCP `:48891` clipboard frames, and `:18433` MCP/REST/SSE control traffic stay strictly on your local network, USB4 P2P cable, or private Tailscale mesh. `UDP :48890` and `TCP :48891` enforce configured-peer source-IP allowlists, and authenticated `WKC1` frames enforce constant-time HMAC-SHA256 verification plus a `±60 s` timestamp freshness window against replay attacks.
 - **Loopback-Only Default & Browser CSRF Defense:** The embedded HTTP server binds to `127.0.0.1:18433` by default, rejects any request carrying a browser `Origin:` header (`403 browser_origin_forbidden`), and sets `Cache-Control: no-store`.
 - **Constant-Time Remote Auth & Secret Redaction:** Optional remote agent access requires a constant-time `Authorization: Bearer <token>` match (`agent_remote_token` / `WARPKM_MCP_TOKEN`). `warpkm://config`, `GET /api/v1/config`, and `warp_preferences(action="get")` automatically redact tokens.
 - **Zero-Hijack Input Injection Gate & Kill Switch:** `warp_send_input` is disabled by default (`agent_allow_input_injection: false`) and requires both explicit opt-in config AND `confirm: true` per call. Setting `agent_mcp_enabled: false` immediately returns `503` on all MCP/REST endpoints.

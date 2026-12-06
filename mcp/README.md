@@ -1,6 +1,6 @@
 # MCP & AI Agent Integration (`warpkm` v0.5.0)
 
-`warpkm` ships as a **first-class, AI-agent-native multi-peer KVM platform** with zero cloud dependencies. Across macOS (`WarpKM.app`), Windows 11 (`WarpKMWin.exe`), Linux/Android (`warpkm-peer`), and Python (`mcp/warpkm_mcp.py`), it exposes:
+`warpkm` ships with an embedded **Streamable HTTP MCP, REST v1, OpenAPI 3.1, and SSE KVM control plane** (`127.0.0.1:18433`). Across macOS (`WarpKM.app`), Windows 11 (`WarpKMWin.exe`), Linux/Android (`warpkm-peer`), and Python (`mcp/warpkm_mcp.py`), it exposes:
 
 - **Embedded Streamable HTTP MCP:** `POST http://127.0.0.1:18433/mcp` (zero runtime dependencies; protocols `2024-11-05` through `2026-01-26`)
 - **Universal Stdio MCP:**
