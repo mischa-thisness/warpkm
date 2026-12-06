@@ -4,7 +4,7 @@
 </p>
 <!-- sovereign-studio:hero:end -->
 
-# WarpKM — Ultra-Low-Latency 3-Node KVM & AI-Native MCP Server (v0.5.0)
+# WarpKM — Ultra-Low-Latency 3-Node KVM & AI-Native MCP Server (v0.6.0)
 
 [![Release](https://img.shields.io/github/v/release/mischa-thisness/warpkm?style=flat-square)](https://github.com/mischa-thisness/warpkm/releases)
 [![CI](https://github.com/mischa-thisness/warpkm/actions/workflows/ci.yml/badge.svg)](https://github.com/mischa-thisness/warpkm/actions/workflows/ci.yml)

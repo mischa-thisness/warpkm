@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Changed
+- **Documentation Alignment (`2026-12-05`):** Updated `README.md` heading version to `v0.6.0` to match the latest release.
+
 ## [v0.6.0] — 2026-12-04
 
 ### Highlights
