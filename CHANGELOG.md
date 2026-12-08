@@ -6,8 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+- **macOS USB4 / Thunderbolt 4 Auto-IP & Route Guard (`macos/scripts/warpkm-usb4-autoip.sh`, `macos/launchdaemons/dev.warpkm.usb4-autoip.plist`):** Symmetric macOS companion to Windows' `warpkm-usb4-autoip.ps1`. Ensures the macOS `Thunderbolt Bridge` network service stays enabled at static `10.99.99.1/30` (no router), applies `mtu 9000` and `net.inet.tcp.tso=0` to avoid asymmetric `bridge0` TX stalls, guards the `10.99.99.0/30` route against VPN/Tailscale exit-node hijacks, clears stale static host routes, and supports `--status`, `--install`, and `--uninstall`.
+
 ### Fixed
+- **Automatic USB4 / TB4 Hot-Plug Detection, Self-Heal & Bridge Diagnostics (Windows + macOS):**
+  - **Windows (`windows/scripts/warpkm-usb4-autoip.ps1`, `WarpConfig.cs`, `UdpEngine.cs`, `WarpViewModel.cs`, `WarpKMAgentServer.cs`):** Prefers active `Up` USB4/TB4 P2P adapters, clears stale duplicate `/30` bindings from inactive/ghosted USB4 adapters after switching physical ports, retries Private network profile assignment, flushes incomplete peer ARP entries, cuts USB4 interface poll lag from `15 s` to `3 s` with coalesced multi-wave `NetworkChange` reprobes (`300 ms` / `1.5 s` / `3.5 s`), and auto-provisions missing `/30` IPv4 when running elevated.
+  - **macOS (`UDPEngine.swift`, `AppModel.swift`, `MenuBarUI.swift`, `WarpKMAgentServer.swift`, `ClipboardSyncService.swift`, `macos/build.sh`):** Detects active `bridge0` L2 media via `SIOCGIFMEDIA` (`IFM_ACTIVE`) even when `Thunderbolt Bridge` is disabled in macOS Network Settings and surfaces actionable diagnostics in the menu bar UI and `/api/v1/diagnostics`; adds `isFresh` (`< 2.0 s`) fast failover parity in `Auto` mode and multi-wave `NWPathMonitor` reprobes; prioritizes `~/.config/warpkm/config.json` over stale `UserDefaults` on launch; enforces `±60 s` replay window + peer-IP allowlist and defers duplicate pasteboard watching if TCP `:48891` is owned by an external `warpkm_clipd.py` daemon; auto-detects installed `Apple Development:` codesigning identities in `macos/build.sh` to preserve macOS Accessibility TCC across rebuilds.
 - **Windows Downstream `WH_MOUSE_LL` Keepalive During Remote Control (`Win32InputController.cs`):** Emits a ~1 Hz absolute zero-movement synthetic mouse keepalive (`MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK` at the parked cursor coordinate) while actively forwarding physical input to a remote peer (stopping 1.5 s after input ceases so Windows idle/sleep timers remain exact). Passes straight through WarpKM's `LLMHF_INJECTED` guard to downstream hooks so background input watchdogs (such as dictation apps) never falsely detect hook silence, re-arm ahead of WarpKM, or hijack remote modifier keys.
+
+### Changed
+- **Unified `0.6.0` Runtime Version Alignment:** Aligned `WarpKMWin.csproj`, `WarpKMAgentServer.cs`, `macos/Info.plist`, `Protocol.swift`, `mcp/warpkm_mcp.py`, and `peer/mcp_server.go` to `0.6.0`.
 
 ### Changed
 - **OLED × Google Neon Visual Rebrand & Technical Copy Polish (`README.md`, `docs/assets/`, `llms.txt`, `SECURITY.md`, `mcp/README.md`, `skills/`):** Regenerated hero banner, GitHub social preview, luminous vector icon, architecture blueprint, and showcase frames in true `#000000` OLED Neon styling, and refined repo descriptions, badges, and docs to focus on concrete engineering specifications and technical differentiators.

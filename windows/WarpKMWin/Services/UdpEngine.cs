@@ -90,7 +90,9 @@ public sealed class UdpEngine : IDisposable
     private int _probeIntervalMs = 1500;
     private int _idleTickCount;
     private bool _usb4UpCached;
+    private Usb4AdapterStatus _lastUsb4Status = new(false, null, "USB4 P2P");
     private DateTime _lastUsb4CheckUtc = DateTime.MinValue;
+    private int _netReprobeGen;
     private string _lastNotifiedPathKey = "";
     private string _lastNotifiedPixelKey = "";
     private bool _netChangeHooked;
@@ -119,6 +121,7 @@ public sealed class UdpEngine : IDisposable
     public event Action? ClientReleaseAllReceived;
     public event Action<WarpRole, CrossingEdge>? RoleSyncReceived;
     public event Action<RemoteTarget>? PeerRestarted;
+    public event Action<Usb4AdapterStatus>? Usb4StatusChanged;
 
     public Func<(int W, int H)>? ScreenDimensionsProvider { get; set; }
 
@@ -192,10 +195,21 @@ public sealed class UdpEngine : IDisposable
             if (_sock == null) return;
             _lastUsb4CheckUtc = DateTime.MinValue;
         }
+        int gen = Interlocked.Increment(ref _netReprobeGen);
+        // Multi-wave reprobe so USB4 promotes automatically right after Windows auto-IP settles (~1-3s)
         _ = Task.Run(async () =>
         {
-            await Task.Delay(300);
-            TickHeartbeatAndProbe();
+            foreach (int delayMs in new[] { 300, 1200, 2000 })
+            {
+                await Task.Delay(delayMs).ConfigureAwait(false);
+                if (Volatile.Read(ref _netReprobeGen) != gen) return;
+                lock (_stateLock)
+                {
+                    if (_sock == null) return;
+                    _lastUsb4CheckUtc = DateTime.MinValue;
+                }
+                TickHeartbeatAndProbe();
+            }
         });
     }
 
@@ -737,18 +751,36 @@ public sealed class UdpEngine : IDisposable
             alivePx = _pixelPaths.Where(kv => kv.Value.IsAlive).Select(kv => (kv.Key, kv.Value.EndPoint)).ToList();
             _idleTickCount++;
             shouldPing = true; // Keep live tray RTT color & active control liveness fresh (500ms active / 1s UI / 1.5s idle)
-            needUsb4Check = (DateTime.UtcNow - _lastUsb4CheckUtc).TotalSeconds >= 15.0;
+            needUsb4Check = (DateTime.UtcNow - _lastUsb4CheckUtc).TotalSeconds >= 3.0;
             probeUsb4 = _usb4UpCached || _preference == TransportPreference.Usb4;
         }
 
         if (needUsb4Check)
         {
-            bool up = SystemHelpers.DetectUsb4Status().BridgeUp;
+            string? expectedUsb4Peer = cfg.GetValueOrDefault(TransportTag.Usb4);
+            var usb4St = SystemHelpers.DetectUsb4Status(expectedUsb4Peer);
+            bool statusChanged;
             lock (_stateLock)
             {
-                _usb4UpCached = up;
+                statusChanged = usb4St != _lastUsb4Status;
+                _lastUsb4Status = usb4St;
+                _usb4UpCached = usb4St.BridgeUp;
                 _lastUsb4CheckUtc = DateTime.UtcNow;
-                probeUsb4 = up || _preference == TransportPreference.Usb4;
+                probeUsb4 = usb4St.BridgeUp || _preference == TransportPreference.Usb4;
+            }
+            if (statusChanged)
+            {
+                Usb4StatusChanged?.Invoke(usb4St);
+            }
+            if (usb4St.CableLinked && usb4St.NeedsIpConfig && SystemHelpers.IsElevated())
+            {
+                _ = SystemHelpers.TryEnsureUsb4IpAsync(expectedUsb4Peer).ContinueWith(t =>
+                {
+                    if (t.Status == TaskStatus.RanToCompletion && t.Result)
+                    {
+                        ScheduleNetworkReprobe();
+                    }
+                }, TaskScheduler.Default);
             }
         }
 

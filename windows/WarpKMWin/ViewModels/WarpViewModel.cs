@@ -139,6 +139,16 @@ public sealed class WarpViewModel : INotifyPropertyChanged, IDisposable
         Udp.PathsUpdated += OnPathsUpdated;
         Udp.PixelPathsUpdated += OnPixelPathsUpdated;
         Udp.RoleSyncReceived += OnRoleSyncReceived;
+        Udp.Usb4StatusChanged += st => _dispatcher.BeginInvoke(() =>
+        {
+            if (st != _usb4)
+            {
+                _usb4 = st;
+                OnPropertyChanged(nameof(Usb4BridgeUp));
+                OnPropertyChanged(nameof(Usb4StatusText));
+                AgentServer?.BroadcastStatusEvent();
+            }
+        });
         Input.DisplaysChanged += () => _dispatcher.BeginInvoke(() =>
         {
             RaisePlacementProps();
@@ -232,7 +242,7 @@ public sealed class WarpViewModel : INotifyPropertyChanged, IDisposable
 
     public void RefreshHardwareStatus()
     {
-        var next = SystemHelpers.DetectUsb4Status();
+        var next = SystemHelpers.DetectUsb4Status(_cfg.Usb4PeerIp);
         if (next != _usb4)
         {
             _usb4 = next;
@@ -1160,9 +1170,26 @@ public sealed class WarpViewModel : INotifyPropertyChanged, IDisposable
     }
 
     public bool Usb4BridgeUp => _usb4.BridgeUp;
-    public string Usb4StatusText => _usb4.BridgeUp
-        ? $"USB4/TB4 Active ({_usb4.LocalIp ?? _usb4.InterfaceName})"
-        : "USB4/TB4 Direct: plug cable for ~0.2ms link";
+    public bool Usb4CableLinked => _usb4.CableLinked;
+    public string Usb4StatusText
+    {
+        get
+        {
+            if (_usb4.BridgeUp)
+            {
+                if (Usb4Alive)
+                    return $"USB4/TB4 Active ({_usb4.LocalIp ?? _usb4.InterfaceName})";
+                if (!string.IsNullOrWhiteSpace(_cfg.Usb4PeerIp))
+                    return $"USB4/TB4 Ready ({_usb4.LocalIp ?? _usb4.InterfaceName}) \u2014 waiting for peer {_cfg.Usb4PeerIp}";
+                return $"USB4/TB4 Ready ({_usb4.LocalIp ?? _usb4.InterfaceName})";
+            }
+            if (_usb4.CableLinked)
+            {
+                return $"USB4/TB4 Cable Linked ({_usb4.InterfaceName}) \u2014 configuring IPv4\u2026";
+            }
+            return "USB4/TB4 Direct: plug cable for ~0.2ms link";
+        }
+    }
 
     public bool Usb4Alive => PathAlive(TransportTag.Usb4);
     public bool LanAlive => PathAlive(TransportTag.Lan);
@@ -1811,6 +1838,7 @@ public sealed class WarpViewModel : INotifyPropertyChanged, IDisposable
         OnPropertyChanged(nameof(MacAlive));
         OnPropertyChanged(nameof(MacStatusLineText));
         OnPropertyChanged(nameof(MacDotBrush));
+        OnPropertyChanged(nameof(Usb4StatusText));
     }
 
     private void RaisePixelProps()

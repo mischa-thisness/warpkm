@@ -100,7 +100,17 @@ cp "${MAC_DIR}/Info.plist" "${APP_BUNDLE}/Contents/Info.plist"
 cp "${BUILD_OUT}/AppIcon.icns" "${APP_BUNDLE}/Contents/Resources/AppIcon.icns"
 chmod +x "${APP_BUNDLE}/Contents/MacOS/WarpKM"
 
-codesign --force --deep --sign - --identifier "dev.warpkm.app" "$APP_BUNDLE"
+SIGN_IDENTITY="${WARPKM_CODESIGN_IDENTITY:-}"
+if [[ -z "$SIGN_IDENTITY" ]]; then
+  SIGN_IDENTITY="$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/Apple Development:/{print $2; exit}' || true)"
+fi
+if [[ -n "$SIGN_IDENTITY" ]]; then
+  echo "    Signing with stable identity: ${SIGN_IDENTITY} (preserves Accessibility TCC)"
+  codesign --force --deep --sign "$SIGN_IDENTITY" --identifier "dev.warpkm.app" "$APP_BUNDLE"
+else
+  echo "    Signing ad-hoc (no Apple Development identity found)"
+  codesign --force --deep --sign - --identifier "dev.warpkm.app" "$APP_BUNDLE"
+fi
 
 mkdir -p "$(dirname "$CLI_DEST")"
 cp "$CLI_BIN" "$CLI_DEST"

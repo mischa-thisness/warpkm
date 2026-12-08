@@ -179,20 +179,43 @@ final class AppModel: ObservableObject {
     private let defaults = UserDefaults.standard
 
     init() {
-        self.enabled = defaults.object(forKey: "enabled") as? Bool ?? true
-        self.role = HostRole(rawValue: defaults.string(forKey: "role") ?? "dual") ?? .dual
-        self.transportPreference = TransportPreference(rawValue: defaults.string(forKey: "transport") ?? "auto") ?? .auto
-        self.crossingEdge = CrossingEdge(rawValue: UInt8(defaults.object(forKey: "edge") as? Int ?? 0)) ?? .left
+        let sharedCfg = WarpKMAgentServer.loadSharedConfig()
+        func sharedStr(_ key: String) -> String? {
+            guard let s = (sharedCfg[key] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty else { return nil }
+            return s
+        }
+        func sharedBool(_ key: String) -> Bool? { sharedCfg[key] as? Bool }
+        func sharedInt(_ key: String) -> Int? { sharedCfg[key] as? Int }
+        func sharedDouble(_ key: String) -> Double? {
+            if let d = sharedCfg[key] as? Double { return d }
+            if let i = sharedCfg[key] as? Int { return Double(i) }
+            return nil
+        }
+
+        self.enabled = sharedBool("Enabled") ?? (defaults.object(forKey: "enabled") as? Bool ?? true)
+        self.role = sharedStr("Role").flatMap { HostRole(rawValue: $0.lowercased()) }
+            ?? HostRole(rawValue: (defaults.string(forKey: "role") ?? "dual").lowercased())
+            ?? .dual
+        self.transportPreference = sharedStr("Transport").flatMap {
+            let low = $0.lowercased()
+            return TransportPreference(rawValue: low == "ts" ? "tailscale" : low)
+        } ?? TransportPreference(rawValue: (defaults.string(forKey: "transport") ?? "auto").lowercased())
+            ?? .auto
+        self.crossingEdge = sharedStr("CrossingEdge").flatMap { CrossingEdge.fromCLI($0) }
+            ?? CrossingEdge(rawValue: UInt8(defaults.object(forKey: "edge") as? Int ?? 0))
+            ?? .left
         if let rawLP = defaults.data(forKey: "legionPortalV1"),
            let decodedLP = try? JSONDecoder().decode(EdgePortal.self, from: rawLP) {
             self.legionPortal = decodedLP
         } else {
             self.legionPortal = .defaultLegion
         }
-        self.pollingRate = PollingRate(rawValue: defaults.object(forKey: "pollingRate") as? Int ?? 500) ?? .hz500
-        self.sensitivity = defaults.object(forKey: "sensitivity") as? Double ?? 1.0
-        self.barrierMs = defaults.object(forKey: "barrierMs") as? Int ?? 40
-        let initialSwap = defaults.object(forKey: "swapCmdCtrl") as? Bool ?? true
+        self.pollingRate = sharedInt("PollingRateHz").flatMap { PollingRate(rawValue: $0) }
+            ?? PollingRate(rawValue: defaults.object(forKey: "pollingRate") as? Int ?? 500)
+            ?? .hz500
+        self.sensitivity = sharedDouble("Sensitivity") ?? (defaults.object(forKey: "sensitivity") as? Double ?? 1.0)
+        self.barrierMs = sharedInt("BarrierMs") ?? (defaults.object(forKey: "barrierMs") as? Int ?? 40)
+        let initialSwap = sharedBool("SwapCmdCtrl") ?? (defaults.object(forKey: "swapCmdCtrl") as? Bool ?? true)
         if let rawData = defaults.data(forKey: "keyBindingsV1"),
            let decoded = try? JSONDecoder().decode(KeyBindingsConfig.self, from: rawData) {
             self.keyBindings = decoded
@@ -201,28 +224,29 @@ final class AppModel: ObservableObject {
             self.keyBindings = initialSwap ? KeyBindingsConfig.preset(.macToWinSmart) : KeyBindingsConfig.preset(.passthrough)
             self.swapCmdCtrl = initialSwap
         }
-        let sharedCfg = WarpKMAgentServer.loadSharedConfig()
-        self.clipboardSync = defaults.object(forKey: "clipboardSync") as? Bool ?? (sharedCfg["ClipboardSync"] as? Bool ?? true)
-        self.lockToCurrent = defaults.object(forKey: "lockToCurrent") as? Bool ?? (sharedCfg["LockToCurrent"] as? Bool ?? false)
-        self.localName = defaults.string(forKey: "localName") ?? (sharedCfg["LocalName"] as? String ?? Host.current().localizedName ?? "studio-mac")
-        self.primaryPeerName = defaults.string(forKey: "primaryPeerName") ?? (sharedCfg["PrimaryPeerName"] as? String ?? "desk-pc")
-        self.pixelPeerName = defaults.string(forKey: "pixelPeerName") ?? (sharedCfg["PixelPeerName"] as? String ?? "phone-peer")
+        self.clipboardSync = sharedBool("ClipboardSync") ?? (defaults.object(forKey: "clipboardSync") as? Bool ?? true)
+        self.lockToCurrent = sharedBool("LockToCurrent") ?? (defaults.object(forKey: "lockToCurrent") as? Bool ?? false)
+        self.localName = sharedStr("LocalName") ?? defaults.string(forKey: "localName") ?? (Host.current().localizedName ?? "studio-mac")
+        self.primaryPeerName = sharedStr("PrimaryPeerName") ?? defaults.string(forKey: "primaryPeerName") ?? "desk-pc"
+        self.pixelPeerName = sharedStr("PixelPeerName") ?? defaults.string(forKey: "pixelPeerName") ?? "phone-peer"
         self.showRttInMenuBar = defaults.object(forKey: "showRttInMenuBarV2") as? Bool ?? false
-        self.usb4PeerIP = defaults.string(forKey: "usb4PeerIP") ?? (sharedCfg["Usb4PeerIp"] as? String ?? "10.99.99.2")
-        self.lanPeerIP = defaults.string(forKey: "lanPeerIP") ?? (sharedCfg["LanPeerIp"] as? String ?? "")
-        self.tailscalePeerIP = defaults.string(forKey: "tailscalePeerIP") ?? (sharedCfg["TailscalePeerIp"] as? String ?? "")
+        self.usb4PeerIP = sharedStr("Usb4PeerIp") ?? defaults.string(forKey: "usb4PeerIP") ?? "10.99.99.2"
+        self.lanPeerIP = sharedStr("LanPeerIp") ?? defaults.string(forKey: "lanPeerIP") ?? ""
+        self.tailscalePeerIP = sharedStr("TailscalePeerIp") ?? defaults.string(forKey: "tailscalePeerIP") ?? ""
         self.selectedSerialDevice = defaults.string(forKey: "selectedSerialDevice") ?? ""
-        self.pixelEnabled = defaults.object(forKey: "pixelEnabled") as? Bool ?? (sharedCfg["PixelEnabled"] as? Bool ?? true)
+        self.pixelEnabled = sharedBool("PixelEnabled") ?? (defaults.object(forKey: "pixelEnabled") as? Bool ?? true)
         let savedPxEdge = defaults.object(forKey: "pixelEdge") as? Int ?? OptionalCrossingEdge.bottom.rawValue
-        self.pixelEdge = OptionalCrossingEdge(rawValue: savedPxEdge) ?? .bottom
+        self.pixelEdge = sharedStr("PixelEdge").flatMap { OptionalCrossingEdge.fromCLI($0) }
+            ?? OptionalCrossingEdge(rawValue: savedPxEdge)
+            ?? .bottom
         if let rawPP = defaults.data(forKey: "pixelPortalV1"),
            let decodedPP = try? JSONDecoder().decode(EdgePortal.self, from: rawPP) {
             self.pixelPortal = decodedPP
         } else {
             self.pixelPortal = .defaultPixel
         }
-        self.pixelLanIP = defaults.string(forKey: "pixelLanIP") ?? (sharedCfg["PixelLanIp"] as? String ?? "")
-        self.pixelTailscaleIP = defaults.string(forKey: "pixelTailscaleIP") ?? (sharedCfg["PixelTailscaleIp"] as? String ?? "")
+        self.pixelLanIP = sharedStr("PixelLanIp") ?? defaults.string(forKey: "pixelLanIP") ?? ""
+        self.pixelTailscaleIP = sharedStr("PixelTailscaleIp") ?? defaults.string(forKey: "pixelTailscaleIP") ?? ""
         self.startAtLogin = FileManager.default.fileExists(atPath: Self.launchAgentPath)
 
         self.udp = UDPEngine()
@@ -281,6 +305,16 @@ final class AppModel: ObservableObject {
                 if self.role != remoteRole { self.role = remoteRole }
                 if self.crossingEdge != remoteEdge { self.crossingEdge = remoteEdge }
                 self.applyingRemoteRoleSync = false
+            }
+        }
+        udp.onNetworkChanged = { [weak self] in
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                let next = UDPEngine.detectUSB4Status(expectedPeerIP: self.usb4PeerIP)
+                if self.usb4Status != next {
+                    self.usb4Status = next
+                    self.agentServer?.broadcastStatusEvent()
+                }
             }
         }
         input.onControlStateChanged = { [weak self] active, target in
@@ -385,7 +419,7 @@ final class AppModel: ObservableObject {
     }
 
     func refreshHardwareStatus() {
-        let newUSB4 = UDPEngine.detectUSB4Status()
+        let newUSB4 = UDPEngine.detectUSB4Status(expectedPeerIP: usb4PeerIP)
         if usb4Status != newUSB4 { usb4Status = newUSB4 }
         let newSerial = UDPEngine.scanSerialHIDBridges()
         if availableSerialDevices != newSerial { availableSerialDevices = newSerial }
@@ -1020,6 +1054,8 @@ final class AppModel: ObservableObject {
                     ],
                     "polling_hz": self.pollingRate.rawValue,
                     "usb4_bridge_up": self.usb4Status.bridgeUp,
+                    "usb4_cable_linked": self.usb4Status.cableLinked,
+                    "usb4_service_disabled": self.usb4Status.serviceDisabled,
                     "usb4_local_ip": self.usb4Status.localIP ?? "",
                     "displays": displaysList,
                     "paths": pathDict,

@@ -31,6 +31,7 @@ enum WkcProto {
 
     static let maxTextBytes = 4 * 1024 * 1024
     static let maxImageBytes = 16 * 1024 * 1024
+    static let maxClockSkewMs: Int64 = 60_000
 
     static func computeHash(mimeType: UInt8, payload: Data) -> UInt64 {
         var h: UInt64 = 0xcbf29ce484222325
@@ -208,7 +209,7 @@ final class ClipboardSyncService {
 
         if wasRunning && oldPort != self.port {
             stopListener()
-            startListener()
+            _ = startListener()
         }
     }
 
@@ -221,8 +222,11 @@ final class ClipboardSyncService {
         running = true
         cfgLock.unlock()
 
-        startListener()
-        startPasteboardWatcher()
+        if startListener() {
+            startPasteboardWatcher()
+        } else {
+            WarpLog.write("[clip] TCP :\(port) already bound (external WKC1 daemon active) — skipping duplicate pasteboard watcher")
+        }
     }
 
     func stop() {
@@ -465,13 +469,14 @@ final class ClipboardSyncService {
 
     // MARK: - POSIX TCP Server (WKC1 Listener)
 
-    private func startListener() {
+    @discardableResult
+    private func startListener() -> Bool {
         cfgLock.lock()
         let p = port
         cfgLock.unlock()
 
         let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
-        guard fd >= 0 else { return }
+        guard fd >= 0 else { return false }
         var yes: Int32 = 1
         setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, socklen_t(MemoryLayout<Int32>.size))
 
@@ -488,7 +493,7 @@ final class ClipboardSyncService {
         }
         guard bound == 0, Darwin.listen(fd, 16) == 0 else {
             Darwin.close(fd)
-            return
+            return false
         }
 
         cfgLock.lock()
@@ -517,6 +522,7 @@ final class ClipboardSyncService {
                 }
             }
         }
+        return true
     }
 
     private func stopListener() {
@@ -559,7 +565,7 @@ final class ClipboardSyncService {
         let en = enabled
         cfgLock.unlock()
 
-        if tok.isEmpty && !isConfiguredPeerIP(remoteIP) { return }
+        guard isConfiguredPeerIP(remoteIP) else { return }
 
         guard let hdr = readExact(fd: fd, count: WkcProto.headerSize) else { return }
         guard hdr[0] == WkcProto.magic[0], hdr[1] == WkcProto.magic[1],
@@ -571,6 +577,7 @@ final class ClipboardSyncService {
         let flags = hdr[7]
         let contentHash = hdr.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: 8, as: UInt64.self).littleEndian }
         let remoteSenderID = hdr.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: 16, as: UInt32.self).littleEndian }
+        let timestampMs = hdr.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: 20, as: Int64.self).littleEndian }
         let payloadLen = Int(hdr.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: 28, as: UInt32.self).littleEndian })
 
         let maxLen = (mimeType == WkcProto.mimeImagePng) ? WkcProto.maxImageBytes : WkcProto.maxTextBytes
@@ -591,7 +598,9 @@ final class ClipboardSyncService {
         if !tok.isEmpty {
             let hasAuth = (flags & WkcProto.flagAuthenticated) != 0
             let expected = WkcProto.computeAuthTag(token: tok, header32: Array(hdr[0..<32]), payload: payload)
-            if !hasAuth || !WkcProto.constantTimeEquals(expected, Array(hdr[32..<64])) {
+            let nowMs = Int64(Date().timeIntervalSince1970 * 1000.0)
+            let skewMs = timestampMs > 0 ? abs(nowMs - timestampMs) : Int64.max
+            if !hasAuth || skewMs > WkcProto.maxClockSkewMs || !WkcProto.constantTimeEquals(expected, Array(hdr[32..<64])) {
                 let respType = (msgType == WkcProto.msgPing) ? WkcProto.msgPong : WkcProto.msgAck
                 let rej = WkcProto.buildAck(msgType: respType, status: WkcProto.ackRejectedAuth, contentHash: contentHash, payloadLen: UInt32(payloadLen))
                 _ = writeAll(fd: fd, bytes: rej)

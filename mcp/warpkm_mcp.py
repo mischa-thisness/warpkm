@@ -45,7 +45,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 SERVER_NAME = "warpkm"
-SERVER_VERSION = "0.5.0"
+SERVER_VERSION = "0.6.0"
 DEFAULT_MCP_PORT = 18433
 WKM_MAGIC = 0x574B  # "WK"
 WKM_VERSION = 1

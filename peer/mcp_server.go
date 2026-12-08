@@ -23,7 +23,7 @@ import (
 
 const (
 	mcpServerName    = "warpkm"
-	mcpServerVersion = "0.5.0"
+	mcpServerVersion = "0.6.0"
 	mcpDefaultPort   = 18433
 )
 

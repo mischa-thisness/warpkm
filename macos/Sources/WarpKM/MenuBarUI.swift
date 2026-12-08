@@ -421,14 +421,15 @@ struct WarpKMPopoverView: View {
 
                 // USB4 / Thunderbolt Direct status row
                 HStack(spacing: 6) {
+                    let usb4PeerAlive = model.paths[.usb4]?.isAlive == true
                     Circle()
-                        .fill(model.usb4Status.bridgeUp ? Color.green : Color.secondary.opacity(0.4))
+                        .fill(model.usb4Status.bridgeUp
+                              ? (usb4PeerAlive ? Color.green : Color.yellow)
+                              : (model.usb4Status.cableLinked ? Color.orange : Color.secondary.opacity(0.4)))
                         .frame(width: 7, height: 7)
-                    Text(model.usb4Status.bridgeUp
-                         ? "USB4/TB4 Active (\(model.usb4Status.localIP ?? model.usb4Status.interfaceName))"
-                         : "USB4/TB4 Direct: plug cable for ~0.2ms link")
+                    Text(usb4StatusLabel(peerAlive: usb4PeerAlive))
                         .font(.system(size: 10.5))
-                        .foregroundColor(.secondary)
+                        .foregroundColor((model.usb4Status.cableLinked && !model.usb4Status.bridgeUp) ? .orange : .secondary)
                         .lineLimit(1)
                     Spacer()
                     Button(model.uiShowUSB4Help ? "Hide" : "Setup") {
@@ -443,7 +444,7 @@ struct WarpKMPopoverView: View {
                     VStack(alignment: .leading, spacing: 5) {
                         Text("USB-to-USB Setup:")
                             .font(.system(size: 11, weight: .semibold))
-                        Text("1. USB4 / TB4 Cable (~0.2ms): Plug USB4/TB4 cable between MacBook & Legion. Assign 10.99.99.1/30 on Mac Thunderbolt Bridge and 10.99.99.2/30 on Legion USB4 P2P.")
+                        Text("1. USB4 / TB4 Cable (~0.6ms): Plug USB4/TB4 cable between Mac & PC. Enable Thunderbolt Bridge (10.99.99.1/30, no router) or run `sudo macos/scripts/warpkm-usb4-autoip.sh --install`; Windows auto-assigns 10.99.99.2/30.")
                             .font(.system(size: 10))
                             .foregroundColor(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -735,6 +736,26 @@ struct WarpKMPopoverView: View {
                 .stroke(isSelected ? Color.accentColor.opacity(0.55) : Color.clear, lineWidth: 1)
         )
         .cornerRadius(6)
+    }
+
+    private func usb4StatusLabel(peerAlive: Bool) -> String {
+        if model.usb4Status.bridgeUp {
+            let ip = model.usb4Status.localIP ?? model.usb4Status.interfaceName
+            if peerAlive {
+                return "USB4/TB4 Active (\(ip))"
+            }
+            if !model.usb4PeerIP.isEmpty {
+                return "USB4/TB4 Ready (\(ip)) — waiting for \(model.usb4PeerIP)"
+            }
+            return "USB4/TB4 Ready (\(ip))"
+        }
+        if model.usb4Status.cableLinked {
+            if model.usb4Status.serviceDisabled {
+                return "TB4 cable linked — Thunderbolt Bridge is disabled"
+            }
+            return "TB4 cable linked (\(model.usb4Status.interfaceName)) — assign 10.99.99.1/30"
+        }
+        return "USB4/TB4 Direct: plug cable for ~0.6ms link"
     }
 
     private func endpointRow(_ label: String, text: Binding<String>) -> some View {

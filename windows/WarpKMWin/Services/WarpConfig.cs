@@ -163,12 +163,19 @@ public sealed class WarpConfig
     }
 }
 
-public sealed record Usb4AdapterStatus(bool BridgeUp, string? LocalIp, string InterfaceName);
+public sealed record Usb4AdapterStatus(
+    bool BridgeUp,
+    string? LocalIp,
+    string InterfaceName,
+    bool CableLinked = false,
+    bool NeedsIpConfig = false);
 
 public static class SystemHelpers
 {
     private const long MaxLogBytes = 2 * 1024 * 1024;
     private static readonly object LogLock = new();
+    private static long _lastUsb4ProvisionTicks;
+    private static int _usb4ProvisionInFlight;
 
     public static void Log(string msg)
     {
@@ -203,8 +210,36 @@ public static class SystemHelpers
         catch { return false; }
     }
 
-    public static Usb4AdapterStatus DetectUsb4Status()
+    public static bool TryComputeLocalUsb4IpForPeer(string? peerIpStr, out string localIp)
     {
+        localIp = "10.99.99.2";
+        if (string.IsNullOrWhiteSpace(peerIpStr) || !System.Net.IPAddress.TryParse(peerIpStr.Trim(), out var ip))
+            return true;
+        var b = ip.GetAddressBytes();
+        if (b.Length != 4) return false;
+        int hostPart = b[3] & 0x03;
+        if (hostPart == 1) b[3] = (byte)((b[3] & 0xFC) | 2);
+        else if (hostPart == 2) b[3] = (byte)((b[3] & 0xFC) | 1);
+        else return false;
+        localIp = new System.Net.IPAddress(b).ToString();
+        return true;
+    }
+
+    public static bool IsSameSlash30(string? ipA, string? ipB)
+    {
+        if (string.IsNullOrWhiteSpace(ipA) || string.IsNullOrWhiteSpace(ipB)) return false;
+        if (!System.Net.IPAddress.TryParse(ipA.Trim(), out var a) || !System.Net.IPAddress.TryParse(ipB.Trim(), out var b))
+            return false;
+        var ab = a.GetAddressBytes();
+        var bb = b.GetAddressBytes();
+        if (ab.Length != 4 || bb.Length != 4) return false;
+        return ab[0] == bb[0] && ab[1] == bb[1] && ab[2] == bb[2] && (ab[3] & 0xFC) == (bb[3] & 0xFC);
+    }
+
+    public static Usb4AdapterStatus DetectUsb4Status(string? expectedPeerIp = null)
+    {
+        Usb4AdapterStatus? best = null;
+        int bestScore = 0;
         try
         {
             foreach (var nic in NetworkInterface.GetAllNetworkInterfaces())
@@ -212,23 +247,140 @@ public static class SystemHelpers
                 if (nic.OperationalStatus != OperationalStatus.Up) continue;
                 bool isUsb4 = nic.Description.Contains("USB4", StringComparison.OrdinalIgnoreCase)
                            || nic.Description.Contains("Thunderbolt", StringComparison.OrdinalIgnoreCase)
+                           || nic.Description.Contains("P2P Network", StringComparison.OrdinalIgnoreCase)
                            || nic.Name.Contains("USB4", StringComparison.OrdinalIgnoreCase)
                            || nic.Name.Contains("Thunderbolt", StringComparison.OrdinalIgnoreCase);
                 if (!isUsb4) continue;
 
+                string? bestIp = null;
+                int nicScore = 1; // Cable physically linked (OperationalStatus.Up)
+                bool nicConfigured = false;
+                bool nicNeedsIp = true;
+
                 foreach (var ua in nic.GetIPProperties().UnicastAddresses)
                 {
-                    if (ua.Address.AddressFamily == AddressFamily.InterNetwork)
+                    if (ua.Address.AddressFamily != AddressFamily.InterNetwork) continue;
+                    var ip = ua.Address.ToString();
+                    if (ip.StartsWith("127.", StringComparison.Ordinal)) continue;
+
+                    if (!string.IsNullOrWhiteSpace(expectedPeerIp) && IsSameSlash30(ip, expectedPeerIp) && !string.Equals(ip, expectedPeerIp.Trim(), StringComparison.Ordinal))
                     {
-                        var ip = ua.Address.ToString();
-                        if (!ip.StartsWith("127."))
-                            return new Usb4AdapterStatus(true, ip, nic.Name);
+                        bestIp = ip;
+                        nicScore = 5;
+                        nicConfigured = true;
+                        nicNeedsIp = false;
+                        break;
                     }
+                    if (ip.StartsWith("10.99.99.", StringComparison.Ordinal))
+                    {
+                        if (nicScore < 4)
+                        {
+                            bestIp = ip;
+                            nicScore = 4;
+                            nicConfigured = true;
+                            nicNeedsIp = !string.IsNullOrWhiteSpace(expectedPeerIp) && !IsSameSlash30(ip, expectedPeerIp);
+                        }
+                    }
+                    else if (!ip.StartsWith("169.254.", StringComparison.Ordinal))
+                    {
+                        if (nicScore < 3)
+                        {
+                            bestIp = ip;
+                            nicScore = 3;
+                            nicConfigured = true;
+                            nicNeedsIp = !string.IsNullOrWhiteSpace(expectedPeerIp) && !IsSameSlash30(ip, expectedPeerIp);
+                        }
+                    }
+                    else if (nicScore < 2)
+                    {
+                        // APIPA link-local: cable is linked, static /30 IPv4 still needed for peer
+                        bestIp = ip;
+                        nicScore = 2;
+                        nicConfigured = false;
+                        nicNeedsIp = true;
+                    }
+                }
+
+                if (nicScore > bestScore)
+                {
+                    bestScore = nicScore;
+                    best = new Usb4AdapterStatus(nicConfigured, bestIp, nic.Name, CableLinked: true, NeedsIpConfig: nicNeedsIp);
                 }
             }
         }
         catch { }
-        return new Usb4AdapterStatus(false, null, "USB4 P2P");
+        return best ?? new Usb4AdapterStatus(false, null, "USB4 P2P", CableLinked: false, NeedsIpConfig: false);
+    }
+
+    public static Task<bool> TryEnsureUsb4IpAsync(string? expectedPeerIp)
+    {
+        if (!IsElevated()) return Task.FromResult(false);
+        long nowTicks = DateTime.UtcNow.Ticks;
+        long prevTicks = Interlocked.Read(ref _lastUsb4ProvisionTicks);
+        if (prevTicks > 0 && TimeSpan.FromTicks(nowTicks - prevTicks).TotalSeconds < 10.0)
+            return Task.FromResult(false);
+        if (Interlocked.Exchange(ref _usb4ProvisionInFlight, 1) != 0)
+            return Task.FromResult(false);
+        Interlocked.Exchange(ref _lastUsb4ProvisionTicks, nowTicks);
+
+        string peerIp = string.IsNullOrWhiteSpace(expectedPeerIp) ? "10.99.99.1" : expectedPeerIp.Trim();
+        if (!TryComputeLocalUsb4IpForPeer(peerIp, out string localIp))
+        {
+            Volatile.Write(ref _usb4ProvisionInFlight, 0);
+            return Task.FromResult(false);
+        }
+
+        return Task.Run(() =>
+        {
+            try
+            {
+                string[] scriptCandidates =
+                {
+                    Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "WarpKM", "scripts", "warpkm-usb4-autoip.ps1"),
+                    Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "scripts", "warpkm-usb4-autoip.ps1")),
+                    Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".local", "bin", "warpkm-usb4-autoip.ps1")
+                };
+                string? scriptPath = scriptCandidates.FirstOrDefault(File.Exists);
+                bool ok;
+                if (!string.IsNullOrEmpty(scriptPath))
+                {
+                    var psi = new ProcessStartInfo("powershell.exe",
+                        $"-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File \"{scriptPath}\" -LocalIp \"{localIp}\" -PrefixLength 30 -PeerIp \"{peerIp}\"")
+                    {
+                        UseShellExecute = false,
+                        CreateNoWindow = true,
+                        RedirectStandardOutput = true,
+                        RedirectStandardError = true
+                    };
+                    using var p = Process.Start(psi);
+                    ok = p != null && p.WaitForExit(8000) && p.ExitCode == 0;
+                }
+                else
+                {
+                    string inlinePs = $@"
+$nic = Get-NetAdapter | Where-Object {{ $_.Status -eq 'Up' -and (($_.InterfaceDescription -match 'USB4|Thunderbolt|P2P Network') -or ($_.Name -match 'USB4|Thunderbolt')) }} | Select-Object -First 1
+if ($nic) {{
+  Get-NetIPAddress -InterfaceIndex $nic.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue | Remove-NetIPAddress -Confirm:$false -ErrorAction SilentlyContinue
+  Set-NetIPInterface -InterfaceIndex $nic.ifIndex -AddressFamily IPv4 -Dhcp Disabled -InterfaceMetric 15 -ErrorAction SilentlyContinue | Out-Null
+  New-NetIPAddress -InterfaceIndex $nic.ifIndex -IPAddress '{localIp}' -PrefixLength 30 -ErrorAction SilentlyContinue | Out-Null
+  $prof = Get-NetConnectionProfile -InterfaceIndex $nic.ifIndex -ErrorAction SilentlyContinue
+  if ($prof -and $prof.NetworkCategory -ne 'Private') {{ Set-NetConnectionProfile -InterfaceIndex $nic.ifIndex -NetworkCategory Private -ErrorAction SilentlyContinue }}
+}}";
+                    ok = RunHiddenPowerShell(inlinePs);
+                }
+                Log($"[usb4] Auto-provision {localIp}/30 (peer={peerIp}, script={scriptPath ?? "inline"}) -> {(ok ? "ok" : "failed")}");
+                return ok;
+            }
+            catch (Exception ex)
+            {
+                Log($"[usb4] Auto-provision error: {ex.Message}");
+                return false;
+            }
+            finally
+            {
+                Volatile.Write(ref _usb4ProvisionInFlight, 0);
+            }
+        });
     }
 
     public static bool IsScheduledTaskInstalled()

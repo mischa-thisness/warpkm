@@ -22,6 +22,10 @@ struct PeerPathInfo: Identifiable {
         Date().timeIntervalSince(lastSeen) < 4.0
     }
 
+    var isFresh: Bool {
+        Date().timeIntervalSince(lastSeen) < 2.0
+    }
+
     var osName: String {
         switch osCode {
         case 1: return "macOS"
@@ -35,6 +39,8 @@ struct PeerPathInfo: Identifiable {
 
 struct USB4Status: Equatable {
     var bridgeUp: Bool = false
+    var cableLinked: Bool = false
+    var serviceDisabled: Bool = false
     var localIP: String? = nil
     var interfaceName: String = "bridge0"
 }
@@ -118,8 +124,10 @@ final class UDPEngine {
     var onClientReleaseAll: (() -> Void)?
     var onRoleSyncReceived: ((HostRole, CrossingEdge) -> Void)?
     var onPeerRestarted: ((RemoteTarget) -> Void)?
+    var onNetworkChanged: (() -> Void)?
 
     private var pathMonitor: NWPathMonitor?
+    private var pathReprobeGen: UInt64 = 0
 
     func start(port: UInt16 = WKMProto.defaultPort) {
         stateLock.lock()
@@ -180,11 +188,19 @@ final class UDPEngine {
         timer.resume()
         probeTimer = timer
 
-        // Watch macOS network path changes (Wi-Fi bounce, TB4 cable plug/unplug)
+        // Watch macOS network path changes (Wi-Fi bounce, TB4 cable plug/unplug) with multi-wave reprobe
         let mon = NWPathMonitor()
         mon.pathUpdateHandler = { [weak self] _ in
-            self?.ioQueue.asyncAfter(deadline: .now() + 0.3) {
-                self?.tickHeartbeatAndProbe()
+            guard let self = self else { return }
+            self.pathReprobeGen &+= 1
+            let gen = self.pathReprobeGen
+            self.onNetworkChanged?()
+            for delayMs in [300, 1500, 3500] {
+                self.ioQueue.asyncAfter(deadline: .now() + .milliseconds(delayMs)) { [weak self] in
+                    guard let self = self, self.pathReprobeGen == gen else { return }
+                    self.onNetworkChanged?()
+                    self.tickHeartbeatAndProbe()
+                }
             }
         }
         mon.start(queue: ioQueue)
@@ -786,10 +802,20 @@ final class UDPEngine {
         var chosen: TransportTag? = nil
         switch pref {
         case .auto:
+            // Prefer freshly-responding routes (<2.0s) in priority order so wireless stalls
+            // fail over cleanly before the 4.0s expiry / safety heartbeat cutoff fires.
             for candidate in [TransportTag.usb4, .lan, .tailscale] {
-                if let p = paths[candidate], p.isAlive {
+                if let p = paths[candidate], p.isFresh {
                     chosen = candidate
                     break
+                }
+            }
+            if chosen == nil {
+                for candidate in [TransportTag.usb4, .lan, .tailscale] {
+                    if let p = paths[candidate], p.isAlive {
+                        chosen = candidate
+                        break
+                    }
                 }
             }
         case .usb4:
@@ -1327,40 +1353,109 @@ final class UDPEngine {
         return (64...127).contains(second)
     }
 
-    static func detectUSB4Status() -> USB4Status {
+    private static func isInterfaceMediaActive(_ ifname: String) -> Bool {
+        let fd = Darwin.socket(AF_INET, SOCK_DGRAM, 0)
+        guard fd >= 0 else { return false }
+        defer { Darwin.close(fd) }
+        var ifr = ifmediareq()
+        _ = withUnsafeMutableBytes(of: &ifr.ifm_name) { dst in
+            ifname.utf8CString.withUnsafeBytes { src in
+                memcpy(dst.baseAddress!, src.baseAddress!, min(dst.count, src.count))
+            }
+        }
+        // SIOCGIFMEDIA = _IOWR('i', 56, struct ifmediareq)
+        let siocgifmedia: UInt = 0xC0000000 | (UInt(MemoryLayout<ifmediareq>.size) << 16) | (UInt(0x69) << 8) | 56
+        guard Darwin.ioctl(fd, siocgifmedia, &ifr) == 0 else { return false }
+        return (ifr.ifm_status & IFM_ACTIVE) != 0
+    }
+
+    private static func isThunderboltBridgeServiceDisabled(_ ifname: String = "bridge0") -> Bool {
+        guard let prefs = NSDictionary(contentsOfFile: "/Library/Preferences/SystemConfiguration/preferences.plist"),
+              let services = prefs["NetworkServices"] as? [String: Any] else {
+            return false
+        }
+        for (_, rawSvc) in services {
+            guard let svc = rawSvc as? [String: Any],
+                  let iface = svc["Interface"] as? [String: Any] else { continue }
+            let dev = (iface["DeviceName"] as? String) ?? ""
+            let name = (svc["UserDefinedName"] as? String) ?? ""
+            if dev == ifname || name == "Thunderbolt Bridge" {
+                if let inactive = svc["__INACTIVE__"] as? Bool, inactive {
+                    return true
+                }
+                if let inactiveNum = svc["__INACTIVE__"] as? NSNumber, inactiveNum.intValue != 0 {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    private static func isSameSlash30(_ a: String, _ b: String) -> Bool {
+        var sa = in_addr()
+        var sb = in_addr()
+        guard a.withCString({ Darwin.inet_pton(AF_INET, $0, &sa) }) == 1,
+              b.withCString({ Darwin.inet_pton(AF_INET, $0, &sb) }) == 1 else {
+            return false
+        }
+        let ha = UInt32(bigEndian: sa.s_addr)
+        let hb = UInt32(bigEndian: sb.s_addr)
+        return (ha & 0xFFFFFFFC) == (hb & 0xFFFFFFFC)
+    }
+
+    static func detectUSB4Status(expectedPeerIP: String? = nil) -> USB4Status {
         var status = USB4Status()
         var bestScore = 0
+        var activeBridgeName: String? = nil
         var ifaddrPtr: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&ifaddrPtr) == 0, let first = ifaddrPtr else { return status }
         defer { freeifaddrs(ifaddrPtr) }
+
+        let trimmedPeer = expectedPeerIP?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        var checkedBridges = Set<String>()
 
         var ptr: UnsafeMutablePointer<ifaddrs>? = first
         while let cur = ptr {
             let name = String(cString: cur.pointee.ifa_name)
             let flags = Int32(cur.pointee.ifa_flags)
             let isUp = (flags & IFF_UP) != 0 && (flags & IFF_RUNNING) != 0 && (flags & IFF_LOOPBACK) == 0
+
+            if isUp && name.hasPrefix("bridge") && checkedBridges.insert(name).inserted {
+                if isInterfaceMediaActive(name) {
+                    activeBridgeName = activeBridgeName ?? name
+                }
+            }
+
             if isUp, let sa = cur.pointee.ifa_addr, sa.pointee.sa_family == UInt8(AF_INET) {
                 let sin = sa.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee }
                 let ip = ipString(from: sin)
                 if !ip.isEmpty {
                     var score = 0
                     if name.hasPrefix("bridge") {
-                        if ip.hasPrefix("10.99.99.") { score = 4 }
+                        if !trimmedPeer.isEmpty && isSameSlash30(ip, trimmedPeer) && ip != trimmedPeer { score = 5 }
+                        else if ip.hasPrefix("10.99.99.") { score = 4 }
                         else if ip.hasPrefix("169.254.") { score = 3 }
                         else { score = 2 }
                     } else if (name == "en1" || name == "en2" || name == "en3" || name == "en4")
-                        && (ip.hasPrefix("10.99.99.") || ip.hasPrefix("169.254.")) {
+                        && ((!trimmedPeer.isEmpty && isSameSlash30(ip, trimmedPeer)) || ip.hasPrefix("10.99.99.") || ip.hasPrefix("169.254.")) {
                         score = 1
                     }
                     if score > bestScore {
                         bestScore = score
                         status.bridgeUp = true
+                        status.cableLinked = true
                         status.localIP = ip
                         status.interfaceName = name
                     }
                 }
             }
             ptr = cur.pointee.ifa_next
+        }
+
+        if !status.bridgeUp, let bname = activeBridgeName {
+            status.cableLinked = true
+            status.interfaceName = bname
+            status.serviceDisabled = isThunderboltBridgeServiceDisabled(bname)
         }
         return status
     }

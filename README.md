@@ -173,6 +173,8 @@ warpkm/
 │   │   └── WarpKMCLI/        # Local Unix socket CLI (~/.local/bin/warpkm)
 │   ├── Info.plist            # Bundle ID: dev.warpkm.app
 │   ├── build.sh              # Builds Go peers (Android UHID / Linux / Win) + WarpKM.app + CLI
+│   ├── scripts/              # warpkm-usb4-autoip.sh (macOS TB4/USB4 bridge enable + route guard)
+│   ├── launchdaemons/        # dev.warpkm.usb4-autoip.plist LaunchDaemon template
 │   └── launchagents/         # dev.warpkm.app.plist LaunchAgent template
 ├── windows/
 │   ├── WarpKMWin/            # Native .NET 8 WPF Fluent 2 KVM host/client + embedded MCP (:18433) & --mcp stdio
@@ -239,7 +241,9 @@ cd warpkm/macos
 ./build.sh
 open /Applications/WarpKM.app
 ```
-> **macOS Accessibility TCC Note:** Rebuilding ad-hoc signed `/Applications/WarpKM.app` changes its CDHash and requires re-enabling `WarpKM.app` in **System Settings → Privacy & Security → Accessibility**. To rebuild only the Android UHID Go binary without touching `WarpKM.app`:
+> **Automatic USB4 / Thunderbolt 4 Direct Link (`~0.65 ms`):** Keep **Transport** set to **`Auto`** (`USB4 → LAN → Tailscale`) on both hosts so WarpKM automatically upgrades to USB4 whenever a TB4/USB4 cable is plugged in and fails over seamlessly when unplugged. On macOS, run `sudo ./macos/scripts/warpkm-usb4-autoip.sh --install` once to keep **Thunderbolt Bridge** enabled at `10.99.99.1/30` (with jumbo MTU 9000, `tso=0`, and VPN route guarding); on Windows, run `windows/scripts/warpkm-usb4-autoip.ps1` (or elevated `WarpKMWin`) to auto-assign `10.99.99.2/30`.
+>
+> **macOS Accessibility TCC Note:** `macos/build.sh` automatically signs with an installed `Apple Development:` identity (or `WARPKM_CODESIGN_IDENTITY`) to preserve macOS Accessibility TCC trust across rebuilds. If falling back to ad-hoc signing (`-`), rebuilding `/Applications/WarpKM.app` changes its CDHash and requires re-enabling `WarpKM.app` in **System Settings → Privacy & Security → Accessibility**. To rebuild only the Android UHID Go binary without touching `WarpKM.app`:
 > ```bash
 > cd peer
 > GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -tags android_uhid -ldflags "-s -w" -o ../dist/warpkm-android .

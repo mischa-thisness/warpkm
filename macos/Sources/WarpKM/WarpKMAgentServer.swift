@@ -922,6 +922,9 @@ final class WarpKMAgentServer: @unchecked Sendable {
                 ],
                 "usb4": [
                     "bridge_up": model.usb4Status.bridgeUp,
+                    "cable_linked": model.usb4Status.cableLinked,
+                    "service_disabled": model.usb4Status.serviceDisabled,
+                    "peer_reachable": model.udp.activePathSnapshot().paths[.usb4]?.isAlive == true,
                     "local_ip": model.usb4Status.localIP ?? "",
                     "interface": model.usb4Status.interfaceName
                 ],
@@ -1066,6 +1069,11 @@ final class WarpKMAgentServer: @unchecked Sendable {
     private func buildDiagnosticsSnapshot(includeInterfaces: Bool) -> [String: Any] {
         let stats: (listening: Bool, port: UInt16, txPackets: Int64, rxPackets: Int64) = model?.udp.socketStats() ?? (false, WKMProto.defaultPort, 0, 0)
         return onMain { model -> [String: Any] in
+            let usb4 = UDPEngine.detectUSB4Status(expectedPeerIP: model.usb4PeerIP)
+            let snap = model.udp.activePathSnapshot()
+            let usb4PeerAlive = snap.paths[.usb4]?.isAlive == true
+            let lanAlive = snap.paths[.lan]?.isAlive == true
+            let tsAlive = snap.paths[.tailscale]?.isAlive == true
             var issues: [String] = []
             if !stats.listening { issues.append("UDP WKM1 socket is not bound on port 48890.") }
             if !model.hasAccessibility { issues.append("macOS Accessibility permission is not granted for WarpKM.app.") }
@@ -1073,11 +1081,23 @@ final class WarpKMAgentServer: @unchecked Sendable {
             if model.usb4PeerIP.isEmpty && model.lanPeerIP.isEmpty && model.tailscalePeerIP.isEmpty {
                 issues.append("No routes configured for primary peer.")
             }
+            if usb4.cableLinked && !usb4.bridgeUp {
+                if usb4.serviceDisabled {
+                    issues.append("Thunderbolt/USB4 cable is linked on '\(usb4.interfaceName)', but the macOS 'Thunderbolt Bridge' service is disabled. Enable it in System Settings -> Network or run: sudo macos/scripts/warpkm-usb4-autoip.sh --install")
+                } else {
+                    issues.append("Thunderbolt/USB4 cable is linked on '\(usb4.interfaceName)', but no IPv4 address is configured (assign 10.99.99.1/30 or run: sudo macos/scripts/warpkm-usb4-autoip.sh --install).")
+                }
+            } else if usb4.bridgeUp && !usb4PeerAlive && !model.usb4PeerIP.isEmpty {
+                issues.append("USB4/TB4 bridge '\(usb4.interfaceName)' (\(usb4.localIP ?? "")) is up, but peer \(model.usb4PeerIP):48890 is unreachable.")
+            }
+            if model.transportPreference == .usb4 && !usb4PeerAlive && (lanAlive || tsAlive) {
+                issues.append("Transport is pinned to 'usb4' while the USB4 peer is unreachable even though LAN/Tailscale is alive — switch transport to 'auto' for automatic USB4 -> LAN -> Tailscale failover.")
+            }
             var ifaces: [[String: Any]] = []
             if includeInterfaces {
                 if let lan = UDPEngine.detectLocalLanIP() { ifaces.append(["role": "lan", "ipv4": lan]) }
                 if let ts = UDPEngine.detectLocalTailscaleIP() { ifaces.append(["role": "tailscale", "ipv4": ts]) }
-                if let u = model.usb4Status.localIP { ifaces.append(["role": "usb4", "ipv4": u, "interface": model.usb4Status.interfaceName]) }
+                if let u = usb4.localIP { ifaces.append(["role": "usb4", "ipv4": u, "interface": usb4.interfaceName]) }
             }
             return [
                 "ok": issues.isEmpty,
@@ -1086,7 +1106,14 @@ final class WarpKMAgentServer: @unchecked Sendable {
                 "udp_socket": ["listening": stats.listening, "port": Int(stats.port), "tx_packets": stats.txPackets, "rx_packets": stats.rxPackets],
                 "mcp_server": ["listening": self.isListening, "port": Int(self.port)],
                 "permissions": ["accessibility_trusted": model.hasAccessibility, "launch_agent_installed": model.startAtLogin],
-                "usb4": ["bridge_up": model.usb4Status.bridgeUp, "local_ip": model.usb4Status.localIP ?? "", "interface": model.usb4Status.interfaceName],
+                "usb4": [
+                    "bridge_up": usb4.bridgeUp,
+                    "cable_linked": usb4.cableLinked,
+                    "service_disabled": usb4.serviceDisabled,
+                    "peer_reachable": usb4PeerAlive,
+                    "local_ip": usb4.localIP ?? "",
+                    "interface": usb4.interfaceName
+                ],
                 "config": ["path": Self.configPath(), "exists": FileManager.default.fileExists(atPath: Self.configPath()), "portal_conflict": model.portalsConflict],
                 "peers_reachable": (model.activeTransport != nil ? 1 : 0) + (model.pixelActiveTransport != nil ? 1 : 0),
                 "issues": issues,

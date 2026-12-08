@@ -4,7 +4,7 @@ import CoreGraphics
 // MARK: - Wire Protocol Constants (WKM1)
 
 enum WKMProto {
-    static let appVersion = "0.5.0"
+    static let appVersion = "0.6.0"
     static let magic: UInt16 = 0x574B // "WK"
     static let version: UInt8 = 1
     static let headerSize = 20

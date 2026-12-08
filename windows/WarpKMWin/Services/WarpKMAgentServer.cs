@@ -20,7 +20,7 @@ namespace WarpKMWin.Services;
 public sealed class WarpKMAgentServer : IDisposable
 {
     public const string ServerName = "warpkm";
-    public const string ServerVersion = "0.5.0";
+    public const string ServerVersion = "0.6.0";
     public const int DefaultPort = 18433;
 
     private static readonly HashSet<string> SupportedProtocols = new(StringComparer.Ordinal)
@@ -1232,6 +1232,8 @@ public sealed class WarpKMAgentServer : IDisposable
             usb4 = new
             {
                 bridge_up = _vm.Usb4BridgeUp,
+                cable_linked = _vm.Usb4CableLinked,
+                peer_reachable = snap.Paths.TryGetValue(TransportTag.Usb4, out var uPath) && uPath.IsAlive,
                 status = _vm.Usb4StatusText
             },
             safety = new
@@ -1449,15 +1451,24 @@ public sealed class WarpKMAgentServer : IDisposable
     private object BuildDiagnosticsSnapshot(bool includeInterfaces)
     {
         var cfg = _vm.CurrentConfig;
-        var usb4 = SystemHelpers.DetectUsb4Status();
+        var usb4 = SystemHelpers.DetectUsb4Status(cfg.Usb4PeerIp);
         var snap = _vm.Udp.GetSnapshot();
         var pxSnap = _vm.Udp.GetPixelSnapshot();
+        bool usb4PeerAlive = snap.Paths.TryGetValue(TransportTag.Usb4, out var uPath) && uPath.IsAlive;
+        bool lanAlive = snap.Paths.TryGetValue(TransportTag.Lan, out var lPath) && lPath.IsAlive;
+        bool tsAlive = snap.Paths.TryGetValue(TransportTag.Tailscale, out var tPath) && tPath.IsAlive;
         var issues = new List<string>();
         if (!_vm.Udp.IsListening) issues.Add("UDP WKM1 socket is not bound on port 48890.");
         if (!_vm.IsElevated) issues.Add("WarpKMWin is not elevated; UAC/Administrator windows may block Win32 input injection (UIPI).");
         if (_vm.PortalsConflict) issues.Add("Primary peer and Android peer edge portals overlap on the same screen edge.");
         if (string.IsNullOrWhiteSpace(cfg.Usb4PeerIp) && string.IsNullOrWhiteSpace(cfg.LanPeerIp) && string.IsNullOrWhiteSpace(cfg.TailscalePeerIp))
             issues.Add("No routes configured for primary peer.");
+        if (usb4.CableLinked && !usb4.BridgeUp)
+            issues.Add($"USB4/TB4 cable is linked on '{usb4.InterfaceName}' but static /30 IPv4 is not configured (run windows/scripts/warpkm-usb4-autoip.ps1).");
+        else if (usb4.BridgeUp && !usb4PeerAlive && !string.IsNullOrWhiteSpace(cfg.Usb4PeerIp))
+            issues.Add($"USB4/TB4 local adapter '{usb4.InterfaceName}' ({usb4.LocalIp}) is up, but peer {cfg.Usb4PeerIp}:48890 is unreachable — verify the peer's Thunderbolt Bridge is enabled and assigned {cfg.Usb4PeerIp}/30.");
+        if (cfg.Transport == TransportPreference.Usb4 && !usb4PeerAlive && (lanAlive || tsAlive))
+            issues.Add("Transport is pinned to 'usb4' while the USB4 peer is unreachable even though LAN/Tailscale is alive — switch transport to 'auto' for automatic USB4 -> LAN -> Tailscale failover.");
 
         var ifaces = new List<object>();
         if (includeInterfaces)
@@ -1486,7 +1497,7 @@ public sealed class WarpKMAgentServer : IDisposable
             udp_socket = new { listening = _vm.Udp.IsListening, port = _vm.Udp.BoundPort, tx_packets = _vm.Udp.TxPackets, rx_packets = _vm.Udp.RxPackets },
             mcp_server = new { listening = IsListening, port = Port, sse_clients = _sseClients.Count },
             permissions = new { elevated = _vm.IsElevated, uipi_free = _vm.IsElevated, scheduled_task_installed = SystemHelpers.IsScheduledTaskInstalled() },
-            usb4 = new { bridge_up = usb4.BridgeUp, local_ip = usb4.LocalIp ?? "", interface_name = usb4.InterfaceName },
+            usb4 = new { bridge_up = usb4.BridgeUp, cable_linked = usb4.CableLinked, needs_ip_config = usb4.NeedsIpConfig, peer_reachable = usb4PeerAlive, local_ip = usb4.LocalIp ?? "", interface_name = usb4.InterfaceName },
             config = new { path = WarpConfig.ConfigPath, exists = File.Exists(WarpConfig.ConfigPath), portal_conflict = _vm.PortalsConflict },
             peers_reachable = (snap.Active.HasValue ? 1 : 0) + (pxSnap.Active.HasValue ? 1 : 0),
             adb_executable = SystemHelpers.FindAdbExecutable() ?? "",
