@@ -896,6 +896,8 @@ final class WarpKMAgentServer: @unchecked Sendable {
                 ? (model.activeRemoteTarget == .pixel ? model.pixelPeerName : model.primaryPeerName)
                 : "local"
             let rttInfo = model.displayedHeaderRttPathInfo
+            let freshUSB4 = UDPEngine.detectUSB4Status(expectedPeerIP: model.usb4PeerIP)
+            if model.usb4Status != freshUSB4 { model.usb4Status = freshUSB4 }
             return [
                 "ok": true,
                 "app": "WarpKM.app",

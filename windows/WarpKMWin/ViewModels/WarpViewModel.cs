@@ -1461,7 +1461,7 @@ public sealed class WarpViewModel : INotifyPropertyChanged, IDisposable
         SparklinePoints = pts;
     }
 
-    private bool PathAlive(TransportTag tag) => _latestPaths.TryGetValue(tag, out var p) && p.IsAlive;
+    private bool PathAlive(TransportTag tag) => Udp.IsPathAlive(tag);
 
     private string PathRttText(TransportTag tag)
     {

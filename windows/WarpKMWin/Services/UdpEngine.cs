@@ -407,6 +407,14 @@ public sealed class UdpEngine : IDisposable
         }
     }
 
+    public bool IsPathAlive(TransportTag tag)
+    {
+        lock (_stateLock)
+        {
+            return _paths.TryGetValue(tag, out var p) && p.IsAlive;
+        }
+    }
+
     public bool IsPeerAlive(RemoteTarget target = RemoteTarget.Mac)
     {
         lock (_stateLock)

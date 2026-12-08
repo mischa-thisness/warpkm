@@ -265,6 +265,8 @@ final class AppModel: ObservableObject {
                 let bandChanged = (bandKey != self.lastPublishedBandKey)
                 if bandChanged {
                     self.lastPublishedBandKey = bandKey
+                    let nextUSB4 = UDPEngine.detectUSB4Status(expectedPeerIP: self.usb4PeerIP)
+                    if self.usb4Status != nextUSB4 { self.usb4Status = nextUSB4 }
                 }
                 if self.activeTransport != active {
                     self.activeTransport = active
@@ -997,6 +999,8 @@ final class AppModel: ObservableObject {
 
         case "status":
             DispatchQueue.main.async {
+                let freshUSB4 = UDPEngine.detectUSB4Status(expectedPeerIP: self.usb4PeerIP)
+                if self.usb4Status != freshUSB4 { self.usb4Status = freshUSB4 }
                 var pathDict: [String: Any] = [:]
                 for (tag, info) in self.latestPaths {
                     pathDict[tag.shortBadge] = [
