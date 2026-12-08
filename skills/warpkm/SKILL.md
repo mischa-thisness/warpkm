@@ -29,7 +29,8 @@ Use this skill whenever the user wants to inspect active KVM state/RTT, switch k
 - **Benchmark & rank USB4 / LAN / Tailscale routes:** `warp_probe_routes(peer="all", samples=5)`
 - **Configure peers, IPs, and non-overlapping desk portals:** `warp_peers_config`
 - **Tune pointer scaling, barrier ms, polling rate, or safety flags:** `warp_preferences`
-- **Troubleshoot socket, USB4, Accessibility/UIPI/UHID, or portal conflicts:** `warp_diagnostics`
+- **Troubleshoot socket, USB4/TB4 bridge, pinned-transport, Accessibility/UIPI/UHID, or portal conflicts:** `warp_diagnostics`
+- **Automatic USB4 / TB4 direct link:** Keep `transport` set to `auto` (`USB4 → LAN → Tailscale`) on both hosts so hot-plugging a TB4/USB4 cable upgrades automatically without cutting LAN/Tailscale fallback. If `warp_diagnostics` reports a linked cable with a disabled macOS Thunderbolt Bridge or missing `/30` IP, use `sudo ./macos/scripts/warpkm-usb4-autoip.sh --install` (macOS) or `windows/scripts/warpkm-usb4-autoip.ps1` (Windows).
 
 ## Zero-Hijack Safety Guardrails
 

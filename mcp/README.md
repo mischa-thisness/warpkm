@@ -1,4 +1,4 @@
-# MCP & AI Agent Integration (`warpkm` v0.5.0)
+# MCP & AI Agent Integration (`warpkm` v0.6.0)
 
 `warpkm` ships with an embedded **Streamable HTTP MCP, REST v1, OpenAPI 3.1, and SSE KVM control plane** (`127.0.0.1:18433`). Across macOS (`WarpKM.app`), Windows 11 (`WarpKMWin.exe`), Linux/Android (`warpkm-peer`), and Python (`mcp/warpkm_mcp.py`), it exposes:
 
@@ -86,7 +86,7 @@ python3 mcp/warpkm_mcp.py --print-config [http|stdio|claude|cursor|antigravity|c
 
 | Tool | Read-Only | Destructive | What It Controls |
 |---|---|---|---|
-| `warp_status` | Yes | No | Active target node, local role, transport route (USB4/LAN/Tailscale), live RTT ms, packet stats, paused/locked state, safety flags |
+| `warp_status` | Yes | No | Active target node, local role, transport route (USB4/LAN/Tailscale), live RTT ms, live `usb4` bridge telemetry (`cable_linked`, `service_disabled`/`needs_ip_config`, `peer_reachable`), packet stats, paused/locked state, safety flags |
 | `warp_list_peers` | Yes | No | All configured peers, routes, screen edges, portal bounds, reachability & RTT |
 | `warp_switch_target` | No | No | Switch active keyboard/mouse target to `local` or any configured peer by name/ID |
 | `warp_control` | No | No | `pause`, `resume`, `toggle_pause`, `lock_to_current`, `unlock_screen_edge`, `reconnect`, `start_android_peer` |
@@ -95,7 +95,7 @@ python3 mcp/warpkm_mcp.py --print-config [http|stdio|claude|cursor|antigravity|c
 | `warp_preferences` | No | No | `get` (secrets redacted) or `set` role, transport, polling Hz, sensitivity, barrier ms, hotkeys, scroll direction, safety flags |
 | `warp_probe_routes` | Yes | No | Actively measures live `WKM1 MsgPing`/`MsgPong` UDP latency across USB4, LAN, and Tailscale routes and ranks optimal route |
 | `warp_send_input` | No | **Yes (Opt-In)** | Strictly gated by `agent_allow_input_injection: true` (default `false`) AND `confirm: true` — emits synthetic `WKM1` key chords/text/mouse |
-| `warp_diagnostics` | Yes | No | Checks UDP `:48890` bind, USB4 bridge, Accessibility/UIPI/UHID permissions, portal overlaps, and config health |
+| `warp_diagnostics` | Yes | No | Checks UDP `:48890` bind, USB4/TB4 bridge L2/IPv4/disabled-service state, pinned-transport warnings, Accessibility/UIPI/UHID permissions, portal overlaps, and config health |
 
 ### 4 Live Resources (`resources/read`)
 - `warpkm://status` — Live unified KVM state JSON
